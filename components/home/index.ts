@@ -11,4 +11,4 @@ export {
 export { default as HomeFeatureStrip } from './HomeFeatureStrip';
 export type { HomeFeatureKey, HomeFeatureDef } from './HomeFeatureStrip';
 export { default as FeatureSheet } from './FeatureSheet';
-export { default as HomeTasksWidget, PURPLE_ACCENT, SECTION_VIOLET } from './HomeTasksWidget';
+export { default as HomeTimelineWidget, PURPLE_ACCENT, SECTION_VIOLET } from './HomeTimelineWidget';

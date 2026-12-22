@@ -24,6 +24,9 @@ export default defineSchema({
     notificationSound: v.optional(v.string()),
     profilePictureUrl: v.optional(v.string()),
     profilePictureId: v.optional(v.id("_storage")),
+    dayStartMinutes: v.optional(v.number()),
+    dayLengthMinutes: v.optional(v.number()),
+    showPrayerTimes: v.optional(v.boolean()),
   }).index("by_email", ["email"]),
 
   todos: defineTable({
@@ -54,6 +57,9 @@ export default defineSchema({
     repeatCount: v.optional(v.number()),
     hashtags: v.optional(v.array(v.string())),
     completedAt: v.optional(v.number()),
+    autoCompletedAt: v.optional(v.number()),
+    actualDurationMs: v.optional(v.number()),
+    originDayKey: v.optional(v.string()),
     // Voice & Audio fields
     audioStorageId: v.optional(v.id("_storage")),
     audioDuration: v.optional(v.number()), // in seconds
@@ -374,4 +380,198 @@ export default defineSchema({
           progressPercent: v.number(),
         })),
       }).index("by_user_period", ["userId", "period", "periodStart"]),
+
+  // ─── Spongy Agentic Day Orchestration ───────────────────────────────────────
+
+  daySessions: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    dayKey: v.string(),
+    startedAt: v.optional(v.number()),
+    startSource: v.optional(v.union(v.literal("explicit"), v.literal("implicit"))),
+    closedAt: v.optional(v.number()),
+    wakeBaselineMins: v.optional(v.number()),
+    sleepCutoffMins: v.optional(v.number()),
+    morningGapStatus: v.union(
+      v.literal("none"),
+      v.literal("pending"),
+      v.literal("resolved")
+    ),
+    morningGapFromMs: v.optional(v.number()),
+    morningGapToMs: v.optional(v.number()),
+    mode: v.union(
+      v.literal("normal"),
+      v.literal("low_energy"),
+      v.literal("day_off_planned"),
+      v.literal("day_off_unplanned")
+    ),
+    streakShieldUsed: v.boolean(),
+    avoidanceFlagged: v.boolean(),
+    healedYesterday: v.optional(v.boolean()),
+    localId: v.optional(v.string()),
+  })
+    .index("by_user_dayKey", ["userId", "dayKey"])
+    .index("by_user", ["userId"])
+    .index("by_local_id", ["localId"]),
+
+  activityLogs: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    dayKey: v.string(),
+    title: v.string(),
+    bucket: v.union(
+      v.literal("planned_focus"),
+      v.literal("reactive_work"),
+      v.literal("rest"),
+      v.literal("drift")
+    ),
+    actor: v.optional(
+      v.union(
+        v.literal("spongy"),
+        v.literal("goals"),
+        v.literal("spaces"),
+        v.literal("streak"),
+        v.literal("user")
+      )
+    ),
+    startTime: v.optional(v.number()),
+    endTime: v.optional(v.number()),
+    durationMs: v.number(),
+    isFuzzyDuration: v.boolean(),
+    parallelLaneGroupId: v.optional(v.string()),
+    parentEnvelopeId: v.optional(v.id("activityLogs")),
+    source: v.union(
+      v.literal("voice"),
+      v.literal("chat"),
+      v.literal("timer"),
+      v.literal("auto_app"),
+      v.literal("manual")
+    ),
+    linkedTodoId: v.optional(v.id("todos")),
+    linkedProjectId: v.optional(v.id("projects")),
+    linkedCategoryId: v.optional(v.id("projectCategories")),
+    linkedSubCategoryId: v.optional(v.id("projectSubCategories")),
+    linkedGoalId: v.optional(v.id("yearlyGoals")),
+    linkStatus: v.union(
+      v.literal("none"),
+      v.literal("suggested"),
+      v.literal("confirmed"),
+      v.literal("explicit")
+    ),
+    suggestedEntityName: v.optional(v.string()),
+    suggestedEntityKind: v.optional(
+      v.union(
+        v.literal("project"),
+        v.literal("category"),
+        v.literal("subcategory"),
+        v.literal("goal")
+      )
+    ),
+    autoCompletedAt: v.optional(v.number()),
+    reconciledFromDriftMs: v.optional(v.number()),
+    undoBatchId: v.optional(v.string()),
+    isDeleted: v.optional(v.boolean()),
+    localId: v.optional(v.string()),
+  })
+    .index("by_user_dayKey", ["userId", "dayKey"])
+    .index("by_user", ["userId"])
+    .index("by_undo_batch", ["undoBatchId"])
+    .index("by_local_id", ["localId"]),
+
+  spongyWidgets: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    widgetType: v.string(),
+    title: v.string(),
+    scope: v.union(v.literal("day"), v.literal("pinned")),
+    dayKey: v.optional(v.string()),
+    pinToNormal: v.boolean(),
+    order: v.number(),
+    configJson: v.string(),
+    isHidden: v.boolean(),
+    localId: v.optional(v.string()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_dayKey", ["userId", "dayKey"])
+    .index("by_user_scope", ["userId", "scope"])
+    .index("by_local_id", ["localId"]),
+
+  spongyMemories: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    kind: v.union(
+      v.literal("wake_baseline"),
+      v.literal("sleep_cutoff"),
+      v.literal("rest_day"),
+      v.literal("priority"),
+      v.literal("rule"),
+      v.literal("preference"),
+      v.literal("fact")
+    ),
+    key: v.string(),
+    value: v.string(),
+    source: v.union(
+      v.literal("intro"),
+      v.literal("conversation"),
+      v.literal("inferred")
+    ),
+    isUserConfirmed: v.boolean(),
+    updatedAt: v.number(),
+    localId: v.optional(v.string()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_key", ["userId", "key"])
+    .index("by_local_id", ["localId"]),
+
+  spongyMessages: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    dayKey: v.string(),
+    role: v.union(v.literal("user"), v.literal("spongy")),
+    text: v.string(),
+    audioStorageId: v.optional(v.id("_storage")),
+    transcript: v.optional(v.string()),
+    recordedAt: v.number(),
+    syncStatus: v.union(
+      v.literal("queued_offline"),
+      v.literal("processing"),
+      v.literal("applied"),
+      v.literal("failed")
+    ),
+    receiptItems: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          kind: v.string(),
+          summary: v.string(),
+          targetId: v.optional(v.string()),
+          targetPanel: v.optional(v.string()),
+          panelLabel: v.optional(v.string()),
+          targetDayKey: v.optional(v.string()),
+          targetTimeMs: v.optional(v.number()),
+          undone: v.boolean(),
+          canUndo: v.boolean(),
+        })
+      )
+    ),
+    suggestedLinks: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          activityLogId: v.optional(v.string()),
+          entityKind: v.string(),
+          entityId: v.optional(v.string()),
+          entityName: v.string(),
+          matchCount: v.optional(v.number()),
+          resolved: v.optional(v.boolean()),
+        })
+      )
+    ),
+    overlapChoice: v.optional(
+      v.object({
+        newLogId: v.string(),
+        existingLogId: v.string(),
+        resolvedMode: v.optional(v.union(v.literal("trim"), v.literal("keep_both"))),
+      })
+    ),
+    localId: v.optional(v.string()),
+  })
+    .index("by_user_dayKey", ["userId", "dayKey"])
+    .index("by_user", ["userId"])
+    .index("by_local_id", ["localId"]),
     });

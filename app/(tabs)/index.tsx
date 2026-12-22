@@ -1,4 +1,6 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQuery } from 'convex/react';
 import {
   ActivityIndicator,
   Dimensions,
@@ -12,7 +14,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 
@@ -33,15 +35,23 @@ import { computeRepeatOccurrence, RepeatPeriod } from "@/utils/notifications";
 import {
   HomeTopWidget,
   FeatureSheet,
-  HomeTasksWidget,
+  HomeTimelineWidget,
   HomeFeatureKey,
   LIME_ACCENT,
   BAR_WIDGET_COLOR,
   SECTION_VIOLET,
 } from "@/components/home";
 
-import { CardSwap, CardSwapItem } from "@/components/CardSwap";
-import { ActiveTaskProvider } from "@/components/ActiveTaskContext";
+import { CardSwapItem } from "@/components/CardSwap";
+import FeatureBounceCards from "@/components/home/FeatureBounceCards";
+import {
+  HomeMode,
+  HomeModeSwitch,
+  LiquidNotchHeader,
+  LiquidTabPager,
+  SpongyHomeView,
+} from "@/components/spongy";
+import { fillColor, modeColor, textOn } from "@/utils/colorUtils";
 import ActionModal from "@/components/ActionModal";
 import ChecklistItemModal from "@/components/ChecklistItemModal";
 import ScreenGuide, { GuideTip } from "@/components/ScreenGuide";
@@ -62,7 +72,7 @@ import {
 
 import { api } from "../../convex/_generated/api";
 import { Id } from '../../convex/_generated/dataModel';
-import { getEffectiveTaskDay, startOfDay } from '@/utils/taskDateUtils';
+import { getEffectiveTaskDay, resolveSleepCutoffHour, startOfDay } from '@/utils/taskDateUtils';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -78,6 +88,7 @@ const months_ar = [
 
 const Index = () => {
   const router = useRouter();
+  const { homeMode: requestedHomeMode } = useLocalSearchParams<{ homeMode?: string }>();
   const insets = useSafeAreaInsets();
   const { userId, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
@@ -126,6 +137,65 @@ const Index = () => {
 
   const [todayStart, setTodayStart] = useState(() => startOfDay(Date.now()));
   const [selectedDate, setSelectedDate] = useState(todayStart);
+  const [homeMode, setHomeMode] = useState<HomeMode>('spongy');
+  const effectiveHomeMode: HomeMode =
+    requestedHomeMode === 'normal' || requestedHomeMode === 'spongy'
+      ? requestedHomeMode
+      : homeMode;
+  const [activeFeatureCardId, setActiveFeatureCardId] = useState<string>('checklist');
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem('nizam_home_mode_v1')
+      .then((saved) => {
+        if (active && !requestedHomeMode && (saved === 'spongy' || saved === 'normal')) {
+          setHomeMode(saved);
+          router.setParams({ homeMode: saved });
+        }
+      })
+      .catch(() => {});
+    AsyncStorage.getItem('nizam_home_feature_card_v1')
+      .then((savedId) => {
+        if (active && savedId) {
+          setActiveFeatureCardId(savedId);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [requestedHomeMode]);
+
+  const handleChangeHomeMode = useCallback(async (next: HomeMode) => {
+    setHomeMode(next);
+    router.setParams({ homeMode: next });
+    await AsyncStorage.setItem('nizam_home_mode_v1', next).catch(() => {});
+    if (next === 'normal') {
+      requestAnimationFrame(() => {
+        scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (requestedHomeMode !== 'spongy' && requestedHomeMode !== 'normal') return;
+    AsyncStorage.setItem('nizam_home_mode_v1', requestedHomeMode).catch(() => {});
+  }, [requestedHomeMode]);
+
+  const pinnedNormalWidgets = useQuery(
+    (api as any).spongy?.getPinnedNormalWidgets,
+    userId ? { userId } : 'skip'
+  ) as any[] | undefined;
+
+  const spongyMemories = useQuery(
+    (api as any).spongy?.getMemories,
+    userId ? { userId } : 'skip'
+  ) as Array<{ key?: string; value?: string }> | undefined;
+
+  const sleepCutoffHour = useMemo(() => {
+    const entry = spongyMemories?.find((m) => m.key === 'sleep_cutoff');
+    return resolveSleepCutoffHour(entry?.value);
+  }, [spongyMemories]);
 
   useFocusEffect(
     useCallback(() => {
@@ -143,7 +213,7 @@ const Index = () => {
   const scrollViewRef = useRef<any>(null);
   const homeStyles = createHomeStyles(colors, isArabic);
   const { showGuide, dismissGuide } = useScreenGuide('home');
-  useTaskTimers(todos, updateStatus, linkedChildren as any[], setTimerMutation, language);
+  useTaskTimers(todos, updateStatus, linkedChildren as any[], setTimerMutation, language, sleepCutoffHour);
   useDailyReminders(todos, language);
   useDeadlineReminders(todos, language);
 
@@ -222,7 +292,7 @@ const Index = () => {
     let total = 0;
 
     normalizedTodos.forEach(t => {
-      const effectiveDay = getEffectiveTaskDay(t, todayStart);
+      const effectiveDay = getEffectiveTaskDay(t, todayStart, sleepCutoffHour);
       if (effectiveDay >= monthStart && effectiveDay < nextMonthStart) {
         total++;
         if (t.status === 'done') done++;
@@ -236,13 +306,13 @@ const Index = () => {
       monthTotalCount: Math.max(total, done),
       activeMonthlyGoals: activeGoals,
     };
-  }, [normalizedTodos, yearlyGoals, currentYear, currentMonthIdx, todayStart]);
+  }, [normalizedTodos, yearlyGoals, currentYear, currentMonthIdx, todayStart, sleepCutoffHour]);
 
   // Productivity & Streak Stats
   const { streakCount } = useMemo(() => {
     const completedTimestamps = normalizedTodos
       .filter(t => t.status === 'done' && t.completedAt)
-      .map(t => getEffectiveTaskDay(t, todayStart));
+      .map(t => getEffectiveTaskDay(t, todayStart, sleepCutoffHour));
 
     const uniqueDays = Array.from(new Set(completedTimestamps)).sort((a, b) => b - a);
 
@@ -264,7 +334,7 @@ const Index = () => {
     return {
       streakCount: Math.max(streak, 1),
     };
-  }, [normalizedTodos, todayStart]);
+  }, [normalizedTodos, todayStart, sleepCutoffHour]);
 
   const pScores: Record<string, number> = { 'Urgent': 3, 'High': 2, 'Medium': 1, 'Low': 0 };
   const byPriority = (a: any, b: any) => {
@@ -280,11 +350,11 @@ const Index = () => {
   const dayTaskCounts = useMemo(() => {
     const counts = new Map<number, number>();
     normalizedTodos.forEach(t => {
-      const a = getEffectiveTaskDay(t, todayStart);
+      const a = getEffectiveTaskDay(t, todayStart, sleepCutoffHour);
       counts.set(a, (counts.get(a) || 0) + 1);
     });
     return counts;
-  }, [normalizedTodos, todayStart]);
+  }, [normalizedTodos, todayStart, sleepCutoffHour]);
 
   // Checklist items for the selected day
   const { todayChecklistTasks, checklistDoneCount, checklistTotalCount } = useMemo(() => {
@@ -295,7 +365,7 @@ const Index = () => {
 
     const dayChecklistRaw = (todos || []).filter(t => {
       if (t.parentId) return false;
-      const a = getEffectiveTaskDay(t, todayStart);
+      const a = getEffectiveTaskDay(t, todayStart, sleepCutoffHour);
       return a === selectedDate && t.type === 'checklist';
     });
 
@@ -316,22 +386,18 @@ const Index = () => {
       checklistDoneCount: done,
       checklistTotalCount: checklistTasks.length,
     };
-  }, [todos, selectedDate, todayStart, linkedChildren]);
+  }, [todos, selectedDate, todayStart, linkedChildren, sleepCutoffHour]);
 
   // Tasks for the selected date (unfinished first by priority, completed tasks at the back)
   const currentDayTasks = useMemo(() => {
     return normalizedTodos
-      .filter(t => getEffectiveTaskDay(t, todayStart) === selectedDate)
+      .filter(t => getEffectiveTaskDay(t, todayStart, sleepCutoffHour) === selectedDate)
       .sort((a, b) => {
         const doneDiff = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
         if (doneDiff !== 0) return doneDiff;
         return byPriority(a, b);
       });
-  }, [normalizedTodos, selectedDate, todayStart, sortActive]);
-
-  const currentDayDoneCount = useMemo(() => {
-    return currentDayTasks.filter(t => t.status === 'done').length;
-  }, [currentDayTasks]);
+  }, [normalizedTodos, selectedDate, todayStart, sortActive, sleepCutoffHour]);
 
   const handleEditTask = (id: Id<"todos">, section?: 'subtask') => {
     setEditingTaskId(id);
@@ -370,16 +436,6 @@ const Index = () => {
       }
     }
     updateStatus({ id: task._id, status: 'paused' });
-  };
-
-  const handleCompleteTask = (task: any) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    updateStatus({ id: task._id, status: 'done' });
-  };
-
-  const handleReopenTask = (task: any) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    updateStatus({ id: task._id, status: 'not_started' });
   };
 
   // Open Day Planner in tabs
@@ -594,22 +650,22 @@ const Index = () => {
       subtextColor: 'rgba(46, 16, 101, 0.72)',
       wireframe: false,
     },
-    {
-      id: 'timer',
-      title: isArabic ? 'مؤقت التركيز' : 'Focus Timer',
-      subtitle: isArabic ? 'جلسات تركيز بومودورو ذكية' : 'Smart Pomodoro focus blocks',
-      icon: 'timer-outline',
-      accentColor: '#AFE607',
-      backgroundColor: '#FAF7EE',
-      gradientColors: ['#FAF7EE', '#F5F1E4', '#FAF7EE'] as const,
-      textureSource: require('@/assets/images/grain.png'),
-      borderColor: 'rgba(109, 40, 217, 0.16)',
-      iconColor: '#6D28D9',
-      textColor: '#2E1065',
-      subtextColor: 'rgba(46, 16, 101, 0.72)',
-      wireframe: false,
-    },
   ], [isArabic, checklistTotalCount, checklistDoneCount, upcomingEvents.length, monthDoneCount, monthTotalCount, activeMonthlyGoals]);
+
+  const activeFeatureCardIndex = useMemo(() => {
+    const idx = swapFeaturesList.findIndex((item) => item.id === activeFeatureCardId);
+    return idx >= 0 ? idx : 0;
+  }, [swapFeaturesList, activeFeatureCardId]);
+
+  const handleFeatureCardIndexChange = useCallback(
+    (idx: number) => {
+      const card = swapFeaturesList[idx];
+      if (!card) return;
+      setActiveFeatureCardId(card.id);
+      AsyncStorage.setItem('nizam_home_feature_card_v1', card.id).catch(() => {});
+    },
+    [swapFeaturesList]
+  );
 
   const handleSelectFeature = (key: HomeFeatureKey) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -641,120 +697,180 @@ const Index = () => {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={0}
     >
-      <StatusBar style="dark" />
+      <StatusBar style={effectiveHomeMode === 'spongy' ? (isDarkMode ? 'light' : 'dark') : 'dark'} />
 
-      {/* Top Safe Area / Status Bar backdrop matching #8b53fe */}
-      <View
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: insets.top,
-          backgroundColor: BAR_WIDGET_COLOR,
-          zIndex: 10,
-          pointerEvents: 'none',
-        }}
-      />
+      <LiquidNotchHeader
+        mode={effectiveHomeMode}
+        isDarkMode={isDarkMode}
+        isArabic={isArabic}
+      >
+        <HomeModeSwitch
+          mode={effectiveHomeMode}
+          onChangeMode={handleChangeHomeMode}
+          isArabic={isArabic}
+          variant="notch"
+        />
+      </LiquidNotchHeader>
 
-      {todos === undefined ? (
+      {/* Loading state before userId is resolved */}
+      {!userId ? (
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={colors.secondary} />
         </View>
       ) : (
-        <ActiveTaskProvider tasks={currentDayTasks}>
-          <ScrollView 
-            ref={scrollViewRef}
-            contentContainerStyle={[
-              styles.scrollContent,
-              { paddingBottom: insets.bottom + 120 },
-            ]} 
-            showsVerticalScrollIndicator={false} 
-            keyboardShouldPersistTaps="handled"
-            nestedScrollEnabled={true}
-            scrollEventThrottle={16}
-          >
-            {/* Top Overscroll fill ensuring pull-down always shows seamless #8b53fe */}
-            <View
-              style={{
-                position: 'absolute',
-                top: -600,
-                left: 0,
-                right: 0,
-                height: 600,
-                backgroundColor: BAR_WIDGET_COLOR,
-              }}
-            />
-
-            {/* 1. UPPER WIDGET (Header & DateBar) */}
-            <HomeTopWidget
-              selectedDate={selectedDate}
-              todayStart={todayStart}
-              onSelectDate={setSelectedDate}
-              onOpenDayPlanner={handleOpenDayPlanner}
-              homeStyles={homeStyles}
-              isArabic={isArabic}
-              taskCounts={dayTaskCounts}
-            />
-
-            {/* 2. OTHER FEATURES IN CARDSWAP COMPONENT UI (Upper Widget Royal Purple) */}
-            <View style={styles.cardSwapSection}>
-              <View style={[styles.sectionHeader, isArabic && styles.rowRtl]}>
-                <View style={[styles.sectionTitleGroup, isArabic && styles.rowRtl]}>
-                  <Ionicons name="apps-outline" size={17} color={isDarkMode ? SECTION_VIOLET : '#8B53FE'} />
-                  <Text style={[styles.sectionTitle, { color: isDarkMode ? SECTION_VIOLET : '#8B53FE' }]}>
-                    {isArabic ? 'الميزات والأدوات' : 'Features & Tools'}
-                  </Text>
-                </View>
-                <Text style={[styles.sectionHint, { color: isDarkMode ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.45)' }]}>
-                  {isArabic ? 'اسحب للتبديل • اضغط للفتح' : 'Swipe to swap • Tap to open'}
-                </Text>
-              </View>
-
-              <CardSwap
-                items={swapFeaturesList}
-                width={Math.min(SCREEN_WIDTH - 56, 320)}
-                height={140}
-                cardDistance={16}
-                verticalDistance={8}
-                wireframe={false}
+        <LiquidTabPager
+          activeIndex={effectiveHomeMode === 'spongy' ? 0 : 1}
+          onIndexChange={(idx) => {
+            handleChangeHomeMode(idx === 0 ? 'spongy' : 'normal');
+          }}
+          isArabic={isArabic}
+          backgroundColor={colors.bg}
+          veilColor={isDarkMode ? 'rgba(14, 15, 20, 0.28)' : 'rgba(30, 27, 53, 0.12)'}
+          edgeColorA={isDarkMode ? '#00E8DE' : '#6C38E9'}
+          edgeColorB={isDarkMode ? '#C084FC' : '#00E8DE'}
+          sheenColor={isDarkMode ? '#FFFFFF' : '#FAF7EE'}
+          firstPage={
+            <View style={styles.container}>
+              <SpongyHomeView
+                userId={userId}
                 isArabic={isArabic}
-                onCardClick={(item) => handleSelectFeature(item.id as HomeFeatureKey)}
+                language={language}
+                todos={todos}
               />
             </View>
+          }
+          secondPage={
+            <View style={[styles.container, { backgroundColor: colors.bg }]}>
+              {/* Top Safe Area / Status Bar backdrop matching #8b53fe */}
+              <View
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: insets.top,
+                  backgroundColor: BAR_WIDGET_COLOR,
+                  zIndex: 10,
+                  pointerEvents: 'none',
+                }}
+              />
 
-            {/* 3. TASKS IN STACK CARDSWAP / CARDSTACK FAN APPEARANCE */}
-            <HomeTasksWidget
-              tasks={currentDayTasks}
-              doneCount={currentDayDoneCount}
-              totalCount={currentDayTasks.length}
-              isArabic={isArabic}
-              onRunTask={handleRunTask}
-              onPauseTask={handlePauseTask}
-              onCompleteTask={handleCompleteTask}
-              onReopenTask={handleReopenTask}
-              onEditTask={handleEditTask}
-              onAddTask={() => setIsTaskModalVisible(true)}
-              onViewAll={() => handleOpenDayPlanner(selectedDate)}
-            />
-          </ScrollView>
+              {todos === undefined ? (
+                <View style={styles.loadingContainer}>
+                  <ActivityIndicator size="large" color={colors.secondary} />
+                </View>
+              ) : (
+                <>
+                  <ScrollView
+                    ref={scrollViewRef}
+                    contentContainerStyle={[
+                      styles.scrollContent,
+                      { paddingBottom: insets.bottom + 120 },
+                    ]}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                    nestedScrollEnabled={true}
+                    scrollEventThrottle={16}
+                  >
+                    {/* Top Overscroll fill ensuring pull-down always shows seamless #8b53fe */}
+                    <View
+                      style={{
+                        position: 'absolute',
+                        top: -600,
+                        left: 0,
+                        right: 0,
+                        height: 600,
+                        backgroundColor: BAR_WIDGET_COLOR,
+                      }}
+                    />
 
-          {/* Floating Call-To-Action Button — Fully Circular with Icon Only */}
-          <TouchableOpacity
-            activeOpacity={0.88}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              setIsTaskModalVisible(true);
-            }}
-            style={[
-              styles.floatingCta,
-              isArabic ? { left: 22 } : { right: 22 },
-              { bottom: insets.bottom + 76 },
-            ]}
-          >
-            <Ionicons name="add" size={28} color="#FFFFFF" />
-          </TouchableOpacity>
-        </ActiveTaskProvider>
+                    {/* 1. UPPER WIDGET (Header & DateBar) */}
+                    <HomeTopWidget
+                      selectedDate={selectedDate}
+                      todayStart={todayStart}
+                      onSelectDate={setSelectedDate}
+                      onOpenDayPlanner={handleOpenDayPlanner}
+                      homeStyles={homeStyles}
+                      isArabic={isArabic}
+                      taskCounts={dayTaskCounts}
+                    />
+
+                    {/* 2. FEATURES & TOOLS: BounceCards pile (cream, violet & lime) */}
+                    <View style={styles.cardSwapSection}>
+                      <View style={[styles.sectionHeader, isArabic && styles.rowRtl]}>
+                        <View style={[styles.sectionTitleGroup, isArabic && styles.rowRtl]}>
+                          <Ionicons name="apps-outline" size={17} color={isDarkMode ? SECTION_VIOLET : '#8B53FE'} />
+                          <Text style={[styles.sectionTitle, { color: isDarkMode ? SECTION_VIOLET : '#8B53FE' }]}>
+                            {isArabic ? 'الميزات والأدوات' : 'Features & Tools'}
+                          </Text>
+                        </View>
+                        <Text style={[styles.sectionHint, { color: isDarkMode ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.45)' }]}>
+                          {isArabic ? 'اسحب للتنقل • اضغط للفتح' : 'Swipe to browse • Tap to open'}
+                        </Text>
+                      </View>
+
+                      <FeatureBounceCards
+                        items={swapFeaturesList}
+                        isArabic={isArabic}
+                        activeIndex={activeFeatureCardIndex}
+                        onActiveIndexChange={handleFeatureCardIndexChange}
+                        onSelect={(id) => handleSelectFeature(id as HomeFeatureKey)}
+                      />
+                    </View>
+
+                    {/* Optional explicitly Pinned-to-Normal Spongy Widgets */}
+                    {pinnedNormalWidgets && pinnedNormalWidgets.length > 0 && (
+                      <View style={styles.pinnedSection}>
+                        {pinnedNormalWidgets.map((w) => (
+                          <View
+                            key={w._id}
+                            style={[
+                              styles.pinnedCard,
+                              { backgroundColor: colors.surface, borderColor: colors.border },
+                            ]}
+                          >
+                            <Ionicons name="pin" size={14} color={modeColor('#e5f19d', isDarkMode)} />
+                            <Text style={[styles.pinnedTitle, { color: colors.text }]} numberOfLines={1}>
+                              {w.title}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+
+                    {/* 3. TODAY'S TIMELINE: primary way to track the day (view-only, long-press to create) */}
+                    <HomeTimelineWidget
+                      selectedDate={selectedDate}
+                      isToday={selectedDate === todayStart}
+                      tasks={currentDayTasks}
+                      isArabic={isArabic}
+                      t={t}
+                      onRunTask={handleRunTask}
+                      onPauseTask={handlePauseTask}
+                      onOpenTaskDetails={(id) => handleEditTask(id)}
+                    />
+                  </ScrollView>
+
+                  {/* Floating Call-To-Action Button — Fully Circular with Icon Only */}
+                  <TouchableOpacity
+                    activeOpacity={0.88}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setIsTaskModalVisible(true);
+                    }}
+                    style={[
+                      styles.floatingCta,
+                      isArabic ? { left: 22 } : { right: 22 },
+                      { bottom: insets.bottom + 76 },
+                    ]}
+                  >
+                    <Ionicons name="add" size={28} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          }
+        />
       )}
 
       {/* Feature Sheet Modal for Checklist, Reminders, Monthly, Insights */}
@@ -917,6 +1033,24 @@ const styles = StyleSheet.create({
   },
   rowRtl: {
     flexDirection: 'row-reverse',
+  },
+  pinnedSection: {
+    paddingHorizontal: 16,
+    gap: 8,
+    marginBottom: 16,
+  },
+  pinnedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  pinnedTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
   },
   floatingCta: {
     position: 'absolute',

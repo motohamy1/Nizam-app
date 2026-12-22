@@ -4,6 +4,7 @@ import { api, internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { taskStatusValidator } from "./schema";
 import { insertWithLocalId } from "./idempotency";
+import { insertPassiveActivityLog } from "./spongy";
 
 
 export const get = query({
@@ -192,12 +193,38 @@ export const addTodo = mutation({
       }
     }
 
+    // Passive Spongy auto-logging for newly created notes
+    if (args.type === "note" && args.userId) {
+      try {
+        const dayKey = new Date(Date.now()).toISOString().slice(0, 10);
+        await insertPassiveActivityLog(ctx, {
+          userId: args.userId,
+          dayKey,
+          title: args.text.slice(0, 80),
+          bucket: "planned_focus",
+          actor: "user",
+          durationMs: 5 * 60000,
+          isFuzzyDuration: true,
+          localId: `auto_note_${todoId}`,
+          linkedTodoId: todoId,
+          linkStatus: "none",
+        });
+      } catch (e) {
+        console.warn("Passive note log skipped:", e);
+      }
+    }
+
     return todoId;
   },
 });
 
 export const updateStatus = mutation({
-  args: { id: v.id("todos"), status: v.string() },
+  args: {
+    id: v.id("todos"),
+    status: v.string(),
+    autoCompletedAt: v.optional(v.number()),
+    actualDurationMs: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const todo = await ctx.db.get(args.id);
     if (!todo) return;
@@ -207,6 +234,12 @@ export const updateStatus = mutation({
       status: args.status as any,
       completedAt: args.status === 'done' ? now : undefined,
     };
+    if (args.autoCompletedAt !== undefined) {
+      patch.autoCompletedAt = args.autoCompletedAt;
+    }
+    if (args.actualDurationMs !== undefined) {
+      patch.actualDurationMs = args.actualDurationMs;
+    }
     if (args.status === 'paused' && todo.status === 'in_progress' && todo.timerStartTime) {
       // Freeze the clock on status-only pauses. Without this the elapsed time
       // is lost and the next start resumes from the full duration — the
@@ -224,6 +257,38 @@ export const updateStatus = mutation({
     }
 
     await ctx.db.patch(args.id, patch);
+
+    // Passive Spongy auto-logging when a task transitions to done
+    if (args.status === "done" && todo.status !== "done" && todo.userId) {
+      try {
+        const dayKey = todo.originDayKey || new Date(now).toISOString().slice(0, 10);
+        const durationMs = Math.max(
+          60000,
+          args.actualDurationMs ?? todo.actualDurationMs ?? todo.timerDuration ?? 15 * 60000
+        );
+        const hasExactWindow =
+          typeof todo.timerFirstStartTime === "number" && todo.timerFirstStartTime < now;
+        await insertPassiveActivityLog(ctx, {
+          userId: todo.userId,
+          dayKey,
+          title: todo.text,
+          bucket: "planned_focus",
+          actor: "user",
+          startTime: hasExactWindow ? todo.timerFirstStartTime : undefined,
+          endTime: hasExactWindow ? now : undefined,
+          durationMs,
+          isFuzzyDuration: !hasExactWindow,
+          localId: `auto_todo_done_${todo._id}_${dayKey}`,
+          linkedTodoId: todo._id,
+          linkedGoalId: todo.goalId,
+          linkedCategoryId: todo.categoryId,
+          linkedSubCategoryId: todo.subCategoryId,
+          linkStatus: todo.goalId || todo.categoryId ? "explicit" : "none",
+        });
+      } catch (e) {
+        console.warn("Passive todo log skipped:", e);
+      }
+    }
 
     // If a parent is marked done or not_done or paused, cascade to subtasks.
     if (args.status === "done" || args.status === "not_done" || args.status === "paused" || args.status === "not_started") {
@@ -860,7 +925,28 @@ export const toggleTaskChecklistItem = mutation({
   handler: async (ctx, args) => {
     const item = await ctx.db.get(args.id);
     if (!item) return;
-    await ctx.db.patch(args.id, { isCompleted: !item.isCompleted });
+    const nextDone = !item.isCompleted;
+    await ctx.db.patch(args.id, { isCompleted: nextDone });
+
+    if (nextDone && item.userId) {
+      try {
+        const dayKey = new Date(Date.now()).toISOString().slice(0, 10);
+        await insertPassiveActivityLog(ctx, {
+          userId: item.userId,
+          dayKey,
+          title: item.text,
+          bucket: "planned_focus",
+          actor: "user",
+          durationMs: 5 * 60000,
+          isFuzzyDuration: true,
+          localId: `auto_tchk_${item._id}_${dayKey}`,
+          linkedTodoId: item.todoId,
+          linkStatus: "explicit",
+        });
+      } catch (e) {
+        console.warn("Passive checklist log skipped:", e);
+      }
+    }
   },
 });
 

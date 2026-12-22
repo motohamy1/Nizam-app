@@ -42,6 +42,8 @@ import { useEffect } from "react";
 import { Platform } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
+import { useSpongyCompanion } from "@/hooks/useSpongyCompanion";
+import { useSpongyPassiveSignals } from "@/hooks/useSpongyPassiveSignals";
 
 // Register the background task (already defined in backgroundTask.ts via defineTask)
 
@@ -62,9 +64,11 @@ function RootLayoutContent() {
   useSyncManager();
   const { isInitialized, migrationInProgress, error: offlineError } = useOfflineFirstInit();
   const { hasPermission } = useNotifications();
-  const { isLoading, language, setLanguage } = useAuth();
+  const { isLoading, language, setLanguage, userId } = useAuth();
   const { t } = useTranslation(language);
   const { isFirstLaunch, completeOnboarding } = useOnboarding();
+  useSpongyCompanion({ userId, language });
+  useSpongyPassiveSignals({ userId });
 
   useEffect(() => {
     if (Platform.OS !== 'web' && Notifications?.setNotificationCategoryAsync) {

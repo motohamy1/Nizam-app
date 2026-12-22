@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
 import { scheduleTimerCompletion, cancelTaskNotification, showTaskCompletedNotification } from '../utils/notifications';
-import { isDayPastCutoff, startOfDay } from '../utils/taskDateUtils';
+import { DAY_CUTOFF_HOUR, isDayPastCutoff, startOfDay } from '../utils/taskDateUtils';
 import { getServerNow, patchTempTodo } from '../utils/offlineStorage';
 
 const isTempId = (id: any) => typeof id === 'string' && id.startsWith('temp_');
@@ -23,12 +23,21 @@ const computeSubtaskExtension = (todo: any, subs: any[] | undefined, serverTime:
   return Math.max(0, latestEnd - parentEnd);
 };
 
-export function useTaskTimers(todos: any[] | undefined, updateStatus: any, subtasks?: any[], setTimer?: any, language: string = 'en') {
+export function useTaskTimers(
+  todos: any[] | undefined,
+  updateStatus: any,
+  subtasks?: any[],
+  setTimer?: any,
+  language: string = 'en',
+  sleepCutoffHour: number = DAY_CUTOFF_HOUR
+) {
   const appState = useRef(AppState.currentState);
   const todosRef = useRef(todos);
   const subtasksRef = useRef(subtasks);
   const setTimerRef = useRef(setTimer);
   const languageRef = useRef(language);
+  const sleepCutoffHourRef = useRef(sleepCutoffHour);
+  sleepCutoffHourRef.current = sleepCutoffHour;
   const scheduledNotifications = useRef(new Map<string, string>());
 
   useEffect(() => {
@@ -86,11 +95,15 @@ export function useTaskTimers(todos: any[] | undefined, updateStatus: any, subta
     // Set of timer instances that already fired their completion notification
     const completedNotified = new Set<string>();
 
-    const dispatchAutoStatus = (id: string, status: string) => {
+    const dispatchAutoStatus = (
+      id: string,
+      status: string,
+      extra?: { autoCompletedAt?: number; actualDurationMs?: number }
+    ) => {
       const key = `${id}:${status}`;
       if (autoDispatched.has(key)) return;
       autoDispatched.add(key);
-      Promise.resolve(updateStatus({ id, status })).catch(() => {
+      Promise.resolve(updateStatus({ id, status, ...(extra || {}) })).catch(() => {
         autoDispatched.delete(key);
       });
     };
@@ -131,9 +144,18 @@ export function useTaskTimers(todos: any[] | undefined, updateStatus: any, subta
                   return;
                 }
                 if (isTempId(todo._id)) {
-                  patchTempTodo(todo._id, { status: 'done', completedAt: now, timerStartTime: undefined });
+                  patchTempTodo(todo._id, {
+                    status: 'done',
+                    completedAt: now,
+                    autoCompletedAt: now,
+                    actualDurationMs: todo.timerDuration,
+                    timerStartTime: undefined,
+                  });
                 } else {
-                  dispatchAutoStatus(todo._id, 'done');
+                  dispatchAutoStatus(todo._id, 'done', {
+                    autoCompletedAt: now,
+                    actualDurationMs: todo.timerDuration,
+                  });
                 }
 
                 const completionKey = `${todo._id}:${todo.timerStartTime}`;
@@ -163,7 +185,7 @@ export function useTaskTimers(todos: any[] | undefined, updateStatus: any, subta
             (todo.status === 'not_started' || todo.status === 'in_progress' || todo.status === 'paused') &&
             todo.dueDate
           ) {
-            if (isDayPastCutoff(startOfDay(todo.dueDate), now)) {
+            if (isDayPastCutoff(startOfDay(todo.dueDate), now, sleepCutoffHourRef.current)) {
               if (isTempId(todo._id)) {
                 patchTempTodo(todo._id, { status: 'not_done', timerStartTime: undefined });
               } else {

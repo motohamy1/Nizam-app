@@ -266,6 +266,7 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
   const lastMarkdownRef = useRef(value || '');
   const isLoadedRef = useRef(false);
   const isFocusedRef = useRef(false);
+  const initialContentRef = useRef(markdownToHtml(value || ''));
 
   // Sync external changes (e.g. AI summary insertions, initial load)
   useEffect(() => {
@@ -385,7 +386,7 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
         webViewRef.current?.injectJavaScript(`window.__wrapCode(); true;`);
         return;
       }
-      webViewRef.current?.injectJavaScript(`document.execCommand('${cmd}', false, null); window.__checkSelection(); window.__triggerChange(); true;`);
+      webViewRef.current?.injectJavaScript(`window.__applyInlineFormat('${cmd}'); true;`);
     },
     insertDivider: () => {
       webViewRef.current?.injectJavaScript(`window.__insertDivider(); true;`);
@@ -451,13 +452,18 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
       min-height: 320px;
       cursor: text;
       caret-color: ${accentLime};
+      position: relative;
     }
-    #editor:empty:before {
+    #editor[data-empty="true"]:before {
       content: "${escapeHtml(placeholderText)}";
       color: ${mutedColor};
       pointer-events: none;
-      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
       white-space: pre-wrap;
+      opacity: 0.6;
     }
     h1 {
       font-size: 26px;
@@ -627,7 +633,7 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
   </style>
 </head>
 <body>
-  <div id="editor" contenteditable="true" spellcheck="false"></div>
+  <div id="editor" contenteditable="true" spellcheck="false">${initialContentRef.current}</div>
 
   <script>
     const editor = document.getElementById('editor');
@@ -637,6 +643,13 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
       if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
         window.ReactNativeWebView.postMessage(JSON.stringify(data));
       }
+    }
+
+    function checkEmpty() {
+      const text = (editor.textContent || '').trim();
+      const hasAudio = editor.querySelector('.audio-block');
+      const isEmpty = !text && !hasAudio;
+      editor.setAttribute('data-empty', isEmpty ? 'true' : 'false');
     }
 
     function checkHeight() {
@@ -744,6 +757,7 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
 
     let changeTimer = null;
     function triggerChange() {
+      checkEmpty();
       if (changeTimer) clearTimeout(changeTimer);
       changeTimer = setTimeout(() => {
         const md = domToMarkdown();
@@ -755,6 +769,7 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
     window.__triggerChange = triggerChange;
 
     editor.addEventListener('input', () => {
+      checkEmpty();
       triggerChange();
     });
 
@@ -886,15 +901,19 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
           const isAtStart = range.startOffset === 0 && (sel.anchorNode === textEl || (textEl && textEl.firstChild === sel.anchorNode));
           const rowText = textEl ? textEl.textContent.trim() : '';
 
-          if (isAtStart && !rowText) {
+          if (isAtStart) {
             e.preventDefault();
             const p = document.createElement('p');
             p.setAttribute('dir', 'auto');
-            p.innerHTML = '<br>';
+            p.innerHTML = textEl ? (textEl.innerHTML || '<br>') : '<br>';
             currentRow.replaceWith(p);
 
             const newRange = document.createRange();
-            newRange.setStart(p, 0);
+            if (p.firstChild && p.firstChild.nodeType === Node.TEXT_NODE) {
+              newRange.setStart(p.firstChild, 0);
+            } else {
+              newRange.setStart(p, 0);
+            }
             newRange.collapse(true);
             sel.removeAllRanges();
             sel.addRange(newRange);
@@ -1066,7 +1085,10 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
       const { sel, range } = getOrRestoreRange();
 
       // If plainText is single-line inline text without markdown block markers, insert as inline text directly
-      const isSimpleInline = plainText && !plainText.includes('\n') && !/^([#>\-*]|<div|<p)/.test(plainText.trim());
+      const trimmed = (plainText || '').trim();
+      const hasNewline = trimmed.indexOf(String.fromCharCode(10)) !== -1 || trimmed.indexOf(String.fromCharCode(13)) !== -1;
+      const startsWithBlock = trimmed.startsWith('#') || trimmed.startsWith('>') || trimmed.startsWith('-') || trimmed.startsWith('*') || trimmed.startsWith('<');
+      const isSimpleInline = Boolean(plainText) && !hasNewline && !startsWithBlock;
       if (isSimpleInline) {
         insertTextSafely(plainText);
         return;
@@ -1147,7 +1169,9 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
     // Global APIs exposed to React Native
     window.__setMarkdownContent = function(html) {
       editor.innerHTML = html;
+      checkEmpty();
       checkHeight();
+      checkSelection();
     };
 
     window.__toggleHeading = function(level) {
@@ -1282,11 +1306,21 @@ const NoteBodyEditor = forwardRef<NoteBodyEditorHandle, NoteBodyEditorProps>((pr
       insertHtmlSafely(html);
     };
 
+    window.__applyInlineFormat = function(cmd) {
+      getOrRestoreRange();
+      document.execCommand(cmd, false, null);
+      checkSelection();
+      triggerChange();
+    };
+
     window.__focusEditor = function() {
       editor.focus();
     };
 
     // Ready notification
+    checkEmpty();
+    checkHeight();
+    checkSelection();
     post({ type: 'LOADED' });
   </script>
 </body>

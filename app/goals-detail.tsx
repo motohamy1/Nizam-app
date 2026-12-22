@@ -47,12 +47,11 @@ interface SectionGroup {
 }
 
 export default function GoalsDetailScreen() {
-  const { year: y, month: m, day: d, title: tParam, autoAI } = useLocalSearchParams<{
+  const { year: y, month: m, day: d, title: tParam } = useLocalSearchParams<{
     year: string;
     month?: string;
     day?: string;
     title?: string;
-    autoAI?: string;
   }>();
 
   const year = parseInt(y || new Date().getFullYear().toString());
@@ -137,19 +136,6 @@ export default function GoalsDetailScreen() {
   const [formInitialCategory, setFormInitialCategory] = useState('');
   const [editingItem, setEditingItem] = useState<any | null>(null);
   const [selectedTaskDetailId, setSelectedTaskDetailId] = useState<any | null>(null);
-  const [hasAutoOpenedAI, setHasAutoOpenedAI] = useState(false);
-
-  /* eslint-disable react-hooks/set-state-in-effect */
-  React.useEffect(() => {
-    if (autoAI === 'true' && !hasAutoOpenedAI) {
-      setFormModalMode('create');
-      setEditingItem(null);
-      setFormInitialCategory(selectedCategoryFilter || '');
-      setFormModalVisible(true);
-      setHasAutoOpenedAI(true);
-    }
-  }, [autoAI, hasAutoOpenedAI, selectedCategoryFilter]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Handle hardware back press on Android to dismiss open modals first
   useFocusEffect(
@@ -377,13 +363,13 @@ export default function GoalsDetailScreen() {
               )}
             </View>
 
-            {/* Top Right Action Button: Unified Goal Creation with AI Co-Pilot */}
+            {/* Top Right Action Button: Lightweight manual goal creation (AI Goal Creation lives in Spongy Goals Bot) */}
             <LivePress
               style={[
                 styles.aiSparkleBtn,
                 {
-                  backgroundColor: isDarkMode ? '#1E1B4B' : '#7C3AED',
-                  borderColor: isDarkMode ? '#4338CA' : '#6D28D9',
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
                   paddingHorizontal: 12,
                   paddingVertical: 7,
                   borderRadius: 10,
@@ -392,9 +378,9 @@ export default function GoalsDetailScreen() {
               onPress={() => handleOpenCreate()}
               pressScale={0.94}
             >
-              <Ionicons name="sparkles" size={14} color="#AFE607" />
-              <Text style={[styles.aiSparkleBtnText, { color: '#FFFFFF', fontWeight: '800' }]}>
-                {isArabic ? '+ هدف' : '+ Goal'}
+              <Ionicons name="add" size={16} color={colors.text} />
+              <Text style={[styles.aiSparkleBtnText, { color: colors.text, fontWeight: '800' }]}>
+                {isArabic ? 'هدف' : 'Goal'}
               </Text>
             </LivePress>
           </View>

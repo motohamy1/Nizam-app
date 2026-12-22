@@ -87,6 +87,16 @@ const mutationMap: Record<string, any> = {
 
   // Auth / Settings
   'auth:updateSettings': apiAny.auth.updateSettings,
+
+  // Spongy Orchestration
+  'spongy:logActivity': apiAny.spongy?.logActivity,
+  'spongy:updateActivityLog': apiAny.spongy?.updateActivityLog,
+  'spongy:softDeleteActivityLog': apiAny.spongy?.softDeleteActivityLog,
+  'spongy:restoreActivityLog': apiAny.spongy?.restoreActivityLog,
+  'spongy:startDay': apiAny.spongy?.startDay,
+  'spongy:setDayMode': apiAny.spongy?.setDayMode,
+  'spongy:upsertMemory': apiAny.spongy?.upsertMemory,
+  'spongy:upsertWidget': apiAny.spongy?.upsertWidget,
 };
 
 const TEMP_ID_RE = /^temp_/;

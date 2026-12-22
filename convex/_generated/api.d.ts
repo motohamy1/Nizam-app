@@ -16,6 +16,8 @@ import type * as crons from "../crons.js";
 import type * as idempotency from "../idempotency.js";
 import type * as insights from "../insights.js";
 import type * as projects from "../projects.js";
+import type * as spongy from "../spongy.js";
+import type * as spongyAI from "../spongyAI.js";
 import type * as todos from "../todos.js";
 import type * as topics from "../topics.js";
 import type * as yearlyGoals from "../yearlyGoals.js";
@@ -35,6 +37,8 @@ declare const fullApi: ApiFromModules<{
   idempotency: typeof idempotency;
   insights: typeof insights;
   projects: typeof projects;
+  spongy: typeof spongy;
+  spongyAI: typeof spongyAI;
   todos: typeof todos;
   topics: typeof topics;
   yearlyGoals: typeof yearlyGoals;

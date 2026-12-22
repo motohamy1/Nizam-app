@@ -33,12 +33,16 @@ import { PlannerTopWidget } from '@/components/PlannerTopWidget';
 import { CardStack } from '@/components/CardStack';
 import LivePress from '@/components/LivePress';
 import DayTimelineSchedule from '@/components/DayTimelineSchedule';
+import { useDayWindow } from '@/hooks/useDayWindow';
 import TaskDetailModal from '@/components/TaskDetailModal';
 import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
-import { getEffectiveTaskDay } from '@/utils/taskDateUtils';
+import { getEffectiveTaskDay, resolveSleepCutoffHour } from '@/utils/taskDateUtils';
 import PlannerDateBar from '@/components/PlannerDateBar';
 import { GoalFormModal, GoalFormData } from '@/components/GoalFormModal';
 import { PostalStampGoalCard } from '@/components/ai-goals/PostalStampGoalCard';
+import { useMutation, useQuery } from 'convex/react';
+import { formatDayKey, type SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
+import { ActivityLogEditModal } from '@/components/spongy/ActivityLogEditModal';
 
 const months_en = [
   'January', 'February', 'March', 'April',
@@ -66,9 +70,10 @@ const LIST_TYPE_CARDS = [
 
 const Planner = () => {
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ year?: string; month?: string; day?: string; from?: string }>();
+  const params = useLocalSearchParams<{ year?: string; month?: string; day?: string; from?: string; highlightId?: string }>();
   const { colors, isDarkMode } = useTheme();
   const { userId, language } = useAuth();
+  const { dayWindow, setDayWindow, showPrayers, setShowPrayers } = useDayWindow();
   const { t, isArabic } = useTranslation(language);
   const styles = createPlannerStyles(colors, isArabic, isDarkMode);
   const homeStyles = createHomeStyles(colors, isArabic);
@@ -112,6 +117,7 @@ const Planner = () => {
   
   const [expandedTodoId, setExpandedTodoId] = useState<Id<"todos"> | null>(null);
   const [selectedTaskForModal, setSelectedTaskForModal] = useState<Id<"todos"> | null>(null);
+  const [editingActivityLog, setEditingActivityLog] = useState<SpongyActivityLog | null>(null);
   const [dayHubFilter, setDayHubFilter] = useState<'all' | 'tasks' | 'checklists' | 'notes' | 'completed'>('all');
   const [isTimerModalVisible, setTimerModalVisible] = useState(false);
   const [isProjectModalVisible, setProjectModalVisible] = useState(false);
@@ -291,6 +297,29 @@ const Planner = () => {
     ? new Date(currentYear, selectedMonth, selectedDay).getTime()
     : null;
 
+  const selectedDayKey = useMemo(
+    () => (selectedDateTs ? formatDayKey(selectedDateTs) : null),
+    [selectedDateTs]
+  );
+
+  const plannerDayTimeline = useQuery(
+    (api as any).spongy?.getDayActivityTimeline,
+    userId && selectedDayKey ? { userId, dayKey: selectedDayKey } : 'skip'
+  ) as { logs?: SpongyActivityLog[] } | undefined;
+
+  const updateActivityLogMut = useMutation((api as any).spongy?.updateActivityLog);
+  const softDeleteActivityLogMut = useMutation((api as any).spongy?.softDeleteActivityLog);
+
+  const spongyMemories = useQuery(
+    (api as any).spongy?.getMemories,
+    userId ? { userId } : 'skip'
+  ) as Array<{ key?: string; value?: string }> | undefined;
+
+  const sleepCutoffHour = useMemo(() => {
+    const entry = spongyMemories?.find((m) => m.key === 'sleep_cutoff');
+    return resolveSleepCutoffHour(entry?.value);
+  }, [spongyMemories]);
+
   const plannerChecklistItems = useOfflineQuery<any[]>('plannerItems_checklist', api.projects.getPlannerItems, selectedDateTs && userId ? { userId, date: selectedDateTs, listType: 'checklist' } : "skip");
   const plannerBulletItems = useOfflineQuery<any[]>('plannerItems_bullet', api.projects.getPlannerItems, selectedDateTs && userId ? { userId, date: selectedDateTs, listType: 'bullet' } : "skip");
   const plannerToggleItems = useOfflineQuery<any[]>('plannerItems_toggle', api.projects.getPlannerItems, selectedDateTs && userId ? { userId, date: selectedDateTs, listType: 'toggle' } : "skip");
@@ -304,7 +333,7 @@ const Planner = () => {
 
   const getTasksForDay = (day: number, month: number, year: number) => {
     return todos.filter(todo => {
-      const effectiveDayTs = getEffectiveTaskDay(todo);
+      const effectiveDayTs = getEffectiveTaskDay(todo, undefined, sleepCutoffHour);
       const todoDate = new Date(effectiveDayTs);
       return todoDate.getDate() === day && 
              todoDate.getMonth() === month && 
@@ -320,7 +349,7 @@ const Planner = () => {
 
   const getTasksForMonth = (monthIndex: number) => {
     return todos.filter(todo => {
-      const effectiveDayTs = getEffectiveTaskDay(todo);
+      const effectiveDayTs = getEffectiveTaskDay(todo, undefined, sleepCutoffHour);
       const todoDate = new Date(effectiveDayTs);
       return todoDate.getMonth() === monthIndex && todoDate.getFullYear() === activeYear;
     });
@@ -1577,6 +1606,10 @@ const Planner = () => {
 
         {/* ─── Day Timeline & Schedule Section (Directly under Goals) ─── */}
         <DayTimelineSchedule
+          dayWindow={dayWindow}
+          onChangeDayWindow={setDayWindow}
+          showPrayers={showPrayers}
+          onChangeShowPrayers={setShowPrayers}
           year={year}
           month={month}
           day={day}
@@ -1616,6 +1649,17 @@ const Planner = () => {
           onOpenTaskDetails={(todoId) => {
             setSelectedTaskForModal(todoId);
           }}
+          activityLogs={plannerDayTimeline?.logs || []}
+          highlightedItemId={params.highlightId || null}
+          onPressActivityLog={(log) => setEditingActivityLog(log)}
+          onDeleteActivityLog={(id) => softDeleteActivityLogMut({ id })}
+        />
+        <ActivityLogEditModal
+          log={editingActivityLog}
+          onClose={() => setEditingActivityLog(null)}
+          isArabic={isArabic}
+          onSave={(patch) => updateActivityLogMut(patch)}
+          onDelete={(id) => softDeleteActivityLogMut({ id })}
         />
 
         {/* ─── Dynamic Live Day Summary Card ─── */}

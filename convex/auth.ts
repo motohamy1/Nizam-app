@@ -98,6 +98,9 @@ export const getUserSettings = query({
       isAnonymous: user.isAnonymous ?? false,
       profilePictureUrl: user.profilePictureUrl,
       profilePictureId: user.profilePictureId,
+      dayStartMinutes: user.dayStartMinutes,
+      dayLengthMinutes: user.dayLengthMinutes,
+      showPrayerTimes: user.showPrayerTimes ?? false,
     };
   },
 });
@@ -109,6 +112,9 @@ export const updateSettings = mutation({
     notificationsEnabled: v.optional(v.boolean()),
     name: v.optional(v.string()),
     email: v.optional(v.string()),
+    dayStartMinutes: v.optional(v.number()),
+    dayLengthMinutes: v.optional(v.number()),
+    showPrayerTimes: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { userId, ...settings } = args;

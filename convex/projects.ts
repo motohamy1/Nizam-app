@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { insertWithLocalId } from "./idempotency";
+import { insertPassiveActivityLog } from "./spongy";
 
 // ─── Project Categories ───────────────────────────────────────────────────────
 
@@ -396,7 +397,28 @@ export const toggleChecklistItem = mutation({
   handler: async (ctx, args) => {
     const item = await ctx.db.get(args.id);
     if (!item) return;
-    await ctx.db.patch(args.id, { isCompleted: !item.isCompleted });
+    const nextDone = !item.isCompleted;
+    await ctx.db.patch(args.id, { isCompleted: nextDone });
+
+    if (nextDone && item.userId) {
+      try {
+        const dayKey = new Date(Date.now()).toISOString().slice(0, 10);
+        await insertPassiveActivityLog(ctx, {
+          userId: item.userId,
+          dayKey,
+          title: item.text,
+          bucket: "planned_focus",
+          actor: "spaces",
+          durationMs: 10 * 60000,
+          isFuzzyDuration: true,
+          localId: `auto_pchk_${item._id}_${dayKey}`,
+          linkedProjectId: item.projectId,
+          linkStatus: "explicit",
+        });
+      } catch (e) {
+        console.warn("Passive project checklist log skipped:", e);
+      }
+    }
   },
 });
 

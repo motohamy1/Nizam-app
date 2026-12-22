@@ -1,13 +1,15 @@
 import ScreenBackground from '@/components/ScreenBackground';
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, ScrollView, RefreshControl, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useQuery } from 'convex/react';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useAuth } from '@/hooks/useAuth';
 import useTheme from '@/hooks/useTheme';
 import { api } from '@/convex/_generated/api';
+import { getRecentDayKeys } from '@/hooks/useSpongyOrchestrator';
+import { BUCKET_META, bucketColor, formatDurationCompact } from '@/components/spongy/spongyTheme';
 import { FocusTopicsCard } from '@/components/FocusTopicsCard';
 import { WellbeingCard } from '@/components/WellbeingCard';
 import { ConcernRadar } from '@/components/ConcernRadar';
@@ -17,10 +19,16 @@ import { ProductivityTrends } from '@/components/ProductivityTrends';
 import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
 
 export default function InsightsScreen() {
-  const router = useRouter();
-  const { userId } = useAuth();
+  const { userId, language } = useAuth();
+  const isArabic = language === 'ar';
   const { colors, isDarkMode } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
+
+  const sevenDayKeys = useMemo(() => getRecentDayKeys(7), []);
+  const rangeSummary = useQuery(
+    (api as any).spongy?.getRangeBucketSummary,
+    userId ? { userId, dayKeys: sevenDayKeys } : 'skip'
+  ) as any | undefined;
   
   const rawDaily = useOfflineQuery('insights.daily', api.insights.getLatestInsights,
     userId ? { userId, period: "day" } : 'skip');
@@ -73,6 +81,66 @@ export default function InsightsScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingTop: 10 }]}
         showsVerticalScrollIndicator={false}
       >
+
+        {/* 4-Bucket Honest Day Breakdown (from Spongy activityLogs) */}
+        {rangeSummary && (
+          <View
+            style={[
+              styles.bucketCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <View style={[styles.bucketHeader, isArabic && { flexDirection: 'row-reverse' }]}>
+              <Text style={[styles.bucketTitle, { color: colors.text }]}>
+                {isArabic ? 'توزيع الوقت الحقيقي (7 أيام)' : 'Honest Time Breakdown (7d)'}
+              </Text>
+              <Text style={[styles.bucketMeta, { color: colors.textMuted }]}>
+                {rangeSummary.daysOffExcluded > 0
+                  ? isArabic
+                    ? `استُبعدت ${rangeSummary.daysOffExcluded} إجازة`
+                    : `${rangeSummary.daysOffExcluded} day off excluded`
+                  : isArabic
+                  ? `${rangeSummary.activeDaysCount} يوم نشط`
+                  : `${rangeSummary.activeDaysCount} active days`}
+              </Text>
+            </View>
+            <View style={[styles.bucketGrid, isArabic && { flexDirection: 'row-reverse' }]}>
+              {(['planned_focus', 'reactive_work', 'rest', 'drift'] as const).map((bKey) => {
+                const col = bucketColor(bKey, isDarkMode);
+                const totalMs = rangeSummary.totals?.[bKey] ?? 0;
+                const avgMs = rangeSummary.fairDailyAverages?.[bKey] ?? 0;
+                return (
+                  <View
+                    key={bKey}
+                    style={[
+                      styles.bucketTile,
+                      {
+                        backgroundColor: colors.bg,
+                        borderColor: colors.border,
+                        borderLeftColor: isArabic ? colors.border : col,
+                        borderRightColor: isArabic ? col : colors.border,
+                        borderLeftWidth: isArabic ? 1 : 3,
+                        borderRightWidth: isArabic ? 3 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.bucketLabel, { color: colors.textMuted }]}>
+                      {isArabic ? BUCKET_META[bKey].labelAr : BUCKET_META[bKey].labelEn}
+                    </Text>
+                    <Text style={[styles.bucketValue, { color: colors.text }]}>
+                      {formatDurationCompact(totalMs, isArabic)}
+                    </Text>
+                    <Text style={[styles.bucketAvg, { color: colors.textMuted }]}>
+                      {isArabic
+                        ? `معدل ${formatDurationCompact(avgMs, true)}/يوم`
+                        : `${formatDurationCompact(avgMs, false)}/day`}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         {/* Wellbeing Overview Card */}
         <WellbeingCard daily={daily} weekly={weekly} monthly={monthly} />
@@ -158,5 +226,53 @@ const styles = StyleSheet.create({
   },
   footerHighlight: {
     fontWeight: '600',
+  },
+  bucketCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+    gap: 10,
+  },
+  bucketHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  bucketTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bucketMeta: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  bucketGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  bucketTile: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    gap: 2,
+  },
+  bucketLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  bucketValue: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  bucketAvg: {
+    fontSize: 10,
+    fontWeight: '500',
   },
 });

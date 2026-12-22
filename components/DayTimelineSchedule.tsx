@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { View,
+  Switch,
   Text,
   TouchableOpacity,
   ScrollView,
@@ -18,38 +19,51 @@ import useTheme from '@/hooks/useTheme';
 import { useKeyboard } from '@/hooks/useKeyboard';
 import LivePress from '@/components/LivePress';
 import Reanimated, { FadeInDown, FadeIn, FadeOut } from 'react-native-reanimated';
+import { BentoTimeline, BentoItem } from '@/components/timeline/BentoTimeline';
+import * as Haptics from 'expo-haptics';
+import { TaskBlockParticles, TaskBlockTimer } from '@/components/TimelineTaskTimer';
+import {
+  DayWindow,
+  DEFAULT_DAY_WINDOW,
+  formatClock,
+  normalizeDayWindow,
+  offsetInWindow,
+  windowStartTimestamp,
+} from '@/utils/dayWindow';
 
-import { 
-  PrayerTimeItem, 
-  calculateLocalPrayerTimes, 
-  getDynamicPrayerTimes, 
-  getUserLocationConfig 
+import {
+  PrayerTimeItem,
+  calculateLocalPrayerTimes,
+  getDynamicPrayerTimes,
+  getUserLocationConfig
 } from '@/utils/prayerTimes';
+import type { SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
+import { BUCKET_META, bucketColor, formatDurationCompact } from '@/components/spongy/spongyTheme';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-const START_HOUR = 4; // 04:00 AM (accommodates Fajr in all seasons)
-const END_HOUR = 24; // 12:00 AM midnight (20 hours total)
-const TOTAL_HOURS = END_HOUR - START_HOUR;
-const TOTAL_MINUTES = TOTAL_HOURS * 60;
 const DRAG_SNAP_MINUTES = 15;
 const MIN_LONG_PRESS_MS = 350;
 
 export interface DayTimelineItem {
   id: string;
-  source: 'todo' | 'plannerItem' | 'prayer';
+  source: 'todo' | 'plannerItem' | 'prayer' | 'activityLog';
   rawItem?: any;
   title: string;
   subtitle?: string;
-  kind: 'meeting' | 'appointment' | 'checklist' | 'bullet' | 'prayer' | 'task';
+  kind: 'meeting' | 'appointment' | 'checklist' | 'bullet' | 'prayer' | 'task' | 'planned_focus' | 'reactive_work' | 'rest' | 'drift';
   timeHour: number; // 0..23
   timeMinute: number; // 0..59
   durationMinutes: number;
+  startOffsetMin: number; // minutes since the user's day started
   isCompleted: boolean;
   color?: string;
   icon?: string;
   location?: string;
   meetingLink?: string;
+  bucketLabel?: string;
+  carveOutCount?: number;
+  isParallel?: boolean;
 }
 
 interface DayTimelineScheduleProps {
@@ -70,6 +84,38 @@ interface DayTimelineScheduleProps {
   onAddTodo: (payload: any) => Promise<any>;
   onAddPlannerItem: (payload: any) => Promise<any>;
   onOpenTaskDetails?: (todoId: Id<'todos'>) => void;
+  /** The user's own day. Defaults to 4 AM for 20 hours. */
+  dayWindow?: DayWindow;
+  onChangeDayWindow?: (next: DayWindow) => void;
+  /** Prayer times are opt-in; off unless the user turns them on. */
+  showPrayers?: boolean;
+  onChangeShowPrayers?: (next: boolean) => void;
+  /** 'view' renders at full height with no inner scroll; long-press creates. */
+  mode?: 'edit' | 'view';
+  /** 'bento' renders proportional cards; 'classic' keeps the hour grid with drag-select. */
+  variant?: 'bento' | 'classic';
+  title?: string;
+  onRunTask?: (task: any) => void;
+  onPauseTask?: (task: any) => void;
+  /** Reports the y position of the NOW line inside this component, once. */
+  onNowOffset?: (y: number) => void;
+  /** Unified activityLogs from Spongy (planned_focus, reactive_work, rest, drift). */
+  activityLogs?: SpongyActivityLog[];
+  /** Item id (todo or activityLog) to pulse/highlight after orchestration. */
+  highlightedItemId?: string | null;
+  /** Called when user taps a logged activity block or fuzzy pill. */
+  onPressActivityLog?: (log: SpongyActivityLog) => void;
+  /** Optional long-press delete for activity logs. */
+  onDeleteActivityLog?: (id: string) => void;
+}
+
+interface UnscheduledEntry {
+  id: string;
+  source: 'todo' | 'plannerItem';
+  rawItem: any;
+  title: string;
+  done: boolean;
+  kind: DayTimelineItem['kind'];
 }
 
 const KIND_CONFIG: Record<string, { labelEn: string; labelAr: string; icon: string; defaultColor: string }> = {
@@ -79,6 +125,10 @@ const KIND_CONFIG: Record<string, { labelEn: string; labelAr: string; icon: stri
   checklist: { labelEn: 'Checklist', labelAr: 'قائمة', icon: 'list', defaultColor: '#06B6D4' },
   bullet: { labelEn: 'Bullet Note', labelAr: 'ملاحظة', icon: 'document-text', defaultColor: '#8B5CF6' },
   prayer: { labelEn: 'Prayer', labelAr: 'صلاة', icon: 'sparkles', defaultColor: '#A78BFA' },
+  planned_focus: { labelEn: 'Focus', labelAr: 'تركيز', icon: 'flash-outline', defaultColor: '#84CC16' },
+  reactive_work: { labelEn: 'Reactive', labelAr: 'تفاعلي', icon: 'call-outline', defaultColor: '#F59E0B' },
+  rest: { labelEn: 'Rest', labelAr: 'راحة', icon: 'cafe-outline', defaultColor: '#14B8A6' },
+  drift: { labelEn: 'Drift', labelAr: 'تشتت', icon: 'hourglass-outline', defaultColor: '#FB7185' },
 };
 
 type ZoomLevel = 'compact' | 'standard' | 'detailed';
@@ -109,8 +159,27 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   onAddTodo,
   onAddPlannerItem,
   onOpenTaskDetails,
+  dayWindow,
+  onChangeDayWindow,
+  showPrayers = false,
+  onChangeShowPrayers,
+  mode = 'edit',
+  variant = 'classic',
+  title,
+  onRunTask,
+  onPauseTask,
+  onNowOffset,
+  activityLogs = [],
+  highlightedItemId,
+  onPressActivityLog,
+  onDeleteActivityLog,
 }) => {
   const { colors, isDarkMode } = useTheme();
+  const win = dayWindow ?? DEFAULT_DAY_WINDOW;
+  const startMin = win.startMinutes;
+  const totalMinutes = win.lengthMinutes;
+  const totalHours = Math.ceil(totalMinutes / 60);
+  const isView = mode === 'view';
   const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const { height: screenHeight } = useWindowDimensions();
   const timelineScrollRef = useRef<ScrollViewInstance>(null);
@@ -122,6 +191,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   );
 
   useEffect(() => {
+    if (!showPrayers) return;
     let isMounted = true;
     const local = calculateLocalPrayerTimes(year, month, day, locationConfig);
     setPrayerTimes(local);
@@ -135,13 +205,13 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [year, month, day, locationConfig]);
+  }, [year, month, day, locationConfig, showPrayers]);
 
   // Zoom state
   const [zoomLevel, setZoomLevel] = useState<ZoomLevel>('standard');
   const hourHeight = ZOOM_CONFIG[zoomLevel].hourHeight;
   const minuteHeight = hourHeight / 60;
-  const totalTimelineHeight = TOTAL_HOURS * hourHeight;
+  const totalTimelineHeight = totalHours * hourHeight;
 
   // Modal State for Adding Schedule Item
   const [modalVisible, setModalVisible] = useState(false);
@@ -168,25 +238,14 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     }));
   };
 
-  // Is today indicator
-  const isToday = useMemo(() => {
-    const today = new Date();
-    return today.getFullYear() === year && today.getMonth() === month && today.getDate() === day;
-  }, [year, month, day]);
-
   const [currentMinutesFromStart, setCurrentMinutesFromStart] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isToday) {
-      setCurrentMinutesFromStart(null);
-      return;
-    }
+    const dayBegins = windowStartTimestamp(year, month, day, { startMinutes: startMin, lengthMinutes: totalMinutes });
     const updateNow = () => {
-      const now = new Date();
-      const h = now.getHours();
-      const m = now.getMinutes();
-      if (h >= START_HOUR && h <= END_HOUR) {
-        setCurrentMinutesFromStart((h - START_HOUR) * 60 + m);
+      const offset = (Date.now() - dayBegins) / 60000;
+      if (offset >= 0 && offset <= totalMinutes) {
+        setCurrentMinutesFromStart(offset);
       } else {
         setCurrentMinutesFromStart(null);
       }
@@ -194,36 +253,64 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     updateNow();
     const timer = setInterval(updateNow, 60000);
     return () => clearInterval(timer);
-  }, [isToday]);
+  }, [year, month, day, startMin, totalMinutes]);
 
   // Build unified chronological timeline items. Todos WITHOUT an explicit
   // time (no dueDate, or a midnight dueDate) are pulled out into the
   // "Unscheduled" lane instead of being faked at a fixed hour — that fake
   // pile-up (everything at 09:00) is what made unrelated tasks render
   // compacted together in one column block.
-  const { scheduledItems, unscheduledTodos } = useMemo<{
+  const { scheduledItems, unscheduledEntries, fuzzyLogs } = useMemo<{
     scheduledItems: DayTimelineItem[];
-    unscheduledTodos: any[];
+    unscheduledEntries: UnscheduledEntry[];
+    fuzzyLogs: SpongyActivityLog[];
   }>(() => {
     const scheduledItems: DayTimelineItem[] = [];
-    const unscheduledTodos: any[] = [];
+    const unscheduledEntries: UnscheduledEntry[] = [];
+    const fuzzyLogs: SpongyActivityLog[] = [];
+
+    const carveOutCountByParent = new Map<string, number>();
+    for (const log of activityLogs) {
+      if (log.isDeleted || !log.parentEnvelopeId) continue;
+      carveOutCountByParent.set(
+        log.parentEnvelopeId,
+        (carveOutCountByParent.get(log.parentEnvelopeId) || 0) + 1
+      );
+    }
+
+    const loggedTodoIds = new Set<string>();
+    for (const log of activityLogs) {
+      if (log.isDeleted) continue;
+      if (log.linkedTodoId && !log.isFuzzyDuration && typeof log.startTime === 'number' && typeof log.endTime === 'number' && log.endTime > log.startTime) {
+        loggedTodoIds.add(log.linkedTodoId);
+      }
+    }
 
     // 1. Todos & Tasks for this day
     tasks.forEach((todo) => {
+      if (loggedTodoIds.has(todo._id) && todo.status === 'done') return;
       const due = todo.dueDate ? new Date(todo.dueDate) : null;
       const hasExplicitTime = !!due && !(due.getHours() === 0 && due.getMinutes() === 0);
-      if (!hasExplicitTime) {
-        unscheduledTodos.push(todo);
+      const offset = hasExplicitTime ? offsetInWindow(due!.getHours(), due!.getMinutes(), { startMinutes: startMin, lengthMinutes: totalMinutes }) : null;
+
+      let kind: DayTimelineItem['kind'] = 'task';
+      if (todo.meetingLink || todo.type === 'meeting') kind = 'meeting';
+      else if (todo.location || todo.type === 'appointment' || todo.type === 'reminder') kind = 'appointment';
+
+      if (offset === null) {
+        unscheduledEntries.push({
+          id: todo._id,
+          source: 'todo',
+          rawItem: todo,
+          title: todo.text || (isArabic ? 'مهمة' : 'Task'),
+          done: todo.status === 'done',
+          kind,
+        });
         return;
       }
 
       let duration = todo.timerDuration ? Math.round(todo.timerDuration / 60000) : 30;
       if (duration < 15) duration = 15;
-
-      let kind: DayTimelineItem['kind'] = 'task';
-      if (todo.meetingLink || todo.type === 'meeting') kind = 'meeting';
-      else if (todo.location || todo.type === 'appointment') kind = 'appointment';
-      else if (todo.type === 'reminder') kind = 'appointment';
 
       scheduledItems.push({
         id: todo._id,
@@ -235,6 +322,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         timeHour: due!.getHours(),
         timeMinute: due!.getMinutes(),
         durationMinutes: duration,
+        startOffsetMin: offset,
         isCompleted: todo.status === 'done',
         color: todo.status === 'done' ? '#10B981' : KIND_CONFIG[kind]?.defaultColor || colors.primary,
         location: todo.location,
@@ -242,43 +330,73 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       });
     });
 
-    // 2. Planner items (Checklists & Bullet points with default spread)
-    checklistItems.forEach((cItem, idx) => {
-      const timeH = Math.min(22, 10 + (idx % 8));
+    // 2. Spongy Unified Activity Logs (timed -> grid, fuzzy -> flexible logged strip)
+    activityLogs.forEach((log) => {
+      if (log.isDeleted) return;
+      const hasExactRange =
+        !log.isFuzzyDuration &&
+        typeof log.startTime === 'number' &&
+        typeof log.endTime === 'number' &&
+        log.endTime > log.startTime;
+
+      if (!hasExactRange) {
+        fuzzyLogs.push(log);
+        return;
+      }
+
+      const startDt = new Date(log.startTime!);
+      const offset = offsetInWindow(startDt.getHours(), startDt.getMinutes(), {
+        startMinutes: startMin,
+        lengthMinutes: totalMinutes,
+      });
+
+      if (offset === null) {
+        fuzzyLogs.push(log);
+        return;
+      }
+
+      const durMins = Math.max(15, Math.round((log.endTime! - log.startTime!) / 60000));
+      const bMeta = BUCKET_META[log.bucket];
+      const bCol = bucketColor(log.bucket, isDarkMode);
+      const carveOuts = carveOutCountByParent.get(log._id) || 0;
+
       scheduledItems.push({
-        id: cItem._id,
-        source: 'plannerItem',
-        rawItem: cItem,
-        title: cItem.text,
-        subtitle: isArabic ? 'عنصر قائمة تحقق' : 'Checklist item',
-        kind: 'checklist',
-        timeHour: timeH,
-        timeMinute: 0,
-        durationMinutes: 25,
-        isCompleted: !!cItem.isCompleted,
-        color: '#06B6D4',
+        id: log._id,
+        source: 'activityLog',
+        rawItem: log,
+        title: log.title,
+        subtitle: log.source === 'voice'
+          ? (isArabic ? 'مسجّل صوتياً · اضغط للتعديل' : 'Voice logged · Tap to edit')
+          : log.source === 'chat'
+          ? (isArabic ? 'مسجّل عبر سبونجي' : 'Logged by Spongy')
+          : undefined,
+        kind: log.bucket,
+        timeHour: startDt.getHours(),
+        timeMinute: startDt.getMinutes(),
+        durationMinutes: durMins,
+        startOffsetMin: offset,
+        isCompleted: log.bucket === 'planned_focus' || log.bucket === 'reactive_work',
+        color: bCol,
+        bucketLabel: isArabic ? bMeta.labelAr : bMeta.labelEn,
+        carveOutCount: carveOuts,
+        isParallel: Boolean(log.parallelLaneGroupId),
       });
     });
 
-    bulletItems.forEach((bItem, idx) => {
-      const timeH = Math.min(22, 14 + (idx % 6));
-      scheduledItems.push({
-        id: bItem._id,
+    // 3. Planner items have no clock time yet, so they live in the pinned lane
+    [...checklistItems.map((i) => ({ i, kind: 'checklist' as const })), ...bulletItems.map((i) => ({ i, kind: 'bullet' as const }))].forEach(({ i, kind }) => {
+      unscheduledEntries.push({
+        id: i._id,
         source: 'plannerItem',
-        rawItem: bItem,
-        title: bItem.text,
-        subtitle: bItem.content || (isArabic ? 'نقطة مرجعية' : 'Bullet point note'),
-        kind: 'bullet',
-        timeHour: timeH,
-        timeMinute: 15,
-        durationMinutes: 20,
-        isCompleted: !!bItem.isCompleted,
-        color: '#8B5CF6',
+        rawItem: i,
+        title: i.text,
+        done: !!i.isCompleted,
+        kind,
       });
     });
 
-    return { scheduledItems, unscheduledTodos };
-  }, [tasks, checklistItems, bulletItems, isArabic, colors.primary]);
+    return { scheduledItems, unscheduledEntries, fuzzyLogs };
+  }, [tasks, checklistItems, bulletItems, activityLogs, isArabic, isDarkMode, colors.primary, startMin, totalMinutes]);
 
   const TOP_OFFSET = 12;
 
@@ -286,8 +404,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   const laidOutItems = useMemo(() => {
     // 1. Sort by start time, then by longer duration first
     const sorted = [...scheduledItems].sort((a, b) => {
-      const aStart = (a.timeHour - START_HOUR) * 60 + a.timeMinute;
-      const bStart = (b.timeHour - START_HOUR) * 60 + b.timeMinute;
+      const aStart = a.startOffsetMin;
+      const bStart = b.startOffsetMin;
       if (aStart !== bStart) return aStart - bStart;
       return b.durationMinutes - a.durationMinutes;
     });
@@ -303,14 +421,14 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     }
 
     const nodes: EventNode[] = sorted.map((item) => {
-      const startMin = Math.max(0, (item.timeHour - START_HOUR) * 60 + item.timeMinute);
-      const endMin = startMin + Math.max(15, item.durationMinutes);
-      const top = startMin * minuteHeight + TOP_OFFSET;
+      const itemStart = item.startOffsetMin;
+      const endMin = itemStart + Math.max(15, item.durationMinutes);
+      const top = itemStart * minuteHeight + TOP_OFFSET;
       const height = Math.max(34, item.durationMinutes * minuteHeight - 3);
 
       return {
         item,
-        startMin,
+        startMin: itemStart,
         endMin,
         top,
         height,
@@ -415,7 +533,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   };
 
   const openAddAtTime = (hour: number, minute: number = 0, durationMin?: number) => {
-    const clampedHour = Math.max(0, Math.min(23, hour));
+    const clampedHour = ((Math.floor(hour) % 24) + 24) % 24;
     const h12 = clampedHour % 12 === 0 ? 12 : clampedHour % 12;
     const dur = durationMin && durationMin > 0 ? durationMin : 30;
     setSelectedHour(h12);
@@ -443,6 +561,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   const dragClaimedRef = useRef(false);
   const minuteHeightRef = useRef(minuteHeight);
   minuteHeightRef.current = minuteHeight;
+  const windowRef = useRef({ startMin, totalMinutes });
+  windowRef.current = { startMin, totalMinutes };
 
   const startDrag = useCallback((startMin: number) => {
     dragSelRef.current = { startMin, endMin: startMin + DRAG_SNAP_MINUTES };
@@ -493,7 +613,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         if (!sel) return;
         const rawEnd = sel.startMin + g.dy / minuteHeightRef.current;
         const snapped = Math.round(rawEnd / DRAG_SNAP_MINUTES) * DRAG_SNAP_MINUTES;
-        const clamped = Math.max(0, Math.min(TOTAL_MINUTES, snapped));
+        const { startMin: ws, totalMinutes: wl } = windowRef.current;
+        const clamped = Math.max(ws, Math.min(ws + wl, snapped));
         // Re-render only when the snapped value actually changes.
         if (clamped !== sel.endMin) {
           dragSelRef.current = { ...sel, endMin: clamped };
@@ -517,7 +638,10 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     if (isPM && h24 < 12) h24 += 12;
     if (!isPM && h24 === 12) h24 = 0;
 
-    const targetDate = new Date(year, month, day, h24, selectedMinute).getTime();
+    // Clock times earlier than the day's start belong to the part of the
+    // user's day that runs past midnight.
+    const dayShift = h24 * 60 + selectedMinute < startMin ? 1 : 0;
+    const targetDate = new Date(year, month, day + dayShift, h24, selectedMinute).getTime();
 
     if (selectedKind === 'bullet' || selectedKind === 'checklist') {
       await onAddPlannerItem({
@@ -555,8 +679,100 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     return `${h}:${m} ${ampm}`;
   };
 
-  // Generate continuous hours array (05:00 to 23:00)
-  const hoursArray = Array.from({ length: TOTAL_HOURS }, (_, i) => START_HOUR + i);
+  // Hours of the user's day, counted from its start (values above 23 wrap past midnight).
+  const hoursArray = Array.from({ length: totalHours }, (_, i) => Math.floor(startMin / 60) + i);
+
+  const [windowModalVisible, setWindowModalVisible] = useState(false);
+  const [draftStartHour, setDraftStartHour] = useState(Math.floor(startMin / 60));
+  const [draftLengthHours, setDraftLengthHours] = useState(Math.round(totalMinutes / 60));
+
+  const openWindowModal = () => {
+    setDraftStartHour(Math.floor(startMin / 60));
+    setDraftLengthHours(Math.round(totalMinutes / 60));
+    setWindowModalVisible(true);
+  };
+
+  const saveWindow = () => {
+    onChangeDayWindow?.(normalizeDayWindow(draftStartHour * 60, draftLengthHours * 60));
+    setWindowModalVisible(false);
+  };
+
+  const canvasTopRef = useRef<number | null>(null);
+  const bentoNowYRef = useRef<number | null>(null);
+  const reportedNowRef = useRef(false);
+  const reportNow = useCallback(() => {
+    if (reportedNowRef.current || !onNowOffset) return;
+    if (canvasTopRef.current === null) return;
+    if (variant === 'bento') {
+      if (bentoNowYRef.current === null) return;
+      reportedNowRef.current = true;
+      onNowOffset(canvasTopRef.current + bentoNowYRef.current);
+      return;
+    }
+    if (currentMinutesFromStart === null) return;
+    reportedNowRef.current = true;
+    onNowOffset(canvasTopRef.current + TOP_OFFSET + currentMinutesFromStart * minuteHeight);
+  }, [onNowOffset, currentMinutesFromStart, minuteHeight, variant]);
+  useEffect(() => {
+    reportNow();
+  }, [reportNow]);
+
+  const handleBentoNowY = useCallback(
+    (y: number) => {
+      bentoNowYRef.current = y;
+      reportNow();
+    },
+    [reportNow]
+  );
+
+  // Everything with a clock time, prayers included, for the bento board.
+  const bentoItems = useMemo<BentoItem[]>(() => {
+    const prayerItems: BentoItem[] = (showPrayers ? prayerTimes : [])
+      .map((prayer) => {
+        const offset = offsetInWindow(prayer.hour, prayer.minute, { startMinutes: startMin, lengthMinutes: totalMinutes });
+        if (offset === null) return null;
+        return {
+          id: `prayer-${prayer.key}`,
+          source: 'prayer' as const,
+          rawItem: prayer,
+          title: isArabic ? prayer.ar : prayer.en,
+          kind: 'prayer',
+          timeHour: prayer.hour,
+          timeMinute: prayer.minute,
+          durationMinutes: 20,
+          startOffsetMin: offset,
+          isCompleted: !!completedPrayers[prayer.key],
+        };
+      })
+      .filter(Boolean) as BentoItem[];
+    return [...(scheduledItems as BentoItem[]), ...prayerItems];
+  }, [scheduledItems, prayerTimes, showPrayers, completedPrayers, isArabic, startMin, totalMinutes]);
+
+  const confirmDeleteItem = (item: BentoItem) => {
+    if (item.source === 'prayer') return;
+    Alert.alert(isArabic ? 'خيارات' : 'Options', item.title, [
+      { text: isArabic ? 'إلغاء' : 'Cancel', style: 'cancel' },
+      {
+        text: isArabic ? 'حذف' : 'Delete',
+        style: 'destructive',
+        onPress: () =>
+          item.source === 'todo' ? onDeleteTodo(item.rawItem._id) : onDeletePlannerItem(item.rawItem._id),
+      },
+    ]);
+  };
+
+  const CanvasWrapper: any = isView ? View : ScrollView;
+  const canvasWrapperProps = isView
+    ? {
+        style: [styles.canvasScroll, { height: totalTimelineHeight + TOP_OFFSET + 30, borderColor: colors.border, backgroundColor: isDarkMode ? '#12141A' : '#FAFAFC' }],
+      }
+    : {
+        ref: timelineScrollRef,
+        nestedScrollEnabled: true,
+        showsVerticalScrollIndicator: false,
+        style: [styles.canvasScroll, { maxHeight: 460, borderColor: colors.border, backgroundColor: isDarkMode ? '#12141A' : '#FAFAFC' }],
+        contentContainerStyle: { height: totalTimelineHeight + TOP_OFFSET + 30 },
+      };
 
   return (
     <View style={styles.container}>
@@ -568,25 +784,40 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.headerTitle, { color: colors.text }]} numberOfLines={1}>
-              {t.daySchedule || (isArabic ? 'جدول اليوم الزمني' : 'Day Schedule')}
+              {title || t.daySchedule || (isArabic ? 'جدول اليوم الزمني' : 'Day Schedule')}
             </Text>
             <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>
-              {scheduledItems.length + unscheduledTodos.length} {isArabic ? 'حدث مجدول' : 'scheduled events'}
+              {scheduledItems.length + unscheduledEntries.length} {isArabic ? 'حدث مجدول' : 'scheduled events'}
             </Text>
           </View>
         </View>
 
-        {/* Quick Add Button */}
-        <LivePress
-          style={[styles.addBtn, { backgroundColor: colors.primary }]}
-          onPress={() => openAddAtTime(new Date().getHours())}
-          pressScale={0.94}
-        >
-          <Ionicons name="add" size={18} color={colors.primaryText} />
-          <Text style={[styles.addBtnText, { color: colors.primaryText }]}>
-            {isArabic ? 'إضافة' : 'Add'}
-          </Text>
-        </LivePress>
+        {onChangeDayWindow ? (
+          <LivePress
+            style={[styles.windowChip, { borderColor: colors.border, backgroundColor: colors.surface }]}
+            onPress={openWindowModal}
+            pressScale={0.95}
+          >
+            <Ionicons name="sunny-outline" size={13} color={colors.primary} />
+            <Text style={[styles.windowChipText, { color: colors.text }]} numberOfLines={1}>
+              {formatClock(startMin, isArabic)} → {formatClock(startMin + totalMinutes, isArabic)}
+            </Text>
+          </LivePress>
+        ) : null}
+
+        {/* Quick Add Button (edit mode only; the view-only timeline creates by long-press) */}
+        {!isView ? (
+          <LivePress
+            style={[styles.addBtn, { backgroundColor: colors.primary }]}
+            onPress={() => openAddAtTime(new Date().getHours())}
+            pressScale={0.94}
+          >
+            <Ionicons name="add" size={18} color={colors.primaryText} />
+            <Text style={[styles.addBtnText, { color: colors.primaryText }]}>
+              {isArabic ? 'إضافة' : 'Add'}
+            </Text>
+          </LivePress>
+        ) : null}
       </View>
 
       {/* ─── Timeline Controls Bar (Row 2: Zoom Switcher & Hint) ─── */}
@@ -622,13 +853,73 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
           <Ionicons name="finger-print-outline" size={12} color={colors.primary} />
           <Text style={[styles.hintText, { color: colors.textMuted }]} numberOfLines={1}>
-            {isArabic ? 'اضغط مطولاً واسحب لتحديد فترة' : 'Hold & drag to block a time range'}
+            {isView
+              ? (isArabic ? 'اضغط مطولاً لإضافة عنصر' : 'Hold to add to your day')
+              : (isArabic ? 'اضغط مطولاً واسحب لتحديد فترة' : 'Hold & drag to block a time range')}
           </Text>
         </View>
       </View>
 
+      {/* ─── Flexible Logged Today Strip (fuzzy-duration activityLogs) ─── */}
+      {fuzzyLogs.length > 0 && (
+        <View
+          style={[
+            styles.unscheduledBar,
+            { backgroundColor: colors.surface, borderColor: colors.border, marginBottom: 6 },
+            isArabic && { flexDirection: 'row-reverse' },
+          ]}
+        >
+          <View style={[styles.unscheduledLabelWrap, isArabic && { flexDirection: 'row-reverse' }]}>
+            <Ionicons name="sparkles-outline" size={13} color={isDarkMode ? '#DBD4FD' : '#6C38E9'} />
+            <Text style={[styles.unscheduledLabelText, { color: colors.text }]}>
+              {isArabic ? `سُجّل اليوم (${fuzzyLogs.length})` : `Logged Flexible (${fuzzyLogs.length})`}
+            </Text>
+          </View>
+          <View style={[styles.unscheduledWrap, isArabic && { flexDirection: 'row-reverse' }]}>
+            {fuzzyLogs.map((log) => {
+              const col = bucketColor(log.bucket, isDarkMode);
+              const isHighlighted = highlightedItemId === log._id;
+              return (
+                <TouchableOpacity
+                  key={log._id}
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    onPressActivityLog?.(log);
+                  }}
+                  style={[
+                    styles.unscheduledPill,
+                    {
+                      backgroundColor: isDarkMode ? '#1E222D' : '#FFFFFF',
+                      borderColor: isHighlighted ? '#A78BFA' : col + '70',
+                      borderWidth: isHighlighted ? 2 : 1,
+                    },
+                    isArabic && { flexDirection: 'row-reverse' },
+                  ]}
+                >
+                  <View style={[styles.unscheduledDot, { backgroundColor: col }]} />
+                  <Text
+                    style={[
+                      styles.unscheduledPillText,
+                      { color: colors.text },
+                      isArabic && { textAlign: 'right' },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {log.title}
+                  </Text>
+                  <Text style={{ fontSize: 10, fontWeight: '700', color: colors.textMuted }}>
+                    {formatDurationCompact(log.durationMs || 0, isArabic)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      )}
+
       {/* ─── Unscheduled / All-day Lane (todos with no explicit time) ─── */}
-      {unscheduledTodos.length > 0 && (
+      {variant !== 'bento' && unscheduledEntries.length > 0 && (
         <View
           style={[
             styles.unscheduledBar,
@@ -639,26 +930,18 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           <View style={[styles.unscheduledLabelWrap, isArabic && { flexDirection: 'row-reverse' }]}>
             <Ionicons name="albums-outline" size={13} color={colors.primary} />
             <Text style={[styles.unscheduledLabelText, { color: colors.text }]}>
-              {isArabic ? `بدون وقت (${unscheduledTodos.length})` : `Unscheduled (${unscheduledTodos.length})`}
+              {isArabic ? `بدون وقت (${unscheduledEntries.length})` : `Unscheduled (${unscheduledEntries.length})`}
             </Text>
           </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={[styles.unscheduledScroll, isArabic && { flexDirection: 'row-reverse' }]}
-          >
-            {unscheduledTodos.map((todo) => {
-              const done = todo.status === 'done';
-              const kind: DayTimelineItem['kind'] =
-                todo.meetingLink || todo.type === 'meeting'
-                  ? 'meeting'
-                  : todo.location || todo.type === 'appointment' || todo.type === 'reminder'
-                  ? 'appointment'
-                  : 'task';
+          <View style={[styles.unscheduledWrap, isArabic && { flexDirection: 'row-reverse' }]}>
+            {unscheduledEntries.map((entry) => {
+              const todo = entry.rawItem;
+              const done = entry.done;
+              const kind = entry.kind;
               const dotColor = done ? '#10B981' : KIND_CONFIG[kind]?.defaultColor || colors.primary;
               return (
                 <View
-                  key={todo._id}
+                  key={entry.id}
                   style={[
                     styles.unscheduledPill,
                     {
@@ -670,7 +953,9 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                 >
                   <LivePress
                     style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 5, flexShrink: 1 }}
-                    onPress={() => onOpenTaskDetails?.(todo._id)}
+                    onPress={() => {
+                      if (entry.source === 'todo') onOpenTaskDetails?.(todo._id);
+                    }}
                     pressScale={0.95}
                   >
                     <View style={[styles.unscheduledDot, { backgroundColor: dotColor }]} />
@@ -683,7 +968,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                       ]}
                       numberOfLines={1}
                     >
-                      {todo.text || (isArabic ? 'مهمة' : 'Task')}
+                      {entry.title}
                     </Text>
                   </LivePress>
                   <TouchableOpacity
@@ -694,7 +979,10 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                         backgroundColor: done ? '#10B981' : 'transparent',
                       },
                     ]}
-                    onPress={() => onToggleTodo(todo._id, todo.status)}
+                    onPress={() => {
+                      if (entry.source === 'todo') onToggleTodo(todo._id, todo.status);
+                      else onTogglePlannerItem(todo._id, todo.isCompleted);
+                    }}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     {done && <Ionicons name="checkmark" size={10} color="#FFFFFF" />}
@@ -702,7 +990,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                 </View>
               );
             })}
-          </ScrollView>
+          </View>
         </View>
       )}
 
@@ -710,14 +998,53 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       {/* The wrapper owns the drag-to-select gesture; it only claims moves
           while a long-press selection is active, so normal scrolling and taps
           pass straight through to the ScrollView and slot touchables. */}
-      <View style={{ flex: 1 }} {...timelinePanHandlers}>
-      <ScrollView
-        ref={timelineScrollRef}
-        nestedScrollEnabled
-        showsVerticalScrollIndicator={false}
-        style={[styles.canvasScroll, { maxHeight: 460, borderColor: colors.border, backgroundColor: isDarkMode ? '#12141A' : '#FAFAFC' }]}
-        contentContainerStyle={{ height: totalTimelineHeight + TOP_OFFSET + 30 }}
+      {variant === 'bento' ? (
+        <View
+          onLayout={(e) => {
+            canvasTopRef.current = e.nativeEvent.layout.y;
+            reportNow();
+          }}
+        >
+          <BentoTimeline
+            items={bentoItems}
+            unscheduled={unscheduledEntries}
+            dayWindow={{ startMinutes: startMin, lengthMinutes: totalMinutes }}
+            nowOffsetMin={currentMinutesFromStart}
+            pxPerHour={hourHeight}
+            isArabic={isArabic}
+            kindConfig={KIND_CONFIG}
+            onOpen={(item) => {
+              if (item.source === 'todo' && item.rawItem) onOpenTaskDetails?.(item.rawItem._id);
+            }}
+            onToggle={(item) => {
+              if (item.source === 'todo') onToggleTodo(item.rawItem._id, item.rawItem.status);
+              else if (item.source === 'plannerItem') onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
+              else togglePrayer(item.rawItem.key);
+            }}
+            onItemLongPress={confirmDeleteItem}
+            onLongPressAt={(minuteOfDay) => openAddAtTime(Math.floor(minuteOfDay / 60), ((minuteOfDay % 60) + 60) % 60)}
+            onOpenUnscheduled={(entry) => {
+              if (entry.source === 'todo') onOpenTaskDetails?.(entry.rawItem._id);
+            }}
+            onToggleUnscheduled={(entry) => {
+              if (entry.source === 'todo') onToggleTodo(entry.rawItem._id, entry.rawItem.status);
+              else onTogglePlannerItem(entry.rawItem._id, entry.rawItem.isCompleted);
+            }}
+            onRunTask={onRunTask}
+            onPauseTask={onPauseTask}
+            onNowY={handleBentoNowY}
+          />
+        </View>
+      ) : (
+      <View
+        style={{ flex: 1 }}
+        {...(isView ? {} : timelinePanHandlers)}
+        onLayout={(e) => {
+          canvasTopRef.current = e.nativeEvent.layout.y;
+          reportNow();
+        }}
       >
+      <CanvasWrapper {...canvasWrapperProps}>
         <View style={[styles.canvasInner, { height: totalTimelineHeight + TOP_OFFSET + 20 }]}>
           {/* 1. Hour Lines & Touchable Slots */}
           {hoursArray.map((h, idx) => {
@@ -746,8 +1073,15 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                   {/* Top Half Slot Touch Target (:00) */}
                   <TouchableOpacity
                     style={[styles.slotTouchTarget, { top: 0, height: hourHeight / 2 }]}
-                    onPress={() => openAddAtTime(h, 0)}
-                    onLongPress={() => startDrag(h * 60)}
+                    onPress={isView ? undefined : () => openAddAtTime(h, 0)}
+                    onLongPress={() => {
+                      if (isView) {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                        openAddAtTime(h, 0);
+                      } else {
+                        startDrag(h * 60);
+                      }
+                    }}
                     onPressOut={() => {
                       // Long-press released without dragging → quick add.
                       if (dragSelRef.current && !dragClaimedRef.current) {
@@ -761,8 +1095,15 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                   {/* Bottom Half Slot Touch Target (:30) */}
                   <TouchableOpacity
                     style={[styles.slotTouchTarget, { top: hourHeight / 2, height: hourHeight / 2 }]}
-                    onPress={() => openAddAtTime(h, 30)}
-                    onLongPress={() => startDrag(h * 60 + 30)}
+                    onPress={isView ? undefined : () => openAddAtTime(h, 30)}
+                    onLongPress={() => {
+                      if (isView) {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                        openAddAtTime(h, 30);
+                      } else {
+                        startDrag(h * 60 + 30);
+                      }
+                    }}
                     onPressOut={() => {
                       if (dragSelRef.current && !dragClaimedRef.current) {
                         finishDragRef.current();
@@ -777,9 +1118,9 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           })}
 
           {/* 2. Slim Non-Intrusive Floating Prayer Ribbons (Accurate Dynamic Location Times) */}
-          {prayerTimes.map((prayer) => {
-            const pStartMin = (prayer.hour - START_HOUR) * 60 + prayer.minute;
-            if (pStartMin < 0 || pStartMin > TOTAL_HOURS * 60) return null;
+          {(showPrayers ? prayerTimes : []).map((prayer) => {
+            const pStartMin = offsetInWindow(prayer.hour, prayer.minute, { startMinutes: startMin, lengthMinutes: totalMinutes });
+            if (pStartMin === null) return null;
             const topPos = pStartMin * minuteHeight + TOP_OFFSET;
             const isDone = !!completedPrayers[prayer.key];
 
@@ -873,6 +1214,16 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
               const gap = item.totalCols > 1 ? 1.5 : 0;
               const isCompactCol = item.totalCols >= 2;
 
+              const isLog = item.source === 'activityLog';
+              const isHighlighted = Boolean(highlightedItemId && item.id === highlightedItemId);
+              const cardBgColor = isHighlighted
+                ? (isDarkMode ? '#2B234A' : '#F3EEFF')
+                : isLog
+                ? (isDarkMode ? '#191B26' : '#FBFBFF')
+                : isDone
+                ? (isDarkMode ? '#1E293B' : '#F1F5F9')
+                : (isDarkMode ? '#1E222D' : '#FFFFFF');
+
               return (
                 <Reanimated.View
                   key={item.id}
@@ -882,14 +1233,13 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                     {
                       top: item.top,
                       height: item.height,
-                      backgroundColor: isDone
-                        ? (isDarkMode ? '#1E293B' : '#F1F5F9')
-                        : (isDarkMode ? '#1E222D' : '#FFFFFF'),
-                      borderColor: isDone ? colors.border : nodeColor + '50',
+                      backgroundColor: cardBgColor,
+                      borderColor: isHighlighted ? '#A78BFA' : (isDone && !isLog ? colors.border : nodeColor + '65'),
+                      borderWidth: isHighlighted ? 2 : 1,
                       borderLeftColor: nodeColor,
-                      borderLeftWidth: isArabic ? 1 : (isCompactCol ? 2.5 : 3.5),
-                      borderRightWidth: isArabic ? (isCompactCol ? 2.5 : 3.5) : 1,
-                      borderRightColor: nodeColor,
+                      borderLeftWidth: isArabic ? (isHighlighted ? 2 : 1) : (isCompactCol ? 3 : 4),
+                      borderRightWidth: isArabic ? (isCompactCol ? 3 : 4) : (isHighlighted ? 2 : 1),
+                      borderRightColor: isArabic ? nodeColor : (isHighlighted ? '#A78BFA' : nodeColor + '65'),
                       paddingHorizontal: isCompactCol ? 5 : 8,
                       paddingVertical: isCompactCol ? 2 : 4,
                     },
@@ -904,15 +1254,30 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                         },
                   ]}
                 >
+                  {item.source === 'todo' && item.kind === 'task' && item.rawItem ? (
+                    <TaskBlockParticles task={item.rawItem} />
+                  ) : null}
                   <LivePress
                     style={styles.eventCardContent}
                     onPress={() => {
-                      if (item.source === 'todo' && item.rawItem && onOpenTaskDetails) {
+                      if (item.source === 'activityLog' && item.rawItem && onPressActivityLog) {
+                        Haptics.selectionAsync();
+                        onPressActivityLog(item.rawItem);
+                      } else if (item.source === 'todo' && item.rawItem && onOpenTaskDetails) {
                         onOpenTaskDetails(item.rawItem._id);
                       }
                     }}
                     onLongPress={() => {
-                      if (item.source === 'todo') {
+                      if (item.source === 'activityLog' && item.rawItem && onDeleteActivityLog) {
+                        Alert.alert(
+                          isArabic ? 'خيارات السجل' : 'Log Options',
+                          item.title,
+                          [
+                            { text: isArabic ? 'إلغاء' : 'Cancel', style: 'cancel' },
+                            { text: isArabic ? 'حذف' : 'Delete', style: 'destructive', onPress: () => onDeleteActivityLog(item.rawItem._id) },
+                          ]
+                        );
+                      } else if (item.source === 'todo') {
                         Alert.alert(
                           isArabic ? 'خيارات' : 'Options',
                           item.title,
@@ -961,28 +1326,45 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                             {item.totalCols === 1 ? ` (${item.durationMinutes}m)` : ''}
                           </Text>
                         ) : null}
-                        <TouchableOpacity
-                          style={[
-                            styles.eventCheckCircle,
-                            {
-                              borderColor: isDone ? '#10B981' : colors.border,
-                              backgroundColor: isDone ? '#10B981' : 'transparent',
-                              width: isCompactCol ? 14 : 16,
-                              height: isCompactCol ? 14 : 16,
-                              borderRadius: isCompactCol ? 7 : 8,
-                            },
-                          ]}
-                          onPress={() => {
-                            if (item.source === 'todo' && item.rawItem) {
-                              onToggleTodo(item.rawItem._id, item.rawItem.status);
-                            } else if (item.source === 'plannerItem' && item.rawItem) {
-                              onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
-                            }
-                          }}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        >
-                          {isDone && <Ionicons name="checkmark" size={isCompactCol ? 8 : 10} color="#FFFFFF" />}
-                        </TouchableOpacity>
+                        {item.source === 'todo' && item.kind === 'task' && !isDone && item.rawItem && onRunTask && onPauseTask ? (
+                          <TaskBlockTimer
+                            task={item.rawItem}
+                            color={nodeColor}
+                            compact={isCompactCol}
+                            onRun={() => onRunTask(item.rawItem)}
+                            onPause={() => onPauseTask(item.rawItem)}
+                          />
+                        ) : null}
+                        {isLog ? (
+                          <View style={[styles.miniBadge, { backgroundColor: nodeColor + '28' }]}>
+                            <Text style={{ fontSize: 8.5, fontWeight: '800', color: isDarkMode ? nodeColor : '#1E1B35' }}>
+                              {item.bucketLabel}
+                            </Text>
+                          </View>
+                        ) : (
+                          <TouchableOpacity
+                            style={[
+                              styles.eventCheckCircle,
+                              {
+                                borderColor: isDone ? '#10B981' : colors.border,
+                                backgroundColor: isDone ? '#10B981' : 'transparent',
+                                width: isCompactCol ? 14 : 16,
+                                height: isCompactCol ? 14 : 16,
+                                borderRadius: isCompactCol ? 7 : 8,
+                              },
+                            ]}
+                            onPress={() => {
+                              if (item.source === 'todo' && item.rawItem) {
+                                onToggleTodo(item.rawItem._id, item.rawItem.status);
+                              } else if (item.source === 'plannerItem' && item.rawItem) {
+                                onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
+                              }
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          >
+                            {isDone && <Ionicons name="checkmark" size={isCompactCol ? 8 : 10} color="#FFFFFF" />}
+                          </TouchableOpacity>
+                        )}
                       </View>
                     </View>
 
@@ -1022,7 +1404,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           {dragSel && (() => {
             const s = Math.min(dragSel.startMin, dragSel.endMin);
             const e = Math.max(dragSel.startMin, dragSel.endMin);
-            const selTop = (s - START_HOUR * 60) * minuteHeight + TOP_OFFSET;
+            const selTop = (s - startMin) * minuteHeight + TOP_OFFSET;
             const selHeight = Math.max(8, (e - s) * minuteHeight);
             return (
               <View
@@ -1047,8 +1429,61 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
             );
           })()}
         </View>
-      </ScrollView>
+      </CanvasWrapper>
       </View>
+      )}
+
+      {/* ─── Day window (when this person's day starts and how long it lasts) ─── */}
+      <Modal visible={windowModalVisible} transparent animationType="fade" onRequestClose={() => setWindowModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => setWindowModalVisible(false)} />
+          <View style={[styles.modalCard, { backgroundColor: isDarkMode ? '#1A1C25' : '#FFFFFF', borderColor: colors.border }]}>
+            <Text style={[styles.modalTitle, { color: colors.text, marginBottom: 14 }]}>
+              {isArabic ? 'يومك' : 'Your day'}
+            </Text>
+            {([
+              { label: isArabic ? 'يبدأ عند' : 'Starts at', value: formatClock(draftStartHour * 60, isArabic), dec: () => setDraftStartHour((h) => (h + 23) % 24), inc: () => setDraftStartHour((h) => (h + 1) % 24) },
+              { label: isArabic ? 'يمتد' : 'Lasts', value: `${draftLengthHours}h`, dec: () => setDraftLengthHours((h) => Math.max(4, h - 1)), inc: () => setDraftLengthHours((h) => Math.min(24, h + 1)) },
+            ]).map((row) => (
+              <View key={row.label} style={styles.windowRow}>
+                <Text style={[styles.fieldLabel, { color: colors.textMuted, marginBottom: 0 }]}>{row.label}</Text>
+                <View style={styles.windowStepper}>
+                  <TouchableOpacity onPress={row.dec} style={[styles.windowStepBtn, { borderColor: colors.border }]}>
+                    <Ionicons name="remove" size={16} color={colors.text} />
+                  </TouchableOpacity>
+                  <Text style={[styles.windowValue, { color: colors.text }]}>{row.value}</Text>
+                  <TouchableOpacity onPress={row.inc} style={[styles.windowStepBtn, { borderColor: colors.border }]}>
+                    <Ionicons name="add" size={16} color={colors.text} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
+            {onChangeShowPrayers ? (
+              <View style={[styles.windowRow, { marginTop: 4 }]}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.text, marginBottom: 2 }]}>
+                    {isArabic ? 'أوقات الصلاة' : 'Prayer times'}
+                  </Text>
+                  <Text style={[styles.hintText, { color: colors.textMuted }]}>
+                    {isArabic ? 'اختياري — تظهر في يومك عند تفعيلها' : 'Optional — shown in your day when on'}
+                  </Text>
+                </View>
+                <Switch
+                  value={showPrayers}
+                  onValueChange={onChangeShowPrayers}
+                  trackColor={{ true: colors.primary, false: colors.border }}
+                />
+              </View>
+            ) : null}
+            <Text style={[styles.hintText, { color: colors.textMuted, marginVertical: 8 }]}>
+              {formatClock(draftStartHour * 60, isArabic)} → {formatClock(draftStartHour * 60 + draftLengthHours * 60, isArabic)}
+            </Text>
+            <LivePress style={[styles.addBtn, { backgroundColor: colors.primary, justifyContent: 'center' }]} onPress={saveWindow} pressScale={0.96}>
+              <Text style={[styles.addBtnText, { color: colors.primaryText }]}>{isArabic ? 'حفظ' : 'Save'}</Text>
+            </LivePress>
+          </View>
+        </View>
+      </Modal>
 
       {/* ─── Polished Add to Schedule Modal ─── */}
       <Modal visible={modalVisible} transparent animationType="fade" onRequestClose={() => setModalVisible(false)}>
@@ -1451,6 +1886,40 @@ const styles = StyleSheet.create({
     position: 'relative',
     width: '100%',
   },
+  unscheduledWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingVertical: 2,
+  },
+  windowChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginRight: 6,
+  },
+  windowChipText: { fontSize: 11, fontWeight: '700' },
+  windowRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  windowStepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  windowStepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  windowValue: { minWidth: 64, textAlign: 'center', fontSize: 14, fontWeight: '800' },
   hourRowWrapper: {
     position: 'absolute',
     left: 0,

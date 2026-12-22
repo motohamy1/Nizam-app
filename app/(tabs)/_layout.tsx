@@ -1,4 +1,7 @@
-import { Tabs, usePathname, useRouter } from 'expo-router';
+import { Tabs, useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
+import { FloatingSpongyOrb } from '@/components/spongy/FloatingSpongyOrb';
+import { useSpongyPassiveSignals } from '@/hooks/useSpongyPassiveSignals';
+import { useSpongyCompanion } from '@/hooks/useSpongyCompanion';
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
@@ -408,10 +411,13 @@ const DockTabButton = ({
 const TabLayout = () => {
   const { colors, isDarkMode } = useTheme();
   const insets = useSafeAreaInsets();
-  const { language } = useAuth();
+  const { userId, language } = useAuth();
   const { t } = useTranslation(language);
   const pathname = usePathname();
   const router = useRouter();
+
+  useSpongyPassiveSignals({ userId, enabled: Boolean(userId) });
+  useSpongyCompanion({ userId, language });
 
   const [containerWidth, setContainerWidth] = useState(0);
   const notchX = useSharedValue(-100);
@@ -457,154 +463,160 @@ const TabLayout = () => {
   const activeAccent = isDarkMode ? ACTIVE_ACCENT : LIGHT_ACTIVE_ACCENT;
   const activeInk = textOn(activeAccent, ACTIVE_INK);
   const inactiveColor = colors.textMuted;
+  const globalParams = useGlobalSearchParams<{ homeMode?: string }>();
+  const isHomeTab = pathname === '/' || pathname === '/index';
+  const hideFloatingOrb = isHomeTab && globalParams.homeMode !== 'normal';
 
   return (
-    <Tabs
-      screenOptions={{
-        headerShown: false,
-        sceneStyle: { backgroundColor: 'transparent' },
-        tabBarShowLabel: false,
-        tabBarBackground: () => (
-            <DockBackground
-              dockHeight={dockHeight}
-              fill={dockFill}
-              stroke={dockStroke}
-              notchX={notchX}
-              setWidth={setContainerWidth}
-            />
-        ),
-        tabBarStyle: {
-            backgroundColor: 'transparent',
-            position: 'absolute',
-            borderTopWidth: 0,
-            elevation: 0,
-            height: dockHeight,
-            paddingBottom: insets.bottom > 0 ? insets.bottom / 2 : 0,
-            paddingTop: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            paddingHorizontal: HORIZONTAL_PADDING,
-        },
-      }}
-    >
-        <Tabs.Screen
-          name="index"
-          options={{
-            title: t.tabTodo,
-            tabBarButton: () => (
-              <DockTabButton
-                isActive={activeIndex === 0}
-                onPress={() => router.replace('/(tabs)')}
-                accessibilityLabel={t.tabTodo}
+      <View style={{ flex: 1 }}>
+      <Tabs
+        screenOptions={{
+          headerShown: false,
+          sceneStyle: { backgroundColor: 'transparent' },
+          tabBarShowLabel: false,
+          tabBarBackground: () => (
+              <DockBackground
+                dockHeight={dockHeight}
+                fill={dockFill}
+                stroke={dockStroke}
+                notchX={notchX}
+                setWidth={setContainerWidth}
+              />
+          ),
+          tabBarStyle: {
+              backgroundColor: 'transparent',
+              position: 'absolute',
+              borderTopWidth: 0,
+              elevation: 0,
+              height: dockHeight,
+              paddingBottom: insets.bottom > 0 ? insets.bottom / 2 : 0,
+              paddingTop: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              paddingHorizontal: HORIZONTAL_PADDING,
+          },
+        }}
+      >
+          <Tabs.Screen
+            name="index"
+            options={{
+              title: t.tabTodo,
+              tabBarButton: () => (
+                <DockTabButton
+                  isActive={activeIndex === 0}
+                  onPress={() => router.replace('/(tabs)')}
+                  accessibilityLabel={t.tabTodo}
   bubbleColor={activeAccent}
-              >
-                {(isElevated) => (
-                  <HomeIcon
-                    color={isElevated ? activeInk : inactiveColor}
-                    knockout={activeAccent}
-                    filled={isElevated}
-                  />
-                )}
-              </DockTabButton>
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="planner"
-          options={{
-            title: t.tabPlanner,
-            tabBarButton: () => (
-              <DockTabButton
-                isActive={activeIndex === 1}
-                onPress={() => router.replace('/(tabs)/planner')}
-                accessibilityLabel={t.tabPlanner}
+                >
+                  {(isElevated) => (
+                    <HomeIcon
+                      color={isElevated ? activeInk : inactiveColor}
+                      knockout={activeAccent}
+                      filled={isElevated}
+                    />
+                  )}
+                </DockTabButton>
+              ),
+            }}
+          />
+          <Tabs.Screen
+            name="planner"
+            options={{
+              title: t.tabPlanner,
+              tabBarButton: () => (
+                <DockTabButton
+                  isActive={activeIndex === 1}
+                  onPress={() => router.replace('/(tabs)/planner')}
+                  accessibilityLabel={t.tabPlanner}
   bubbleColor={activeAccent}
-              >
-                {(isElevated) => (
-                  <PlannerIcon
-                    color={isElevated ? activeInk : inactiveColor}
-                    knockout={activeAccent}
-                    filled={isElevated}
-                  />
-                )}
-              </DockTabButton>
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="notes"
-          options={{
-            title: t.tabAdd,
-            tabBarButton: () => (
-              <DockTabButton
-                isActive={activeIndex === 2}
-                onPress={() => router.replace('/(tabs)/notes')}
-                accessibilityLabel={t.tabAdd}
+                >
+                  {(isElevated) => (
+                    <PlannerIcon
+                      color={isElevated ? activeInk : inactiveColor}
+                      knockout={activeAccent}
+                      filled={isElevated}
+                    />
+                  )}
+                </DockTabButton>
+              ),
+            }}
+          />
+          <Tabs.Screen
+            name="notes"
+            options={{
+              title: t.tabAdd,
+              tabBarButton: () => (
+                <DockTabButton
+                  isActive={activeIndex === 2}
+                  onPress={() => router.replace('/(tabs)/notes')}
+                  accessibilityLabel={t.tabAdd}
   bubbleColor={activeAccent}
-              >
-                {(isElevated) => (
-                  <AddIcon
-                    color={isElevated ? activeInk : inactiveColor}
-                    knockout={activeAccent}
-                    filled={isElevated}
-                  />
-                )}
-              </DockTabButton>
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="spaces"
-          options={{
-            title: t.tabProjects,
-            tabBarButton: () => (
-              <DockTabButton
-                isActive={activeIndex === 3}
-                onPress={() => router.replace('/(tabs)/spaces')}
-                accessibilityLabel={t.tabProjects}
+                >
+                  {(isElevated) => (
+                    <AddIcon
+                      color={isElevated ? activeInk : inactiveColor}
+                      knockout={activeAccent}
+                      filled={isElevated}
+                    />
+                  )}
+                </DockTabButton>
+              ),
+            }}
+          />
+          <Tabs.Screen
+            name="spaces"
+            options={{
+              title: t.tabProjects,
+              tabBarButton: () => (
+                <DockTabButton
+                  isActive={activeIndex === 3}
+                  onPress={() => router.replace('/(tabs)/spaces')}
+                  accessibilityLabel={t.tabProjects}
   bubbleColor={activeAccent}
-              >
-                {(isElevated) => (
-                  <ProjectsIcon
-                    color={isElevated ? activeInk : inactiveColor}
-                    knockout={activeAccent}
-                    filled={isElevated}
-                  />
-                )}
-              </DockTabButton>
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="settings"
-          options={{
-            title: t.tabSettings,
-            tabBarButton: () => (
-              <DockTabButton
-                isActive={activeIndex === 4}
-                onPress={() => router.replace('/(tabs)/settings')}
-                accessibilityLabel={t.tabSettings}
+                >
+                  {(isElevated) => (
+                    <ProjectsIcon
+                      color={isElevated ? activeInk : inactiveColor}
+                      knockout={activeAccent}
+                      filled={isElevated}
+                    />
+                  )}
+                </DockTabButton>
+              ),
+            }}
+          />
+          <Tabs.Screen
+            name="settings"
+            options={{
+              title: t.tabSettings,
+              tabBarButton: () => (
+                <DockTabButton
+                  isActive={activeIndex === 4}
+                  onPress={() => router.replace('/(tabs)/settings')}
+                  accessibilityLabel={t.tabSettings}
   bubbleColor={activeAccent}
-              >
-                {(isElevated) => (
-                  <ProfileIcon
-                    color={isElevated ? activeInk : inactiveColor}
-                    knockout={activeAccent}
-                    filled={isElevated}
-                  />
-                )}
-              </DockTabButton>
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="insights"
-          options={{
-            href: null,
-          }}
-        />
-    </Tabs>
+                >
+                  {(isElevated) => (
+                    <ProfileIcon
+                      color={isElevated ? activeInk : inactiveColor}
+                      knockout={activeAccent}
+                      filled={isElevated}
+                    />
+                  )}
+                </DockTabButton>
+              ),
+            }}
+          />
+          <Tabs.Screen
+            name="insights"
+            options={{
+              href: null,
+            }}
+          />
+      </Tabs>
+      <FloatingSpongyOrb visible={!hideFloatingOrb} />
+      </View>
   );
 };
 

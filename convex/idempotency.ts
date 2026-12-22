@@ -11,7 +11,12 @@ export type LocalIdTable =
   | "taskChecklists"
   | "yearlyGoals"
   | "yearlyAchievements"
-  | "categoryItems";
+  | "categoryItems"
+  | "daySessions"
+  | "activityLogs"
+  | "spongyWidgets"
+  | "spongyMemories"
+  | "spongyMessages";
 
 type InsertFields<Table extends LocalIdTable> = Omit<
   DocumentByName<DataModel, Table>,

@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { insertWithLocalId } from "./idempotency";
+import { insertPassiveActivityLog } from "./spongy";
 
 const goalMeta = v.object({
   description: v.optional(v.string()),
@@ -148,6 +149,48 @@ export const updateGoal = mutation({
     const existing = await ctx.db.get(id);
     if (existing) {
       await ctx.db.patch(id, updates);
+
+      try {
+        const dayKey = new Date(Date.now()).toISOString().slice(0, 10);
+        if (args.isCompleted === true && !existing.isCompleted) {
+          await insertPassiveActivityLog(ctx, {
+            userId: existing.userId,
+            dayKey,
+            title: args.text ?? existing.text,
+            bucket: "planned_focus",
+            actor: "goals",
+            durationMs: 30 * 60000,
+            isFuzzyDuration: true,
+            localId: `auto_goal_done_${id}_${dayKey}`,
+            linkedGoalId: id,
+            linkStatus: "explicit",
+          });
+        }
+
+        if (Array.isArray(args.milestones)) {
+          const prevMap = new Map(
+            (existing.milestones || []).map((m) => [m.id, m.isCompleted])
+          );
+          for (const m of args.milestones) {
+            if (m.isCompleted && !prevMap.get(m.id)) {
+              await insertPassiveActivityLog(ctx, {
+                userId: existing.userId,
+                dayKey,
+                title: m.text,
+                bucket: "planned_focus",
+                actor: "goals",
+                durationMs: 15 * 60000,
+                isFuzzyDuration: true,
+                localId: `auto_goal_ms_${id}_${m.id}_${dayKey}`,
+                linkedGoalId: id,
+                linkStatus: "explicit",
+              });
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("Passive goal log skipped:", e);
+      }
     }
   },
 });

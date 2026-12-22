@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
 import type * as NotificationsType from 'expo-notifications';
 import { resolveKindSound, TYPE_SOUND, type NotificationKind } from './soundPreferences';
@@ -229,7 +230,8 @@ const LEGACY_CHANNELS = [
   'overdue',
 ];
 
-const isExpoGo = Constants.executionEnvironment === 'storeClient';
+const isExpoGo =
+  isRunningInExpoGo() || Constants.executionEnvironment === 'storeClient';
 
 function getNotificationsAPI(): typeof NotificationsType | null {
   if (isExpoGo && Platform.OS === 'android') {
