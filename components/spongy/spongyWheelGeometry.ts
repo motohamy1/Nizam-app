@@ -9,6 +9,7 @@ export interface WheelGeometry {
   cx: number;
   cy: number;
   rTicks: number;
+  rProgressRail: number;
   rLabels: number;
   rTokens: number;
   focalDeg: number;
@@ -83,6 +84,7 @@ export function computeWheelGeometry(
   const cy = dockTop - Math.round(185 * scale);
 
   const rTicks = Math.round(540 * scale);
+  const rProgressRail = rTicks + Math.round(18 * scale);
   const rLabels = rTicks - Math.round(50 * scale);
   const rTokens = rLabels - Math.round(66 * scale);
 
@@ -102,11 +104,11 @@ export function computeWheelGeometry(
     Math.min(safeW - popoverW - 16, focalTokenPoint.x - popoverW / 2)
   );
   const popoverTop = Math.max(
-    insetTop + 56,
+    insetTop + 66,
     Math.min(dockTop - 190, focalTokenPoint.y - 134)
   );
 
-  const dayWheelTop = insetTop + 52;
+  const dayWheelTop = insetTop + 62;
   const dayWheelWidth = 144;
   const dayWheelHeight = isCompactH ? 144 : 164;
 
@@ -121,6 +123,7 @@ export function computeWheelGeometry(
     cx,
     cy,
     rTicks,
+    rProgressRail,
     rLabels,
     rTokens,
     focalDeg,

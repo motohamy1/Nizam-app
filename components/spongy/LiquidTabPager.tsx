@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { LayoutChangeEvent, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  type SharedValue,
   runOnJS,
   useAnimatedStyle,
   useFrameCallback,
@@ -56,6 +57,7 @@ interface LiquidTabPagerProps {
   edgeColorB?: string;
   sheenColor?: string;
   onDragProgressChange?: (progress: number) => void;
+  progressValue?: SharedValue<number>;
 }
 
 export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
@@ -71,6 +73,7 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
   edgeColorB,
   sheenColor,
   onDragProgressChange,
+  progressValue,
 }) => {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const reducedMotion = useReducedMotion();
@@ -185,6 +188,9 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
       target.value = activeIndex;
       velocity.value = 0;
       tweenActive.value = 0;
+      if (progressValue) {
+        progressValue.value = activeIndex;
+      }
       return;
     }
     const lead = target.value - progress.value;
@@ -224,6 +230,9 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
         velocity.value = 0;
         tweenActive.value = 0;
       }
+    }
+    if (progressValue) {
+      progressValue.value = progress.value;
     }
     if (hasProgressCb && (isDragging.value === 1 || tweenActive.value === 1)) {
       runOnJS(notifyProgress)(progress.value);

@@ -8,11 +8,13 @@ import {
 } from 'react-native';
 import Animated, {
   cancelAnimation,
+  Easing,
   runOnJS,
   useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withDecay,
+  withRepeat,
   withSequence,
   withSpring,
   withTiming,
@@ -20,12 +22,17 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Svg, { Circle } from 'react-native-svg';
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
 import type { CrewBotKey } from './FreeCrewDock';
 import { MONO_FONT, getSpongyPalette, type SpongyPalette } from './spongyTheme';
 import { polarPoint, type WheelGeometry } from './spongyWheelGeometry';
-import type { WheelChronSlot } from './spongyWheelSlots';
+import type {
+  WheelActionMarker,
+  WheelChronSlot,
+  WheelRailState,
+} from './spongyWheelSlots';
 
 interface SpongyWheelChronProps {
   geometry: WheelGeometry;
@@ -104,6 +111,310 @@ function computeEdgeAlpha(
 }
 
 const SUB_TICK_FRACTIONS = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const;
+const RAIL_CELL_OFFSETS = [-0.36, -0.12, 0.12, 0.36] as const;
+
+interface RailVisualSpec {
+  fill: string;
+  core: string;
+  glow: string;
+  thickness: number;
+  length: number;
+  baseOpacity: number;
+  hasGlow: boolean;
+}
+
+function railSpecForState(
+  state: WheelRailState,
+  isDarkMode: boolean
+): RailVisualSpec {
+  switch (state) {
+    case 'focus_live':
+      return {
+        fill: isDarkMode ? '#4ADE80' : '#16A34A',
+        core: isDarkMode ? '#E5F19D' : '#BBF7D0',
+        glow: '#4ADE80',
+        thickness: 7.5,
+        length: 20,
+        baseOpacity: 1,
+        hasGlow: true,
+      };
+    case 'focus':
+      return {
+        fill: isDarkMode ? '#34D399' : '#16A34A',
+        core: isDarkMode ? 'rgba(229,241,157,0.7)' : 'rgba(255,255,255,0.65)',
+        glow: '#34D399',
+        thickness: 6.5,
+        length: 19,
+        baseOpacity: 0.92,
+        hasGlow: true,
+      };
+    case 'reactive':
+      return {
+        fill: isDarkMode ? '#FBBF24' : '#D97706',
+        core: isDarkMode ? 'rgba(254,243,199,0.72)' : 'rgba(255,255,255,0.6)',
+        glow: '#FBBF24',
+        thickness: 6,
+        length: 18,
+        baseOpacity: 0.88,
+        hasGlow: true,
+      };
+    case 'drift':
+      return {
+        fill: isDarkMode ? '#FB7185' : '#E11D48',
+        core: isDarkMode ? 'rgba(255,228,230,0.65)' : 'rgba(255,255,255,0.55)',
+        glow: '#FB7185',
+        thickness: 6.5,
+        length: 19,
+        baseOpacity: 0.92,
+        hasGlow: true,
+      };
+    case 'rest':
+      return {
+        fill: isDarkMode ? 'rgba(148,163,184,0.44)' : 'rgba(100,116,139,0.38)',
+        core: isDarkMode ? 'rgba(226,232,240,0.32)' : 'rgba(255,255,255,0.45)',
+        glow: 'transparent',
+        thickness: 5,
+        length: 17,
+        baseOpacity: 0.72,
+        hasGlow: false,
+      };
+    case 'unlogged':
+      return {
+        fill: isDarkMode ? 'rgba(251,191,36,0.28)' : 'rgba(217,119,6,0.24)',
+        core: 'transparent',
+        glow: 'transparent',
+        thickness: 4,
+        length: 12,
+        baseOpacity: 0.7,
+        hasGlow: false,
+      };
+    case 'idle':
+    default:
+      return {
+        fill: isDarkMode ? 'rgba(148,163,184,0.18)' : 'rgba(30,27,53,0.13)',
+        core: 'transparent',
+        glow: 'transparent',
+        thickness: 3.5,
+        length: 14,
+        baseOpacity: 0.52,
+        hasGlow: false,
+      };
+  }
+}
+
+interface OuterRailCellProps {
+  index: number;
+  offset: number;
+  position: SharedValue<number>;
+  radialPulse: SharedValue<number>;
+  livePulse: SharedValue<number>;
+  geometry: WheelGeometry;
+  spec: RailVisualSpec;
+  isLive: boolean;
+  dimFactor: number;
+}
+
+const OuterRailCell: React.FC<OuterRailCellProps> = React.memo(
+  ({
+    index,
+    offset,
+    position,
+    radialPulse,
+    livePulse,
+    geometry,
+    spec,
+    isLive,
+    dimFactor,
+  }) => {
+    const {
+      cx,
+      cy,
+      rProgressRail,
+      focalDeg,
+      stepDeg,
+      minVisibleDeg,
+      maxVisibleDeg,
+      fadeStartLowDeg,
+      fadeStartHighDeg,
+      isArabic,
+    } = geometry;
+
+    const animStyle = useAnimatedStyle(() => {
+      const d = index + offset - position.value;
+      const deg = focalDeg - d * stepDeg;
+      const edgeAlpha = computeEdgeAlpha(
+        deg,
+        minVisibleDeg,
+        fadeStartLowDeg,
+        fadeStartHighDeg,
+        maxVisibleDeg
+      );
+      const dist = Math.abs(d);
+      const focusLift = Math.max(0, 1 - dist * 0.75);
+      const pulseBoost = isLive ? livePulse.value * 0.22 : 0;
+      const p = polarPoint(
+        cx,
+        cy,
+        rProgressRail + radialPulse.value + focusLift * 1.5,
+        deg,
+        isArabic
+      );
+      const rot = isArabic ? -deg : deg;
+      return {
+        opacity: Math.min(
+          1,
+          edgeAlpha * (spec.baseOpacity + focusLift * 0.18 + pulseBoost) * dimFactor
+        ),
+        transform: [
+          { translateX: p.x - spec.thickness / 2 },
+          { translateY: p.y - spec.length / 2 },
+          { rotate: `${rot}deg` },
+          { scaleX: 1 + focusLift * 0.14 + (isLive ? livePulse.value * 0.12 : 0) },
+        ],
+      };
+    });
+
+    return (
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          {
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: spec.thickness,
+            height: spec.length,
+            borderRadius: spec.thickness / 2,
+            backgroundColor: spec.fill,
+            alignItems: 'center',
+            justifyContent: 'center',
+            ...(spec.hasGlow
+              ? {
+                  shadowColor: spec.glow,
+                  shadowOffset: { width: 0, height: 0 },
+                  shadowOpacity: isLive ? 0.68 : 0.36,
+                  shadowRadius: isLive ? 8 : 5,
+                  elevation: isLive ? 5 : 2,
+                }
+              : null),
+          },
+          animStyle,
+        ]}
+      >
+        {spec.core !== 'transparent' && (
+          <View
+            style={{
+              width: Math.max(1.5, spec.thickness * 0.34),
+              height: spec.length * 0.56,
+              borderRadius: 2,
+              backgroundColor: spec.core,
+            }}
+          />
+        )}
+      </Animated.View>
+    );
+  }
+);
+
+OuterRailCell.displayName = 'OuterRailCell';
+
+interface OuterActionBeadProps {
+  index: number;
+  markers: WheelActionMarker[];
+  position: SharedValue<number>;
+  radialPulse: SharedValue<number>;
+  geometry: WheelGeometry;
+  palette: SpongyPalette;
+  isDarkMode: boolean;
+  dimFactor: number;
+  onPress: () => void;
+}
+
+const OuterActionBead: React.FC<OuterActionBeadProps> = React.memo(
+  ({
+    index,
+    markers,
+    position,
+    radialPulse,
+    geometry,
+    palette,
+    isDarkMode,
+    dimFactor,
+    onPress,
+  }) => {
+    const primary = markers[markers.length - 1];
+    const extraCount = markers.length - 1;
+    const accent = accentColorForKey(primary.accentKey, palette);
+    const {
+      cx,
+      cy,
+      rProgressRail,
+      focalDeg,
+      stepDeg,
+      minVisibleDeg,
+      maxVisibleDeg,
+      fadeStartLowDeg,
+      fadeStartHighDeg,
+      isArabic,
+    } = geometry;
+
+    const beadStyle = useAnimatedStyle(() => {
+      const d = index - position.value;
+      const deg = focalDeg - d * stepDeg;
+      const edgeAlpha = computeEdgeAlpha(
+        deg,
+        minVisibleDeg,
+        fadeStartLowDeg,
+        fadeStartHighDeg,
+        maxVisibleDeg
+      );
+      const dist = Math.abs(d);
+      const focus = Math.max(0, 1 - dist * 0.55);
+      const p = polarPoint(cx, cy, rProgressRail + radialPulse.value, deg, isArabic);
+      return {
+        opacity: edgeAlpha * Math.max(0.28, focus) * dimFactor,
+        transform: [
+          { translateX: p.x - 13 },
+          { translateY: p.y - 13 },
+          { scale: 0.84 + focus * 0.2 },
+        ],
+      };
+    });
+
+    return (
+      <Animated.View style={[styles.actionBeadWrap, beadStyle]}>
+        <Pressable
+          onPress={onPress}
+          hitSlop={10}
+          style={[
+            styles.actionBead,
+            {
+              backgroundColor: isDarkMode ? '#141621' : '#FFFFFF',
+              borderColor: accent,
+              shadowColor: accent,
+            },
+          ]}
+        >
+          <Ionicons name={primary.icon as any} size={12} color={accent} />
+          {extraCount > 0 && (
+            <View
+              style={[
+                styles.actionCountBadge,
+                { backgroundColor: accent, borderColor: palette.ground },
+              ]}
+            >
+              <Text style={[styles.actionCountText, { color: palette.onLime }]}>
+                +{extraCount}
+              </Text>
+            </View>
+          )}
+        </Pressable>
+      </Animated.View>
+    );
+  }
+);
+
+OuterActionBead.displayName = 'OuterActionBead';
 
 interface CrownSubTickProps {
   index: number;
@@ -252,6 +563,7 @@ interface WheelSlotNodeProps {
   index: number;
   position: SharedValue<number>;
   radialPulse: SharedValue<number>;
+  livePulse: SharedValue<number>;
   geometry: WheelGeometry;
   palette: SpongyPalette;
   isDarkMode: boolean;
@@ -266,6 +578,7 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
     index,
     position,
     radialPulse,
+    livePulse,
     geometry,
     palette,
     isDarkMode,
@@ -361,15 +674,90 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
       return {
         opacity: edgeAlpha * Math.max(0.12, focus) * dimFactor,
         transform: [
-          { translateX: p.x - 47 },
+          { translateX: p.x - 59 },
           { translateY: p.y - 24 },
           { rotate: `${rot}deg` },
-          { scale: 0.8 + Math.max(0, 1 - dist * 0.7) * 0.25 },
+          { scale: 0.84 + Math.max(0, 1 - dist * 0.7) * 0.2 },
         ],
       };
     });
 
     const renderToken = () => {
+      if (slot.tokenVariant === 'quiet_hour') {
+        return (
+          <View
+            style={[
+              styles.quietDot,
+              {
+                backgroundColor: isDarkMode
+                  ? 'rgba(255,255,255,0.16)'
+                  : 'rgba(30,27,53,0.16)',
+              },
+            ]}
+          />
+        );
+      }
+
+      if (slot.tokenVariant === 'unlogged_pill') {
+        return (
+          <View
+            style={[
+              styles.unloggedPill,
+              {
+                borderColor: isDarkMode
+                  ? 'rgba(251,191,36,0.38)'
+                  : 'rgba(217,119,6,0.38)',
+                backgroundColor: isDarkMode
+                  ? 'rgba(251,191,36,0.08)'
+                  : 'rgba(217,119,6,0.08)',
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.unloggedText,
+                { color: isDarkMode ? '#FBBF24' : '#B45309' },
+              ]}
+              numberOfLines={1}
+            >
+              {slot.primaryTokenText}
+            </Text>
+          </View>
+        );
+      }
+
+      if (slot.tokenVariant === 'activity_chip') {
+        return (
+          <View
+            style={[
+              styles.activityChip,
+              {
+                backgroundColor: isDarkMode
+                  ? 'rgba(24,25,34,0.92)'
+                  : 'rgba(255,255,255,0.95)',
+                borderColor: accent,
+              },
+            ]}
+          >
+            <View style={[styles.activityDot, { backgroundColor: accent }]} />
+            <Text
+              style={[styles.activityTitle, { color: palette.ink }]}
+              numberOfLines={1}
+            >
+              {slot.primaryTokenText}
+            </Text>
+            {slot.secondaryTokenText ? (
+              <Text
+                style={[styles.activityDur, { color: accent }]}
+                numberOfLines={1}
+              >
+                {slot.secondaryTokenText}
+              </Text>
+            ) : null}
+          </View>
+        );
+      }
+
       if (slot.tokenVariant === 'free_pill') {
         return (
           <View
@@ -569,8 +957,38 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
       ? 'rgba(255,255,255,0.45)'
       : 'rgba(30,27,53,0.35)';
 
+    const railSpec = railSpecForState(slot.railState, isDarkMode);
+    const isLiveRail = slot.railState === 'focus_live';
+
     return (
       <>
+        {RAIL_CELL_OFFSETS.map((offset) => (
+          <OuterRailCell
+            key={`rail_${offset}`}
+            index={index}
+            offset={offset}
+            position={position}
+            radialPulse={radialPulse}
+            livePulse={livePulse}
+            geometry={geometry}
+            spec={railSpec}
+            isLive={isLiveRail}
+            dimFactor={dimFactor}
+          />
+        ))}
+        {slot.actionMarkers && slot.actionMarkers.length > 0 && (
+          <OuterActionBead
+            index={index}
+            markers={slot.actionMarkers}
+            position={position}
+            radialPulse={radialPulse}
+            geometry={geometry}
+            palette={palette}
+            isDarkMode={isDarkMode}
+            dimFactor={dimFactor}
+            onPress={onPress}
+          />
+        )}
         <Animated.View
           pointerEvents="none"
           style={[styles.majorTick, { backgroundColor: tickColor }, tickStyle]}
@@ -640,8 +1058,29 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
   const startPos = useSharedValue(0);
   const lastHapticIdx = useSharedValue(Math.max(0, Math.min(maxIdx, targetIndex)));
   const radialPulse = useSharedValue(0);
+  const livePulse = useSharedValue(0);
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
+
+  const hasLiveFocus = slots.some((s) => s.railState === 'focus_live');
+  useEffect(() => {
+    if (hasLiveFocus) {
+      livePulse.value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0, { duration: 1100, easing: Easing.inOut(Easing.sin) })
+        ),
+        -1,
+        false
+      );
+    } else {
+      cancelAnimation(livePulse);
+      livePulse.value = 0;
+    }
+    return () => {
+      cancelAnimation(livePulse);
+    };
+  }, [hasLiveFocus, livePulse]);
 
   const fireTick = (idx: number) => {
     Haptics.selectionAsync().catch(() => {});
@@ -752,6 +1191,9 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
       }
     });
 
+  const outerRailTrackStroke = isDarkMode
+    ? 'rgba(255,255,255,0.04)'
+    : 'rgba(30,27,53,0.045)';
   const guideStroke = isDarkMode
     ? 'rgba(255,255,255,0.06)'
     : 'rgba(30,27,53,0.07)';
@@ -776,6 +1218,14 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
           style={StyleSheet.absoluteFill}
           pointerEvents="none"
         >
+          <Circle
+            cx={geometry.cx}
+            cy={geometry.cy}
+            r={geometry.rProgressRail}
+            fill="none"
+            stroke={outerRailTrackStroke}
+            strokeWidth={7}
+          />
           <Circle
             cx={geometry.cx}
             cy={geometry.cy}
@@ -840,6 +1290,7 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
               index={index}
               position={position}
               radialPulse={radialPulse}
+              livePulse={livePulse}
               geometry={geometry}
               palette={palette}
               isDarkMode={isDarkMode}
@@ -889,10 +1340,56 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     left: 0,
-    width: 94,
+    width: 118,
     height: 48,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  quietDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  unloggedPill: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unloggedText: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  activityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 116,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  activityDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    flexShrink: 0,
+  },
+  activityTitle: {
+    fontSize: 10,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  activityDur: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '800',
+    flexShrink: 0,
   },
   tokenPress: {
     alignItems: 'center',
@@ -1014,5 +1511,44 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     lineHeight: 11,
     textAlign: 'center',
+  },
+  actionBeadWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 26,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 18,
+  },
+  actionBead: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.42,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  actionCountBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -5,
+    minWidth: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1,
+    paddingHorizontal: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionCountText: {
+    fontFamily: MONO_FONT,
+    fontSize: 7.5,
+    fontWeight: '900',
   },
 });

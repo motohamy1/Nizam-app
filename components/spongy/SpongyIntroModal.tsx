@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +10,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import { fillColor, modeColor, textOn } from '@/utils/colorUtils';
 
 interface SpongyIntroModalProps {
@@ -81,14 +81,18 @@ export const SpongyIntroModal: React.FC<SpongyIntroModalProps> = ({
   );
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onSkip}>
-      <View style={styles.backdrop}>
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="dialog"
+      visible={visible}
+      onClose={onSkip}
+      backdropColor="rgba(14,15,20,0.72)"
+    >
+      <View
+        style={[
+          styles.sheet,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
           <View style={[styles.header, isArabic && styles.rowRtl]}>
             <View style={{ flex: 1 }}>
               <Text style={[styles.title, { color: colors.text }]}>
@@ -107,7 +111,7 @@ export const SpongyIntroModal: React.FC<SpongyIntroModalProps> = ({
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
+          <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <View style={styles.field}>
               <Text style={[styles.label, { color: colors.text }]}>
                 {isArabic ? 'متوسط وقت الاستيقاظ' : 'Usual wake time'}
@@ -177,25 +181,20 @@ export const SpongyIntroModal: React.FC<SpongyIntroModalProps> = ({
               {isArabic ? 'حفظ والبدء' : 'Save & Start'}
             </Text>
           </TouchableOpacity>
-        </View>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(14,15,20,0.72)',
-    justifyContent: 'center',
-    padding: 16,
-  },
   sheet: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderRadius: 22,
     borderWidth: 1,
     padding: 24,
     gap: 16,
-    maxHeight: '85%',
   },
   header: {
     flexDirection: 'row',

@@ -20,8 +20,8 @@ interface SpongyCornerDockProps {
   isArabic: boolean;
   bottomOffset: number;
   size?: number;
-  onTapVoice: () => void;
-  onHoldChat: () => void;
+  onTapChat: () => void;
+  onHoldVoice: () => void;
 }
 
 const SPONGY_CORNER_IMG = require('@/assets/images/spongy/spongy-corner.png');
@@ -41,8 +41,8 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
   isArabic,
   bottomOffset,
   size = 136,
-  onTapVoice,
-  onHoldChat,
+  onTapChat,
+  onHoldVoice,
 }) => {
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
@@ -82,14 +82,14 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
     transform: [{ scale: 0.92 + ripple.value * 0.72 }],
   }));
 
-  const handleVoicePress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    onTapVoice();
+  const handleTap = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    onTapChat();
   };
 
-  const handleChatHold = () => {
+  const handleLongPress = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    onHoldChat();
+    onHoldVoice();
   };
 
   const showActivePill = isRecording || isProcessing || queuedCount > 0;
@@ -121,7 +121,7 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
       {showActivePill && (
         <TouchableOpacity
           activeOpacity={0.82}
-          onPress={handleChatHold}
+          onPress={handleTap}
           style={[
             styles.hintWrap,
             isArabic ? { right: 16 } : { left: 16 },
@@ -134,8 +134,8 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
           {isRecording ? (
             <Text style={[styles.hintActive, { color: palette.rose }]}>
               {isArabic
-                ? `● ${formatRecTime(duration)} · اضغط للإيقاف`
-                : `● ${formatRecTime(duration)} · Tap to run`}
+                ? `● ${formatRecTime(duration)} · جاري التسجيل`
+                : `● ${formatRecTime(duration)} · Listening`}
             </Text>
           ) : isProcessing ? (
             <Text style={[styles.hintActive, { color: palette.lavender }]}>
@@ -153,14 +153,14 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
 
       {/* Flush bottom-right (or bottom-left in RTL) 3D plush Spongy */}
       <Pressable
-        onPress={handleVoicePress}
-        onLongPress={handleChatHold}
-        delayLongPress={320}
+        onPress={handleTap}
+        onLongPress={handleLongPress}
+        delayLongPress={340}
         accessibilityRole="button"
         accessibilityLabel={
           isArabic
-            ? 'سبونجي: اضغط للتسجيل الصوتي، مطوّل للمحادثة'
-            : 'Spongy: tap for voice capture, hold for chat'
+            ? 'سبونجي: اضغط للمحادثة، مطوّل للتسجيل الصوتي'
+            : 'Spongy: tap for chat, hold for voice capture'
         }
         style={[
           styles.mascotWrap,

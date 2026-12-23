@@ -25,6 +25,7 @@ export type WheelSlotKind =
   | 'envelope'
   | 'parallel'
   | 'live'
+  | 'unlogged'
   | 'free'
   | 'planned';
 
@@ -32,12 +33,48 @@ export type WheelTokenVariant =
   | 'start_pill'
   | 'gap_pill'
   | 'free_pill'
+  | 'quiet_hour'
+  | 'unlogged_pill'
+  | 'activity_chip'
   | 'planned_pill'
   | 'live_timer'
   | 'stack_badges'
   | 'parallel_pair'
   | 'emblem'
   | 'micro_note';
+
+export type WheelRailState =
+  | 'focus_live'
+  | 'focus'
+  | 'reactive'
+  | 'drift'
+  | 'rest'
+  | 'unlogged'
+  | 'idle';
+
+export type WheelActionMarkerKind =
+  | 'goal'
+  | 'space'
+  | 'folder'
+  | 'note'
+  | 'reminder'
+  | 'task'
+  | 'timer'
+  | 'memory'
+  | 'widget'
+  | 'ai';
+
+export interface WheelActionMarker {
+  id: string;
+  kind: WheelActionMarkerKind;
+  icon: string;
+  accentKey: 'lavender' | 'lime' | 'cream' | 'mint' | 'rose' | 'accent' | 'muted';
+  label: string;
+  summary: string;
+  timeMs: number;
+  messageId?: string;
+  receiptItem?: SpongyReceiptItem;
+}
 
 export interface WheelStackBadge {
   bg: string;
@@ -52,6 +89,8 @@ export interface WheelChronSlot {
   timeLabel: string;
   rangeLabel: string;
   kind: WheelSlotKind;
+  railState: WheelRailState;
+  actionMarkers?: WheelActionMarker[];
   actor: 'spongy' | 'goals' | 'spaces' | 'streak' | 'user' | 'free';
   bots: CrewBotKey[];
   title: string;
@@ -180,6 +219,180 @@ function actorOfLog(log: SpongyActivityLog): WheelChronSlot['actor'] {
   return 'spongy';
 }
 
+function railStateForSlot(slot: Pick<WheelChronSlot, 'kind' | 'runningTodo'>): WheelRailState {
+  switch (slot.kind) {
+    case 'live':
+      return slot.runningTodo ? 'focus_live' : 'idle';
+    case 'focus':
+    case 'envelope':
+    case 'parallel':
+      return 'focus';
+    case 'reactive':
+      return 'reactive';
+    case 'drift':
+    case 'morning_gap':
+      return 'drift';
+    case 'rest':
+    case 'day_off':
+      return 'rest';
+    case 'unlogged':
+      return 'unlogged';
+    case 'free':
+    case 'pre_start':
+    case 'planned':
+    default:
+      return 'idle';
+  }
+}
+
+function mapReceiptToActionMarker(
+  item: SpongyReceiptItem,
+  msg: SpongyMessage,
+  isArabic: boolean
+): WheelActionMarker | null {
+  if (item.undone) return null;
+  const timeMs = typeof item.targetTimeMs === 'number' ? item.targetTimeMs : msg.recordedAt;
+  const k = item.kind;
+
+  if (k === 'goal_created' || k === 'goal_completed' || k === 'goal_milestone') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'goal',
+      icon: k === 'goal_completed' ? 'trophy' : 'flag',
+      accentKey: 'rose',
+      label: isArabic ? 'هدف' : 'Goal',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'project_created') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'space',
+      icon: 'layers',
+      accentKey: 'lavender',
+      label: isArabic ? 'مساحة' : 'Space',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'category_created' || k === 'subcategory_created') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'folder',
+      icon: 'folder-open',
+      accentKey: 'lavender',
+      label: isArabic ? 'مجلد' : 'Folder',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'note_created') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'note',
+      icon: 'document-text',
+      accentKey: 'cream',
+      label: isArabic ? 'ملاحظة' : 'Note',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'reminder_created') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'reminder',
+      icon: 'notifications',
+      accentKey: 'accent',
+      label: isArabic ? 'تذكير' : 'Reminder',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (
+    k === 'todo_created' ||
+    k === 'todo_updated' ||
+    k === 'todo' ||
+    k === 'subtask_created' ||
+    k === 'checklist_created'
+  ) {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'task',
+      icon: k === 'checklist_created' ? 'list' : 'checkmark-circle',
+      accentKey: 'lime',
+      label: isArabic ? 'مهمة' : 'Task',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'timer_started' || k === 'overtime_bridge') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'timer',
+      icon: 'timer',
+      accentKey: 'lime',
+      label: isArabic ? 'مؤقت' : 'Timer',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'memory') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'memory',
+      icon: 'hardware-chip',
+      accentKey: 'mint',
+      label: isArabic ? 'ذاكرة' : 'Memory',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'widget') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'widget',
+      icon: 'grid',
+      accentKey: 'accent',
+      label: isArabic ? 'ودجت' : 'Widget',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  if (k === 'activity_log_update') {
+    return {
+      id: `act_${msg._id}_${item.id}`,
+      kind: 'ai',
+      icon: 'sparkles',
+      accentKey: 'mint',
+      label: isArabic ? 'تعديل' : 'Updated',
+      summary: item.summary,
+      timeMs,
+      messageId: msg._id,
+      receiptItem: item,
+    };
+  }
+  return null;
+}
+
 export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   slots: WheelChronSlot[];
   defaultIndex: number;
@@ -190,6 +403,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     nowMs,
     session,
     logs,
+    messages,
     dayTasks,
     runningTodo,
     autoCompletedTodo,
@@ -205,6 +419,14 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   const sleepMins = rawSleepMins <= wakeMins ? rawSleepMins + 1440 : rawSleepMins;
   const nowMinsRaw = minutesOfDay(nowMs);
   const nowMins = nowMinsRaw < wakeMins - 180 ? nowMinsRaw + 1440 : nowMinsRaw;
+  const nowHour = Math.floor(nowMins / 60);
+
+  let startedMins = wakeMins;
+  if (typeof session?.startedAt === 'number') {
+    let sm = minutesOfDay(session.startedAt);
+    if (sm < wakeMins - 180) sm += 1440;
+    startedMins = sm;
+  }
 
   const latestReceipts = latestSpongyMessage?.receiptItems || [];
   const latestSuggested = (latestSpongyMessage?.suggestedLinks || []).filter((s) => !s.resolved);
@@ -225,7 +447,10 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
   }
 
-  const slots: WheelChronSlot[] = [];
+  const rawSlots: Array<Omit<WheelChronSlot, 'railState'>> = [];
+  const slots = {
+    push: (s: Omit<WheelChronSlot, 'railState'>) => rawSlots.push(s),
+  };
   const childrenByEnvelope = new Map<string, SpongyActivityLog[]>();
   const topLevelLogs: SpongyActivityLog[] = [];
 
@@ -450,35 +675,9 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
         ? 'rest'
         : 'drift';
 
-    const hasAiStack = matchedReceipts.length > 0 || matchedSuggestions.length > 0;
-    let tokenVariant: WheelTokenVariant = 'emblem';
-    let stackBadges: WheelStackBadge[] | undefined;
-    let noteLines: string[] | undefined;
-
-    if (hasAiStack || log.source === 'voice') {
-      tokenVariant = 'stack_badges';
-      const primaryBadge = badgeColorsForBucket(log.bucket);
-      stackBadges = [
-        { ...primaryBadge, text: shortDur(log.durationMs || 0, isArabic) },
-        ...(bots[0] === 'goals'
-          ? [{ bg: '#FB7185', fg: '#2D050D', text: isArabic ? 'هدف' : 'GOAL' }]
-          : bots[0] === 'spaces'
-          ? [{ bg: '#DBD4FD', fg: '#23173D', text: isArabic ? 'مساحة' : 'SPC' }]
-          : [{ bg: '#3B82F6', fg: '#FFFFFF', text: 'AI' }]),
-      ];
-    } else if (kind === 'drift' || kind === 'reactive') {
-      tokenVariant = 'micro_note';
-      noteLines = [
-        formatDurationCompact(log.durationMs || 0, isArabic),
-        kind === 'drift'
-          ? isArabic
-            ? 'تشتت بدون خصم'
-            : 'zero penalty'
-          : isArabic
-          ? 'عمل طارئ'
-          : 'reactive work',
-      ];
-    }
+    const compactTitle =
+      log.title.length > 14 ? `${log.title.slice(0, 13).trim()}…` : log.title;
+    const durShort = shortDur(log.durationMs || 0, isArabic);
 
     const subParts = [formatDurationCompact(log.durationMs || 0, isArabic)];
     if (log.linkStatus === 'suggested' && log.suggestedEntityName) {
@@ -502,10 +701,9 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       bots,
       title: log.title,
       subtitle: subParts.join(' · '),
-      tokenVariant,
-      primaryTokenText: shortDur(log.durationMs || 0, isArabic),
-      stackBadges,
-      noteLines,
+      tokenVariant: 'activity_chip',
+      primaryTokenText: compactTitle,
+      secondaryTokenText: durShort,
       accentKey: bucketAccent(log.bucket),
       log,
       receiptItems: matchedReceipts.length > 0 ? matchedReceipts : undefined,
@@ -518,7 +716,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  // Scheduled unfinished tasks with explicit clock times
+  // Scheduled unfinished tasks with explicit clock times (placed at their real hour)
   for (const todo of dayTasks || []) {
     if (todo.status === 'done') continue;
     if (runningTodo && todo._id === runningTodo._id) continue;
@@ -526,17 +724,18 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     let m = minutesOfDay(todo.dueDate);
     if (m < wakeMins - 180) m += 1440;
     const hr = Math.floor(m / 60);
-    if (isToday && m < nowMins - 10) continue; // handled in catch-up attached to NOW
     occupiedHours.add(hr);
     const bots: CrewBotKey[] = [];
     if (todo.goalId) bots.push('goals');
     if (todo.projectId) bots.push('spaces');
+    const shortTaskTitle =
+      todo.text.length > 14 ? `${todo.text.slice(0, 13).trim()}…` : todo.text;
 
     slots.push({
       id: `todo_${todo._id}`,
       sortMinutes: m,
       timeLabel: formatHourMin(m),
-      rangeLabel: isArabic ? `مخطط ${formatHourMin(m)}` : `Planned ${formatHourMin(m)}`,
+      rangeLabel: isArabic ? `مهمة · ${formatHourMin(m)}` : `Task · ${formatHourMin(m)}`,
       kind: 'planned',
       actor: todo.goalId ? 'goals' : todo.projectId ? 'spaces' : 'user',
       bots,
@@ -544,48 +743,42 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       subtitle: todo.timerDuration
         ? formatDurationCompact(todo.timerDuration, isArabic)
         : isArabic
-        ? 'مهمة قادمة'
-        : 'Scheduled task',
+        ? 'مهمة مجدولة في هذه الساعة'
+        : 'Scheduled for this hour',
       tokenVariant: 'planned_pill',
-      primaryTokenText: todo.timerDuration
-        ? shortDur(todo.timerDuration, isArabic)
-        : isArabic
-        ? 'مخطط'
-        : 'PLAN',
+      primaryTokenText: shortTaskTitle,
+      secondaryTokenText: todo.timerDuration ? shortDur(todo.timerDuration, isArabic) : undefined,
       accentKey: todo.goalId ? 'rose' : 'lavender',
       todo,
     });
   }
 
-  // Living NOW slot (only for today)
+  // Living NOW slot (only for today — always anchored to real current time)
   if (isToday) {
-    const catchUpAll: SpongyCatchUpItem[] = catchUpSummary
-      ? [
-          ...catchUpSummary.runawayTimers,
-          ...catchUpSummary.autoCompleted,
-          ...catchUpSummary.overdueToday,
-          ...catchUpSummary.yesterdayUnfinished,
-        ]
-      : [];
     const nowTime = formatHourMin(nowMins);
     const hasRunning = Boolean(runningTodo && runningTodo.timerStartTime);
     const hasOvertime = Boolean(autoCompletedTodo);
-    occupiedHours.add(Math.floor(nowMins / 60));
+    occupiedHours.add(nowHour);
 
-    let title = isArabic ? 'الآن · جاهز للتدفق' : 'Now · Open Flow';
+    let title = isArabic ? 'الآن · لحظتك الحالية' : 'Now · Live Moment';
     let subtitle = isArabic
-      ? 'اضغط سبونجي للتسجيل أو بدء جلسة تركيز'
-      : 'Tap Spongy to log or start focus';
+      ? 'سجّل ما تفعله الآن أو ابدأ جلسة تركيز'
+      : 'Log what you are doing or start a focus block';
     let tokenText = isArabic ? 'الآن' : 'NOW';
     let accentKey: WheelChronSlot['accentKey'] = 'accent';
 
     if (hasRunning) {
       const elapsedMs = Math.max(0, nowMs - runningTodo.timerStartTime);
-      const mins = Math.floor(elapsedMs / 60000);
-      const secs = Math.floor((elapsedMs % 60000) / 1000);
       title = runningTodo.text;
-      subtitle = isArabic ? 'مؤقت تركيز نشط الآن' : 'Live focus session running';
-      tokenText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      subtitle = isArabic
+        ? `مؤقت تركيز نشط · ${formatDurationCompact(elapsedMs, true)}`
+        : `Live focus session · ${formatDurationCompact(elapsedMs, false)}`;
+      tokenText =
+        elapsedMs < 60000
+          ? isArabic
+            ? 'نشط'
+            : 'LIVE'
+          : shortDur(elapsedMs, isArabic);
       accentKey = 'lime';
     } else if (hasOvertime) {
       title = autoCompletedTodo.text;
@@ -593,13 +786,6 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
         ? 'انتهى المؤقت — لازلت تعمل عليه؟'
         : 'Timer hit 00:00 — still working?';
       tokenText = isArabic ? '+ وقت' : '+ OVER';
-      accentKey = 'cream';
-    } else if (catchUpAll.length > 0) {
-      title = catchUpAll[0].text;
-      subtitle = isArabic
-        ? `${catchUpAll.length} مهام جاهزة للاستدراك`
-        : `${catchUpAll.length} catch-up item${catchUpAll.length > 1 ? 's' : ''} ready`;
-      tokenText = `${catchUpAll.length} DUE`;
       accentKey = 'cream';
     }
 
@@ -609,14 +795,14 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       timeLabel: nowTime,
       rangeLabel: hasRunning
         ? isArabic
-          ? 'مباشر الآن'
-          : 'LIVE SESSION'
+          ? `مباشر · ${nowTime}`
+          : `LIVE · ${nowTime}`
         : isArabic
-        ? `الوقت الحالي ${nowTime}`
-        : `LIVE · ${nowTime}`,
+        ? `الوقت الحالي · ${nowTime}`
+        : `NOW · ${nowTime}`,
       kind: 'live',
       actor: hasRunning ? 'streak' : 'spongy',
-      bots: hasRunning ? ['streak'] : catchUpAll.length > 0 ? ['streak'] : [],
+      bots: hasRunning ? ['streak'] : [],
       title,
       subtitle,
       tokenVariant: 'live_timer',
@@ -624,43 +810,78 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       accentKey,
       runningTodo,
       todo: autoCompletedTodo || undefined,
-      catchUpItems: catchUpAll.length > 0 ? catchUpAll : undefined,
       isNow: true,
     });
   }
 
-  // Fill sparse awake hours across the entire day with clean FREE stadium pills
-  const wakeHour = Math.floor(wakeMins / 60);
-  const maxFreeHour = Math.min(Math.ceil(sleepMins / 60), wakeHour + 15);
+  // Build real hour-by-hour awake-day scope (seamlessly crossing midnight & auto-extending to NOW)
+  let startHour = Math.floor(wakeMins / 60);
+  let endHour = Math.ceil(sleepMins / 60);
+  if (isToday) {
+    if (nowHour < startHour) startHour = Math.max(0, nowHour - 1);
+    if (nowHour > endHour) endHour = nowHour + 1;
+    const startedHr = Math.floor(startedMins / 60);
+    if (startedHr < startHour) startHour = startedHr;
+  }
+  endHour = Math.min(startHour + 23, Math.max(startHour + 8, endHour));
+  const accountabilityStartHour = Math.min(
+    Math.floor(wakeMins / 60),
+    Math.floor(startedMins / 60)
+  );
 
-  let addedFree = 0;
-  for (let hr = wakeHour; hr <= maxFreeHour && addedFree < 8; hr += 2) {
-    if (occupiedHours.has(hr) || occupiedHours.has(hr + 1)) continue;
+  for (let hr = startHour; hr <= endHour; hr++) {
+    if (occupiedHours.has(hr)) continue;
     const m = hr * 60;
     const lbl = formatHourMin(m);
-    const endLbl = formatHourMin(m + 120);
-    slots.push({
-      id: `free_${hr}`,
-      sortMinutes: m,
-      endMinutes: m + 120,
-      timeLabel: lbl,
-      rangeLabel: `${lbl} - ${endLbl}`,
-      kind: 'free',
-      actor: 'free',
-      bots: [],
-      title: isArabic ? 'نافذة وقت مفتوحة' : 'Open Window',
-      subtitle: isArabic
-        ? 'ساعتان متاحتان. اضغط سبونجي لترتيبها.'
-        : '2h open. Tap Spongy to plan by energy.',
-      tokenVariant: 'free_pill',
-      primaryTokenText: isArabic ? 'متاح' : 'FREE',
-      accentKey: 'muted',
-    });
-    addedFree++;
+    const endLbl = formatHourMin(m + 60);
+    const isPastUnaccounted = isToday && hr < nowHour && hr >= accountabilityStartHour;
+
+    if (isPastUnaccounted) {
+      slots.push({
+        id: `unlogged_${hr}`,
+        sortMinutes: m,
+        endMinutes: m + 60,
+        timeLabel: lbl,
+        rangeLabel: `${lbl} - ${endLbl}`,
+        kind: 'unlogged',
+        actor: 'spongy',
+        bots: [],
+        title: isArabic ? `ساعة غير مسجلة (${lbl})` : `Unlogged Hour (${lbl})`,
+        subtitle: isArabic
+          ? `ماذا فعلت من ${lbl} إلى ${endLbl}؟ سجّلها ليسمع في البار.`
+          : `What happened from ${lbl} to ${endLbl}? Tap to log & update your rail.`,
+        tokenVariant: 'unlogged_pill',
+        primaryTokenText: '?',
+        accentKey: 'muted',
+      });
+    } else {
+      slots.push({
+        id: `hour_${hr}`,
+        sortMinutes: m,
+        endMinutes: m + 60,
+        timeLabel: lbl,
+        rangeLabel: `${lbl} - ${endLbl}`,
+        kind: 'free',
+        actor: 'free',
+        bots: [],
+        title: isArabic ? `الساعة ${lbl}` : `Hour ${lbl}`,
+        subtitle:
+          isToday && hr > nowHour
+            ? isArabic
+              ? 'ساعة قادمة متاحة. اضغط للتخطيط أو التذكير.'
+              : 'Upcoming open hour. Tap to plan or schedule.'
+            : isArabic
+            ? 'ساعة هادئة. اضغط لتسجيل نشاط فيها.'
+            : 'Quiet hour. Tap to log an activity.',
+        tokenVariant: 'quiet_hour',
+        primaryTokenText: '',
+        accentKey: 'muted',
+      });
+    }
   }
 
   // Guarantee at least 3 airy slots on completely empty archive days
-  if (slots.length === 0) {
+  if (rawSlots.length === 0) {
     [wakeMins, wakeMins + 240, wakeMins + 480].forEach((m, idx) => {
       const lbl = formatHourMin(m);
       slots.push({
@@ -680,18 +901,80 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  slots.sort((a, b) => a.sortMinutes - b.sortMinutes);
+  const finalSlots: WheelChronSlot[] = rawSlots
+    .sort((a, b) => a.sortMinutes - b.sortMinutes)
+    .map((s) => ({
+      ...s,
+      railState: railStateForSlot(s),
+    }));
 
-  // Pick smart default focus index: pending gap -> pre_start -> NOW -> latest log -> 0
-  let defaultIndex = slots.findIndex((s) => s.kind === 'morning_gap');
-  if (defaultIndex < 0) defaultIndex = slots.findIndex((s) => s.kind === 'pre_start');
-  if (defaultIndex < 0) defaultIndex = slots.findIndex((s) => s.isNow);
+  // Collect AI & app action markers for the day and attach each to its closest slot
+  const dayMarkers: WheelActionMarker[] = [];
+  const seenMarkerIds = new Set<string>();
+  const seenTodoTargets = new Set<string>();
+
+  for (const msg of messages || []) {
+    if (!msg.receiptItems || msg.receiptItems.length === 0) continue;
+    for (const item of msg.receiptItems) {
+      const marker = mapReceiptToActionMarker(item, msg, isArabic);
+      if (!marker || seenMarkerIds.has(marker.id)) continue;
+      seenMarkerIds.add(marker.id);
+      if (item.targetId) seenTodoTargets.add(item.targetId);
+      dayMarkers.push(marker);
+    }
+  }
+
+  // Also reflect directly created tasks on this day if not already represented by an AI receipt
+  for (const todo of dayTasks || []) {
+    const tid = String(todo._id);
+    if (seenTodoTargets.has(tid)) continue;
+    const createdTs = typeof todo._creationTime === 'number' ? todo._creationTime : undefined;
+    if (!createdTs) continue;
+    const createdDayKey = `${new Date(createdTs).getFullYear()}-${String(new Date(createdTs).getMonth() + 1).padStart(2, '0')}-${String(new Date(createdTs).getDate()).padStart(2, '0')}`;
+    if (createdDayKey !== selectedDayKey) continue;
+    const markerId = `todo_act_${tid}`;
+    if (seenMarkerIds.has(markerId)) continue;
+    seenMarkerIds.add(markerId);
+    dayMarkers.push({
+      id: markerId,
+      kind: todo.goalId ? 'goal' : todo.projectId ? 'space' : 'task',
+      icon: todo.status === 'done' ? 'checkmark-done' : 'checkmark-circle',
+      accentKey: todo.goalId ? 'rose' : todo.projectId ? 'lavender' : 'lime',
+      label: isArabic ? 'مهمة' : 'Task',
+      summary: todo.text,
+      timeMs: createdTs,
+    });
+  }
+
+  if (finalSlots.length > 0 && dayMarkers.length > 0) {
+    for (const marker of dayMarkers) {
+      let m = minutesOfDay(marker.timeMs);
+      if (m < wakeMins - 180) m += 1440;
+      let bestIdx = 0;
+      let bestDiff = Infinity;
+      for (let i = 0; i < finalSlots.length; i++) {
+        const diff = Math.abs(finalSlots[i].sortMinutes - m);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      const targetSlot = finalSlots[bestIdx];
+      if (!targetSlot.actionMarkers) {
+        targetSlot.actionMarkers = [];
+      }
+      targetSlot.actionMarkers.push(marker);
+    }
+  }
+
+  // Always focus NOW on Today so the wheel reflects the user's real current time immediately
+  let defaultIndex = finalSlots.findIndex((s) => s.isNow);
   if (defaultIndex < 0) {
-    const lastLogIdx = slots.reduce((best, s, i) => (s.log ? i : best), -1);
+    const lastLogIdx = finalSlots.reduce((best, s, i) => (s.log ? i : best), -1);
     defaultIndex = lastLogIdx >= 0 ? lastLogIdx : 0;
   }
 
-  return { slots, defaultIndex };
+  return { slots: finalSlots, defaultIndex };
 }
 
 export function findSlotIndexForReceipt(

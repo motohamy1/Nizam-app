@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
   Image,
@@ -17,13 +17,18 @@ import useTheme from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import {
   formatDayKey,
+  type SpongyCatchUpItem,
   useSpongyOrchestrator,
 } from '@/hooks/useSpongyOrchestrator';
+import { SpongyChatDrawer } from './SpongyChatDrawer';
+import { SpongyRecordingOverlay } from './SpongyRecordingOverlay';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
 const STORAGE_KEY = 'nizam_floating_spongy_pos_v1';
-const HINT_KEY = 'nizam_floating_spongy_hint_seen_v1';
+const HINT_KEY = 'nizam_floating_spongy_hint_seen_v2';
 const ORB_SIZE = 54;
+const DRAG_THRESHOLD_PX = 10;
+const LONG_PRESS_MS = 380;
 const SPONGY_IMG = require('@/assets/images/spongy/spongy-orb.png');
 
 interface FloatingSpongyOrbProps {
@@ -31,11 +36,11 @@ interface FloatingSpongyOrbProps {
 }
 
 /**
- * Small, circular, draggable fuzzy Spongy bot floating across tabs.
- * Zero chat input bars on other tabs:
- * - Drag anywhere and it persists its spot.
- * - Tap for instant voice orchestration (shows a tiny transient status pill).
- * - Long-press to open the Spongy tab for full conversation & control.
+ * Draggable circular Spongy AI orb floating across tabs:
+ * - Tap: opens Spongy Chat & Pending AI Actions drawer in place.
+ * - Long-press: launches the premium audio-reactive SpongyRecordingOverlay.
+ * - Drag: move anywhere and persist position.
+ * - Pulses with an expanding halo + badge whenever AI actions or catch-ups await user review.
  */
 export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   visible = true,
@@ -65,11 +70,37 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressedRef = useRef(false);
   const pulseAnim = useRef(new RNAnimated.Value(1)).current;
+  const haloAnim = useRef(new RNAnimated.Value(0)).current;
 
   const [isDragging, setIsDragging] = useState(false);
   const [transientPill, setTransientPill] = useState<string | null>(null);
   const [orbOnLeft, setOrbOnLeft] = useState(isArabic);
   const [showFirstHint, setShowFirstHint] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
+
+  const pendingActionCount = useMemo(() => {
+    const catchUpCount = spongy.catchUpItems?.totalCount || 0;
+    const msgs = spongy.snapshot?.messages || [];
+    let unresolvedPrompts = 0;
+    for (const msg of msgs) {
+      if (msg.role !== 'spongy') continue;
+      if (Array.isArray(msg.suggestedLinks)) {
+        unresolvedPrompts += msg.suggestedLinks.filter((s: any) => !s.resolved).length;
+      }
+      if (msg.overlapChoice && !msg.overlapChoice.resolvedMode) {
+        unresolvedPrompts += 1;
+      }
+    }
+    return catchUpCount + unresolvedPrompts;
+  }, [spongy.catchUpItems, spongy.snapshot?.messages]);
+
+  useEffect(() => {
+    if (!visible && spongy.recorder.isRecording) {
+      spongy.cancelVoiceCapture().catch(() => {});
+      setRecordingOverlayOpen(false);
+    }
+  }, [visible, spongy.recorder.isRecording, spongy.cancelVoiceCapture]);
 
   useEffect(() => {
     let active = true;
@@ -83,11 +114,11 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     };
   }, []);
 
-  const dismissHint = () => {
+  const dismissHint = useCallback(() => {
     if (!showFirstHint) return;
     setShowFirstHint(false);
     AsyncStorage.setItem(HINT_KEY, '1').catch(() => {});
-  };
+  }, [showFirstHint]);
 
   const clampPos = (x: number, y: number) => {
     const minX = 10;
@@ -120,72 +151,142 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, height]);
 
+  const hasPendingActions = pendingActionCount > 0;
+  const isRec = spongy.recorder.isRecording;
+  const isProc = spongy.isProcessing;
+
   useEffect(() => {
-    if (spongy.recorder.isRecording || spongy.isProcessing) {
+    if (isRec || isProc) {
       const loop = RNAnimated.loop(
         RNAnimated.sequence([
           RNAnimated.timing(pulseAnim, {
             toValue: 1.09,
-            duration: 500,
+            duration: 480,
             useNativeDriver: true,
           }),
           RNAnimated.timing(pulseAnim, {
             toValue: 1,
-            duration: 500,
+            duration: 480,
             useNativeDriver: true,
           }),
         ])
       );
       loop.start();
+      haloAnim.setValue(0);
       return () => loop.stop();
     }
-    pulseAnim.setValue(1);
-    return undefined;
-  }, [spongy.recorder.isRecording, spongy.isProcessing, pulseAnim]);
 
-  const showNotice = (text: string) => {
+    if (hasPendingActions) {
+      const pulseLoop = RNAnimated.loop(
+        RNAnimated.sequence([
+          RNAnimated.timing(pulseAnim, {
+            toValue: 1.07,
+            duration: 850,
+            useNativeDriver: true,
+          }),
+          RNAnimated.timing(pulseAnim, {
+            toValue: 1,
+            duration: 850,
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      haloAnim.setValue(0);
+      const haloLoop = RNAnimated.loop(
+        RNAnimated.timing(haloAnim, {
+          toValue: 1,
+          duration: 1700,
+          useNativeDriver: true,
+        })
+      );
+      pulseLoop.start();
+      haloLoop.start();
+      return () => {
+        pulseLoop.stop();
+        haloLoop.stop();
+      };
+    }
+
+    pulseAnim.setValue(1);
+    haloAnim.setValue(0);
+    return undefined;
+  }, [isRec, isProc, hasPendingActions, pulseAnim, haloAnim]);
+
+  const showNotice = useCallback((text: string) => {
     setTransientPill(text);
     setTimeout(() => {
       setTransientPill((curr) => (curr === text ? null : curr));
     }, 3600);
-  };
+  }, []);
 
-  const handleTapRef = useRef<() => void>(() => {});
-  handleTapRef.current = async () => {
+  const startVoiceFlow = useCallback(async () => {
     dismissHint();
     if (!userId) {
       router.push('/(tabs)?homeMode=spongy' as any);
       return;
     }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    const wasRecording = spongy.recorder.isRecording;
-    const res = await spongy.toggleVoiceCapture();
-    if (wasRecording && res) {
-      const count = Array.isArray(res.receiptItems) ? res.receiptItems.length : 0;
-      if (count > 0) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        showNotice(
-          isArabic ? `✓ ${count} عملية` : `✓ ${count} op${count > 1 ? 's' : ''} applied`
-        );
-      } else if (res.offline) {
-        showNotice(isArabic ? 'حُفظ أوفلاين' : 'Saved offline');
-      } else if (res.reply) {
-        showNotice(res.reply.slice(0, 38));
-      }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    const started = await spongy.startVoiceCapture();
+    if (started) {
+      setRecordingOverlayOpen(true);
     }
+  }, [dismissHint, router, spongy, userId]);
+
+  const handleSendRecording = useCallback(async () => {
+    const res = await spongy.stopAndSendVoiceCapture();
+    setRecordingOverlayOpen(false);
+    if (!res) return;
+    const count = Array.isArray(res.receiptItems) ? res.receiptItems.length : 0;
+    if (count > 0) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      showNotice(
+        isArabic ? `✓ ${count} عملية` : `✓ ${count} op${count > 1 ? 's' : ''} applied`
+      );
+    } else if (res.offline) {
+      showNotice(isArabic ? 'حُفظ أوفلاين' : 'Saved offline');
+    } else if (res.reply) {
+      showNotice(res.reply.slice(0, 42));
+    }
+  }, [isArabic, showNotice, spongy]);
+
+  const handleCancelRecording = useCallback(async () => {
+    await spongy.cancelVoiceCapture();
+    setRecordingOverlayOpen(false);
+  }, [spongy]);
+
+  const handlePauseToggle = useCallback(() => {
+    if (spongy.recorder.isPaused) {
+      spongy.recorder.resumeRecording();
+    } else {
+      spongy.recorder.pauseRecording();
+    }
+  }, [spongy.recorder]);
+
+  const handleTapRef = useRef<() => void>(() => {});
+  handleTapRef.current = () => {
+    dismissHint();
+    if (!userId) {
+      router.push('/(tabs)?homeMode=spongy' as any);
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (spongy.recorder.isRecording) {
+      setRecordingOverlayOpen(true);
+      return;
+    }
+    setChatOpen(true);
   };
 
-  const openSpongyRef = useRef<() => void>(() => {});
-  openSpongyRef.current = () => {
-    dismissHint();
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    router.push('/(tabs)?homeMode=spongy' as any);
+  const handleLongPressRef = useRef<() => void>(() => {});
+  handleLongPressRef.current = () => {
+    startVoiceFlow();
   };
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+      onMoveShouldSetPanResponder: (_, g) =>
+        Math.abs(g.dx) > DRAG_THRESHOLD_PX || Math.abs(g.dy) > DRAG_THRESHOLD_PX,
       onPanResponderGrant: () => {
         dragStartRef.current = { ...posRef.current };
         movedRef.current = false;
@@ -193,12 +294,15 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
         longPressTimerRef.current = setTimeout(() => {
           if (!movedRef.current) {
             longPressedRef.current = true;
-            openSpongyRef.current();
+            handleLongPressRef.current();
           }
-        }, 460);
+        }, LONG_PRESS_MS);
       },
       onPanResponderMove: (_, g) => {
-        if (!movedRef.current && (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6)) {
+        if (
+          !movedRef.current &&
+          (Math.abs(g.dx) > DRAG_THRESHOLD_PX || Math.abs(g.dy) > DRAG_THRESHOLD_PX)
+        ) {
           movedRef.current = true;
           setIsDragging(true);
           if (longPressTimerRef.current) {
@@ -241,23 +345,83 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     })
   ).current;
 
+  const handleCatchUpLogDone = useCallback(
+    async (item: SpongyCatchUpItem, durationMinutes: number) => {
+      if (!userId) return;
+      const durMs = durationMinutes * 60000;
+      const endMs = item.dueDate ? Math.min(Date.now(), item.dueDate + durMs) : Date.now();
+      const startMs = item.dueDate && item.dueDate < endMs ? item.dueDate : endMs - durMs;
+      await spongy.mutations.logActivity({
+        userId,
+        dayKey: todayDayKey,
+        title: item.text,
+        bucket: 'planned_focus',
+        actor: 'spongy',
+        startTime: startMs,
+        endTime: endMs,
+        durationMs: durMs,
+        isFuzzyDuration: false,
+        source: 'manual',
+        linkedTodoId: item._id,
+        markTodoDone: true,
+      });
+    },
+    [spongy.mutations, todayDayKey, userId]
+  );
+
+  const handleCatchUpMoveLater = useCallback(
+    async (item: SpongyCatchUpItem) => {
+      const nextDue = Date.now() + 2 * 3600000;
+      await spongy.mutations.updateTodo({
+        id: item._id as any,
+        dueDate: nextDue,
+        date: nextDue,
+      });
+    },
+    [spongy.mutations]
+  );
+
+  const handleCatchUpMoveTomorrow = useCallback(
+    async (item: SpongyCatchUpItem) => {
+      const base = item.dueDate ? new Date(item.dueDate) : new Date();
+      const tomorrow = new Date(Date.now() + 86400000);
+      tomorrow.setHours(base.getHours() || 10, base.getMinutes() || 0, 0, 0);
+      await spongy.mutations.updateTodo({
+        id: item._id as any,
+        dueDate: tomorrow.getTime(),
+        date: tomorrow.getTime(),
+      });
+    },
+    [spongy.mutations]
+  );
+
+  const handleConfirmLinkFromReceipt = useCallback(
+    (suggestion: any, messageId: string) => {
+      if (!suggestion?.activityLogId || !suggestion?.entityId) return;
+      spongy.mutations.confirmLink({
+        activityLogId: suggestion.activityLogId,
+        entityKind: suggestion.entityKind,
+        entityId: suggestion.entityId,
+        messageId,
+        suggestionId: suggestion.id,
+      });
+    },
+    [spongy.mutations]
+  );
+
   if (!visible) return null;
 
-  const isRec = spongy.recorder.isRecording;
-  const isProc = spongy.isProcessing;
   const ringColor = isRec
     ? palette.rose
     : isProc
     ? palette.lavender
     : isDragging
     ? palette.lime
-    : '#F59E0B';
+    : hasPendingActions
+    ? '#F59E0B'
+    : palette.lavender;
 
-  const statusText = isRec
-    ? isArabic
-      ? `● استماع ${Math.floor(spongy.recorder.duration)}ث · اضغط للتنفيذ`
-      : `● Listening ${Math.floor(spongy.recorder.duration)}s · Tap to run`
-    : isProc
+  const statusText = isProc && !recordingOverlayOpen
     ? isArabic
       ? 'جارٍ التنفيذ…'
       : 'Dispatching…'
@@ -265,75 +429,164 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     ? transientPill
     : showFirstHint
     ? isArabic
-      ? 'اضغط صوت · مطوّل سبونجي · اسحب للنقل'
-      : 'Tap: voice · Hold: Spongy · Drag: move'
+      ? 'اضغط محادثة · مطوّل صوت · اسحب للنقل'
+      : 'Tap: chat · Hold: voice · Drag: move'
     : null;
 
+  const haloScale = haloAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.52],
+  });
+  const haloOpacity = haloAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.65, 0],
+  });
+
   return (
-    <RNAnimated.View
-      pointerEvents="box-none"
-      style={[
-        styles.anchor,
-        {
-          transform: [
-            { translateX: pan.x },
-            { translateY: pan.y },
-          ],
-        },
-      ]}
-    >
-      <View
+    <>
+      <RNAnimated.View
         pointerEvents="box-none"
         style={[
-          styles.row,
-          { flexDirection: orbOnLeft ? 'row' : 'row-reverse' },
+          styles.anchor,
+          {
+            transform: [{ translateX: pan.x }, { translateY: pan.y }],
+          },
         ]}
       >
-        <RNAnimated.View
-          {...panResponder.panHandlers}
+        <View
+          pointerEvents="box-none"
           style={[
-            styles.orb,
-            {
-              backgroundColor: palette.surface,
-              borderColor: ringColor,
-              shadowColor: isRec ? palette.rose : palette.lavender,
-              transform: [{ scale: isDragging ? 1.06 : pulseAnim }],
-            },
+            styles.row,
+            { flexDirection: orbOnLeft ? 'row' : 'row-reverse' },
           ]}
         >
-          <Image
-            source={SPONGY_IMG}
-            style={styles.orbImg}
-            resizeMode="cover"
-          />
-          {isRec && <View style={[styles.liveDot, { backgroundColor: palette.rose }]} />}
-        </RNAnimated.View>
+          <View style={styles.orbWrap}>
+            {hasPendingActions && !isRec && !isProc && (
+              <RNAnimated.View
+                pointerEvents="none"
+                style={[
+                  styles.pulseHalo,
+                  {
+                    borderColor: '#F59E0B',
+                    opacity: haloOpacity,
+                    transform: [{ scale: haloScale }],
+                  },
+                ]}
+              />
+            )}
 
-        {Boolean(statusText) && (
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => openSpongyRef.current()}
-            style={[
-              styles.pill,
-              {
-                backgroundColor: palette.surface,
-                borderColor: isRec ? palette.rose : palette.lavender,
-              },
-            ]}
-          >
-            <Text
+            <RNAnimated.View
+              {...panResponder.panHandlers}
               style={[
-                styles.pillText,
-                { color: isRec ? palette.rose : palette.ink },
+                styles.orb,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: ringColor,
+                  shadowColor: isRec
+                    ? palette.rose
+                    : hasPendingActions
+                    ? '#F59E0B'
+                    : palette.lavender,
+                  transform: [{ scale: isDragging ? 1.06 : pulseAnim }],
+                },
               ]}
-              numberOfLines={1}
             >
-              {statusText}
-            </Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    </RNAnimated.View>
+              <Image
+                source={SPONGY_IMG}
+                style={styles.orbImg}
+                resizeMode="cover"
+              />
+              {isRec && (
+                <View style={[styles.liveDot, { backgroundColor: palette.rose }]} />
+              )}
+            </RNAnimated.View>
+
+            {hasPendingActions && !isRec && (
+              <View pointerEvents="none" style={styles.actionBadge}>
+                <Text style={styles.actionBadgeText}>
+                  {pendingActionCount > 9 ? '9+' : String(pendingActionCount)}
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {Boolean(statusText) && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => handleTapRef.current()}
+              style={[
+                styles.pill,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: isProc ? palette.lavender : palette.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.pillText,
+                  { color: palette.ink },
+                ]}
+                numberOfLines={1}
+              >
+                {statusText}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </RNAnimated.View>
+
+      <SpongyRecordingOverlay
+        visible={recordingOverlayOpen && (isRec || isProc)}
+        isRecording={isRec}
+        isPaused={spongy.recorder.isPaused}
+        isProcessing={isProc}
+        duration={spongy.recorder.duration}
+        audioLevel={spongy.recorder.audioLevel}
+        isArabic={isArabic}
+        onPauseToggle={handlePauseToggle}
+        onCancel={handleCancelRecording}
+        onSend={handleSendRecording}
+      />
+
+      <SpongyChatDrawer
+        visible={chatOpen}
+        onClose={() => setChatOpen(false)}
+        messages={spongy.snapshot?.messages || []}
+        queuedItems={spongy.offlineQueue.queuedItems}
+        isProcessing={isProc}
+        isArabic={isArabic}
+        onSendText={(txt) => spongy.sendTextCapture(txt)}
+        onUpdateTranscript={(id, transcript) =>
+          spongy.mutations.updateTranscript({ id, transcript })
+        }
+        onUndoItem={(messageId, receiptItemId) =>
+          spongy.mutations.undoReceipt({ messageId, receiptItemId })
+        }
+        onConfirmLink={handleConfirmLinkFromReceipt}
+        onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
+          spongy.mutations.resolveOverlap({
+            messageId,
+            newLogId,
+            existingLogId,
+            mode,
+          })
+        }
+        catchUpSummary={spongy.catchUpItems}
+        onCatchUpLogDone={handleCatchUpLogDone}
+        onCatchUpMoveLater={handleCatchUpMoveLater}
+        onCatchUpMoveTomorrow={handleCatchUpMoveTomorrow}
+        onCatchUpStillWorking={(todoId) =>
+          spongy.mutations.reconcileOvertime({
+            userId,
+            dayKey: todayDayKey,
+            todoId,
+            nowMs: Date.now(),
+          })
+        }
+        onStartVoice={startVoiceFlow}
+      />
+    </>
   );
 };
 
@@ -348,6 +601,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  orbWrap: {
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pulseHalo: {
+    position: 'absolute',
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    borderRadius: ORB_SIZE / 2,
+    borderWidth: 2.5,
+  },
   orb: {
     width: ORB_SIZE,
     height: ORB_SIZE,
@@ -357,7 +623,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.38,
     shadowRadius: 10,
     elevation: 10,
   },
@@ -374,6 +640,30 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
+  },
+  actionBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    backgroundColor: '#F59E0B',
+    borderWidth: 2,
+    borderColor: '#111510',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#F59E0B',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.45,
+    shadowRadius: 4,
+    elevation: 12,
+  },
+  actionBadgeText: {
+    color: '#111510',
+    fontSize: 10,
+    fontWeight: '900',
   },
   pill: {
     maxWidth: 220,

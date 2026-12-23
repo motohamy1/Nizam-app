@@ -1,9 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,7 +11,11 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { useKeyboard } from '@/hooks/useKeyboard';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { SpongyReceiptCard } from './SpongyReceiptCard';
+import { CatchUpRail } from './CatchUpRail';
+import type { SpongyCatchUpItem, SpongyCatchUpSummary } from '@/hooks/useSpongyOrchestrator';
 import { MONO_FONT, formatClockTime, getSpongyPalette } from './spongyTheme';
 
 interface SpongyChatDrawerProps {
@@ -34,6 +35,12 @@ interface SpongyChatDrawerProps {
     existingLogId: string,
     mode: 'trim' | 'keep_both'
   ) => void;
+  catchUpSummary?: SpongyCatchUpSummary;
+  onCatchUpLogDone?: (item: SpongyCatchUpItem, durationMinutes: number) => Promise<void> | void;
+  onCatchUpMoveLater?: (item: SpongyCatchUpItem) => Promise<void> | void;
+  onCatchUpMoveTomorrow?: (item: SpongyCatchUpItem) => Promise<void> | void;
+  onCatchUpStillWorking?: (todoId: string) => Promise<void> | void;
+  onStartVoice?: () => void;
 }
 
 export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
@@ -48,8 +55,15 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   onUndoItem,
   onConfirmLink,
   onResolveOverlap,
+  catchUpSummary,
+  onCatchUpLogDone,
+  onCatchUpMoveLater,
+  onCatchUpMoveTomorrow,
+  onCatchUpStillWorking,
+  onStartVoice,
 }) => {
   const { isDarkMode } = useTheme();
+  const { isKeyboardVisible } = useKeyboard();
   const palette = getSpongyPalette(isDarkMode);
   const [draft, setDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -62,7 +76,7 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
       scrollRef.current?.scrollToEnd({ animated: true });
     }, 100);
     return () => clearTimeout(t);
-  }, [visible, messages.length, isProcessing]);
+  }, [visible, messages.length, isProcessing, isKeyboardVisible]);
 
   const handleSend = () => {
     const trimmed = draft.trim();
@@ -73,17 +87,19 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={styles.backdrop}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(14,15,20,0.68)"
+      closedTopRatio={0.14}
+    >
+      <View
+        style={[
+          styles.sheet,
+          { backgroundColor: palette.ground, borderColor: palette.border },
+        ]}
       >
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: palette.ground, borderColor: palette.border },
-          ]}
-        >
           <View
             style={[
               styles.header,
@@ -112,7 +128,43 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
             ref={scrollRef}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
           >
+            {catchUpSummary &&
+              catchUpSummary.totalCount > 0 &&
+              onCatchUpLogDone &&
+              onCatchUpMoveLater &&
+              onCatchUpMoveTomorrow && (
+                <View
+                  style={[
+                    styles.pendingSection,
+                    {
+                      backgroundColor: palette.surface,
+                      borderColor: palette.cream + '55',
+                    },
+                  ]}
+                >
+                  <CatchUpRail
+                    summary={catchUpSummary}
+                    isArabic={isArabic}
+                    collapsible={false}
+                    onLogDone={onCatchUpLogDone}
+                    onMoveLater={onCatchUpMoveLater}
+                    onMoveTomorrow={onCatchUpMoveTomorrow}
+                    onStillWorking={onCatchUpStillWorking}
+                    onVoiceCatchUp={
+                      onStartVoice
+                        ? () => {
+                            onClose();
+                            setTimeout(() => onStartVoice(), 180);
+                          }
+                        : undefined
+                    }
+                  />
+                </View>
+              )}
+
             {queuedItems.length > 0 && (
               <View
                 style={[
@@ -277,7 +329,9 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
             )}
           </ScrollView>
 
-          <View
+          <KeyboardBottomInset
+            closedPadding={14}
+            openedPadding={10}
             style={[
               styles.inputBar,
               { borderTopColor: palette.border, backgroundColor: palette.surface },
@@ -291,6 +345,8 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
                 isArabic ? 'اكتب بالعربية أو الإنجليزية...' : 'Type in English or Arabic...'
               }
               placeholderTextColor={palette.inkMuted}
+              multiline
+              textAlignVertical="center"
               style={[
                 styles.input,
                 {
@@ -300,8 +356,6 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
                   textAlign: isArabic ? 'right' : 'left',
                 },
               ]}
-              onSubmitEditing={handleSend}
-              returnKeyType="send"
             />
             <TouchableOpacity
               disabled={isProcessing || !draft.trim()}
@@ -316,21 +370,17 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
             >
               <Ionicons name="send" size={17} color={palette.onLavender} />
             </TouchableOpacity>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+          </KeyboardBottomInset>
+      </View>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(14,15,20,0.68)',
-    justifyContent: 'flex-end',
-  },
   sheet: {
-    height: '86%',
+    flex: 1,
+    width: '100%',
+    maxHeight: '100%',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderWidth: 1,
@@ -367,6 +417,12 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     gap: 10,
+  },
+  pendingSection: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 10,
+    marginBottom: 4,
   },
   offlineBanner: {
     flexDirection: 'row',
@@ -461,17 +517,20 @@ const styles = StyleSheet.create({
   },
   inputBar: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     gap: 8,
-    padding: 14,
+    paddingHorizontal: 14,
+    paddingTop: 10,
     borderTopWidth: 1,
   },
   input: {
     flex: 1,
-    borderRadius: 999,
+    borderRadius: 22,
     borderWidth: 1,
     paddingHorizontal: 16,
     paddingVertical: 10,
+    minHeight: 42,
+    maxHeight: 120,
     fontSize: 14,
   },
   sendBtn: {

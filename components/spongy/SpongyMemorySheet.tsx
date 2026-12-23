@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +10,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { fillColor, modeColor, textOn } from '@/utils/colorUtils';
 
 interface SpongyMemorySheetProps {
@@ -64,14 +64,18 @@ export const SpongyMemorySheet: React.FC<SpongyMemorySheetProps> = ({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(14,15,20,0.7)"
+    >
+      <View
+        style={[
+          styles.sheet,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
           <View style={[styles.header, isArabic && styles.rowRtl]}>
             <View style={[styles.titleRow, isArabic && styles.rowRtl]}>
               <Ionicons name="albums-outline" size={20} color={modeColor('#dbd4fd', isDarkMode)} />
@@ -90,7 +94,7 @@ export const SpongyMemorySheet: React.FC<SpongyMemorySheetProps> = ({
               : 'Everything Spongy remembers about you — edit or delete anytime.'}
           </Text>
 
-          <ScrollView style={styles.list} contentContainerStyle={{ gap: 8 }}>
+          <ScrollView style={styles.list} contentContainerStyle={{ gap: 8 }} keyboardShouldPersistTaps="handled">
             {memories.length === 0 ? (
               <Text style={[styles.empty, { color: colors.textMuted }]}>
                 {isArabic ? 'لا توجد ذكريات محفوظة بعد.' : 'No memories saved yet.'}
@@ -161,7 +165,7 @@ export const SpongyMemorySheet: React.FC<SpongyMemorySheetProps> = ({
             )}
           </ScrollView>
 
-          <View style={[styles.addBox, { borderTopColor: colors.border }]}>
+          <KeyboardBottomInset closedPadding={20} openedPadding={12} style={[styles.addBox, { borderTopColor: colors.border }]}>
             <TextInput
               value={newKey}
               onChangeText={setNewKey}
@@ -191,26 +195,23 @@ export const SpongyMemorySheet: React.FC<SpongyMemorySheetProps> = ({
                 {isArabic ? 'إضافة للذاكرة' : 'Add to Memory'}
               </Text>
             </TouchableOpacity>
-          </View>
-        </View>
+          </KeyboardBottomInset>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(14,15,20,0.7)',
-    justifyContent: 'flex-end',
-  },
   sheet: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderWidth: 1,
-    padding: 24,
+    paddingHorizontal: 24,
+    paddingTop: 24,
     gap: 16,
-    maxHeight: '85%',
   },
   header: {
     flexDirection: 'row',

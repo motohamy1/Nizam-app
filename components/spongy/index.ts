@@ -1,15 +1,18 @@
-export { HomeModeSwitch, type HomeMode } from './HomeModeSwitch';
 export {
-  LiquidNotchHeader,
-  NOTCH_BODY_WIDTH,
-  NOTCH_CRADLE_HEIGHT,
-} from './LiquidNotchHeader';
+  FuzzyBotTabSwitcher,
+  FUZZY_SWITCHER_WIDTH,
+  FUZZY_SWITCHER_HEIGHT,
+  FUZZY_STAGE_HEIGHT,
+  FUZZY_SWITCHER_TOP_OFFSET,
+  type HomeMode,
+} from './FuzzyBotTabSwitcher';
 export { SpongyHomeView } from './SpongyHomeView';
 export { LivePulseCard } from './LivePulseCard';
 export { DayRiver } from './DayRiver';
 export { FreeCrewDock, type CrewBotKey } from './FreeCrewDock';
 export { SpongyCornerDock } from './SpongyCornerDock';
 export { FloatingSpongyOrb } from './FloatingSpongyOrb';
+export { SpongyRecordingOverlay } from './SpongyRecordingOverlay';
 export { DayWheelStrip } from './DayWheelStrip';
 export { FourBucketBar } from './FourBucketBar';
 export { PreStartAndMorningGapCard } from './PreStartAndMorningGapCard';
@@ -30,7 +33,10 @@ export { computeWheelGeometry, polarPoint, type WheelGeometry } from './spongyWh
 export {
   buildWheelChronSlots,
   findSlotIndexForReceipt,
+  type WheelActionMarker,
+  type WheelActionMarkerKind,
   type WheelChronSlot,
+  type WheelRailState,
 } from './spongyWheelSlots';
 export {
   LiquidDrag,

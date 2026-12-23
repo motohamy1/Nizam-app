@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -14,6 +14,7 @@ import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import useTheme from '@/hooks/useTheme';
 import { AIGoalGeneratorModal } from '@/components/AIGoalGeneratorModal';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import { formatDurationCompact, getSpongyPalette } from './spongyTheme';
 import { LiquidModePill, LiquidSwipePanel } from './LiquidDrag';
 
@@ -460,14 +461,14 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
       />
 
       {/* AI Space & Project Creator Modal */}
-      <Modal
+      <KeyboardModalSheet
+        variant="dialog"
         visible={spaceModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSpaceModalVisible(false)}
+        onClose={() => setSpaceModalVisible(false)}
+        backdropColor="rgba(14,15,20,0.72)"
       >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 16 }}>
             <View style={[styles.panelHeader, isArabic && styles.rowRtl]}>
               <Text style={[styles.panelTitle, { color: palette.ink }]}>
                 {isArabic ? 'إنشاء مساحة ذكية' : 'AI Space Creator'}
@@ -533,9 +534,9 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
                 </Text>
               )}
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
-      </Modal>
+      </KeyboardModalSheet>
     </View>
   );
 };
@@ -709,17 +710,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 2,
   },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(14,15,20,0.72)',
-    justifyContent: 'center',
-    padding: 16,
-  },
   modalCard: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderRadius: 20,
     borderWidth: 1,
     padding: 24,
-    gap: 16,
   },
   spaceInput: {
     borderRadius: 12,

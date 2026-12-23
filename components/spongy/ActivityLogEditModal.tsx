@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Modal,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -10,6 +10,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import { fillColor, textOn } from '@/utils/colorUtils';
 import { BUCKET_META, BucketKey, bucketColor } from './spongyTheme';
 
@@ -55,14 +56,19 @@ export const ActivityLogEditModal: React.FC<ActivityLogEditModalProps> = ({
   const saveInk = textOn(saveFill, '#23173D', '#FFFFFF');
 
   return (
-    <Modal visible={Boolean(log)} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="dialog"
+      visible={Boolean(log)}
+      onClose={onClose}
+      backdropColor="rgba(14,15,20,0.72)"
+    >
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 16 }}>
           <View style={[styles.header, isArabic && styles.rowRtl]}>
             <Text style={[styles.title, { color: colors.text }]}>
               {isArabic ? 'تعديل السجل' : 'Edit Log'}
@@ -181,24 +187,20 @@ export const ActivityLogEditModal: React.FC<ActivityLogEditModalProps> = ({
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(14,15,20,0.7)',
-    justifyContent: 'center',
-    padding: 16,
-  },
   card: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderRadius: 20,
     borderWidth: 1,
     padding: 24,
-    gap: 16,
   },
   header: {
     flexDirection: 'row',

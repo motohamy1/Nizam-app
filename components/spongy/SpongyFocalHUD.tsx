@@ -4,7 +4,7 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
-import type { SpongyCatchUpItem, SpongyReceiptItem } from '@/hooks/useSpongyOrchestrator';
+import type { SpongyBucket, SpongyCatchUpItem, SpongyReceiptItem } from '@/hooks/useSpongyOrchestrator';
 import type { CrewBotKey } from './FreeCrewDock';
 import { MONO_FONT, actorColor, getSpongyPalette } from './spongyTheme';
 import type { WheelGeometry } from './spongyWheelGeometry';
@@ -30,6 +30,10 @@ interface SpongyFocalHUDProps {
   onCatchUpLog30m: (item: SpongyCatchUpItem) => void;
   onCatchUpLater: (item: SpongyCatchUpItem) => void;
   onCatchUpTomorrow: (item: SpongyCatchUpItem) => void;
+  onQuickLogHour: (slot: WheelChronSlot, bucket: SpongyBucket) => void;
+  onChangeLogBucket: (log: any, bucket: SpongyBucket) => void;
+  onStartTaskFocus: (todo: any) => void;
+  onCompleteTask: (todo: any) => void;
   onOpenChat: () => void;
 }
 
@@ -52,6 +56,10 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   onCatchUpLog30m,
   onCatchUpLater,
   onCatchUpTomorrow,
+  onQuickLogHour,
+  onChangeLogBucket,
+  onStartTaskFocus,
+  onCompleteTask,
   onOpenChat,
 }) => {
   const { isDarkMode } = useTheme();
@@ -77,7 +85,6 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
 
   const undoableReceipt = slot.receiptItems?.find((r) => r.canUndo && !r.undone);
   const firstLink = slot.suggestedLinks?.[0];
-  const firstCatchUp = slot.catchUpItems?.[0];
 
   const alignStyle = isArabic ? styles.alignEnd : styles.alignStart;
   const textAlign = isArabic ? 'right' : 'left';
@@ -183,6 +190,55 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
               {slot.subtitle}
             </Text>
 
+            {/* Attached App / AI Action Markers from Outer Rail */}
+            {slot.actionMarkers && slot.actionMarkers.length > 0 && (
+              <View style={[styles.markerList, alignStyle]}>
+                {slot.actionMarkers.slice(0, 3).map((m) => (
+                  <View
+                    key={m.id}
+                    style={[
+                      styles.markerRow,
+                      {
+                        backgroundColor: palette.surfaceHigh,
+                        borderColor: palette.border,
+                      },
+                      rowDir,
+                    ]}
+                  >
+                    <Ionicons
+                      name={m.icon as any}
+                      size={11}
+                      color={
+                        m.accentKey === 'rose'
+                          ? palette.rose
+                          : m.accentKey === 'lavender'
+                            ? palette.lavender
+                            : m.accentKey === 'cream'
+                              ? palette.cream
+                              : m.accentKey === 'mint'
+                                ? palette.mint
+                                : m.accentKey === 'accent'
+                                  ? palette.accent
+                                  : palette.lime
+                      }
+                    />
+                    <Text
+                      style={[styles.markerLabel, { color: palette.inkMuted }]}
+                      numberOfLines={1}
+                    >
+                      {m.label}
+                    </Text>
+                    <Text
+                      style={[styles.markerSummary, { color: palette.ink }]}
+                      numberOfLines={1}
+                    >
+                      {m.summary}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
             {/* Contextual 1-Tap Action Pills */}
             <View style={[styles.actionsWrap, rowDir]}>
               {slot.kind === 'pre_start' && (
@@ -275,26 +331,77 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                 </TouchableOpacity>
               )}
 
-              {slot.kind === 'live' && !slot.todo?.autoCompletedAt && firstCatchUp && (
+              {(slot.kind === 'unlogged' ||
+                (slot.kind === 'live' && !slot.runningTodo && !slot.todo?.autoCompletedAt)) && (
+                <>
+                  {(
+                    [
+                      ['planned_focus', isArabic ? 'تركيز' : 'Focus', palette.lime, palette.onLime],
+                      ['rest', isArabic ? 'راحة / نوم' : 'Rest / Sleep', palette.surfaceHigh, palette.ink],
+                      ['drift', isArabic ? 'غير منتج' : 'Drift', palette.roseTint, palette.rose],
+                    ] as const
+                  ).map(([bucket, lbl, bg, fg]) => (
+                    <TouchableOpacity
+                      key={bucket}
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        onQuickLogHour(slot, bucket);
+                        onClose();
+                      }}
+                      style={[
+                        styles.pill,
+                        bucket !== 'planned_focus' && styles.pillGhost,
+                        {
+                          backgroundColor: bg,
+                          borderColor:
+                            bucket === 'drift' ? palette.roseBorder : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: fg }]}>{lbl}</Text>
+                    </TouchableOpacity>
+                  ))}
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      onClose();
+                      onVoiceLog();
+                    }}
+                    style={[
+                      styles.pill,
+                      styles.pillGhost,
+                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.lavender }]}>
+                      {isArabic ? 'بالصوت' : 'Voice'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {slot.kind === 'planned' && slot.todo && (
                 <>
                   <TouchableOpacity
                     activeOpacity={0.84}
                     onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      onCatchUpLog30m(firstCatchUp);
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                      onStartTaskFocus(slot.todo);
                       onClose();
                     }}
                     style={[styles.pill, { backgroundColor: palette.lime }]}
                   >
                     <Text style={[styles.pillText, { color: palette.onLime }]}>
-                      {isArabic ? 'سجّل 30د' : 'Log 30m'}
+                      {isArabic ? 'ابدأ تركيز' : 'Start Focus'}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     activeOpacity={0.84}
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
-                      onCatchUpLater(firstCatchUp);
+                      onCompleteTask(slot.todo);
                       onClose();
                     }}
                     style={[
@@ -304,15 +411,20 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                     ]}
                   >
                     <Text style={[styles.pillText, { color: palette.ink }]}>
-                      {isArabic ? 'لاحقاً' : 'Later'}
+                      {isArabic ? 'تم الإنجاز' : 'Mark Done'}
                     </Text>
                   </TouchableOpacity>
+                </>
+              )}
+
+              {slot.kind === 'free' && (
+                <>
                   <TouchableOpacity
                     activeOpacity={0.84}
                     onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      onCatchUpTomorrow(firstCatchUp);
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                       onClose();
+                      onVoiceLog();
                     }}
                     style={[
                       styles.pill,
@@ -320,51 +432,88 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                     ]}
                   >
-                    <Text style={[styles.pillText, { color: palette.inkMuted }]}>
-                      {isArabic ? 'غداً' : 'Tomorrow'}
+                    <Text style={[styles.pillText, { color: palette.lavender }]}>
+                      {isArabic ? 'رتّب بالصوت' : 'Voice plan'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      onClose();
+                      onOpenChat();
+                    }}
+                    style={[
+                      styles.pill,
+                      styles.pillGhost,
+                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.ink }]}>
+                      {isArabic ? 'اسأل سبونجي' : 'Ask Spongy'}
                     </Text>
                   </TouchableOpacity>
                 </>
               )}
 
-              {slot.kind === 'free' && (
-                <TouchableOpacity
-                  activeOpacity={0.84}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    onClose();
-                    onVoiceLog();
-                  }}
-                  style={[
-                    styles.pill,
-                    styles.pillGhost,
-                    { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
-                  ]}
-                >
-                  <Text style={[styles.pillText, { color: palette.lavender }]}>
-                    {isArabic ? 'رتّب بالصوت' : 'Voice plan'}
-                  </Text>
-                </TouchableOpacity>
-              )}
-
               {slot.log && (
-                <TouchableOpacity
-                  activeOpacity={0.84}
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    onClose();
-                    onEditLog(slot.log);
-                  }}
-                  style={[
-                    styles.pill,
-                    styles.pillGhost,
-                    { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
-                  ]}
-                >
-                  <Text style={[styles.pillText, { color: palette.ink }]}>
-                    {isArabic ? 'تعديل' : 'Edit'}
-                  </Text>
-                </TouchableOpacity>
+                <>
+                  {(
+                    [
+                      ['planned_focus', isArabic ? 'تركيز' : 'Focus', palette.lime, palette.onLime],
+                      ['reactive_work', isArabic ? 'طارئ' : 'Reactive', palette.cream, palette.onCream],
+                      ['rest', isArabic ? 'راحة' : 'Rest', palette.mint, palette.onMint],
+                      ['drift', isArabic ? 'تشتت' : 'Drift', palette.rose, palette.onRose],
+                    ] as const
+                  ).map(([bucket, lbl, activeBg, activeFg]) => {
+                    const isCurrent = slot.log?.bucket === bucket;
+                    return (
+                      <TouchableOpacity
+                        key={bucket}
+                        activeOpacity={0.84}
+                        onPress={() => {
+                          if (isCurrent) return;
+                          Haptics.selectionAsync().catch(() => {});
+                          onChangeLogBucket(slot.log, bucket);
+                        }}
+                        style={[
+                          styles.pill,
+                          !isCurrent && styles.pillGhost,
+                          {
+                            backgroundColor: isCurrent ? activeBg : palette.surfaceHigh,
+                            borderColor: isCurrent ? activeBg : palette.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.pillText,
+                            { color: isCurrent ? activeFg : palette.inkMuted },
+                          ]}
+                        >
+                          {lbl}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      onClose();
+                      onEditLog(slot.log);
+                    }}
+                    style={[
+                      styles.pill,
+                      styles.pillGhost,
+                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.ink }]}>
+                      {isArabic ? 'تعديل' : 'Edit'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
               )}
 
               {undoableReceipt && slot.sourceMessageId && (
@@ -549,5 +698,31 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 9.5,
     fontWeight: '800',
+  },
+  markerList: {
+    width: '100%',
+    gap: 4,
+    paddingTop: 2,
+  },
+  markerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    maxWidth: '100%',
+  },
+  markerLabel: {
+    fontFamily: MONO_FONT,
+    fontSize: 8.5,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+  },
+  markerSummary: {
+    flexShrink: 1,
+    fontSize: 10.5,
+    fontWeight: '600',
   },
 });

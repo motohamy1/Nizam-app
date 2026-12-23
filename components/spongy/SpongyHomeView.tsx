@@ -16,12 +16,14 @@ import {
   formatDayKey,
   getRecentDayKeys,
   useSpongyOrchestrator,
+  type SpongyBucket,
   type SpongyCatchUpItem,
   type SpongyReceiptItem,
 } from '@/hooks/useSpongyOrchestrator';
 import { MONO_FONT, formatDurationCompact, getSpongyPalette } from './spongyTheme';
 import type { CrewBotKey } from './FreeCrewDock';
 import { SpongyCornerDock } from './SpongyCornerDock';
+import { SpongyRecordingOverlay } from './SpongyRecordingOverlay';
 import { SpongyIntroModal } from './SpongyIntroModal';
 import { SpongyMemorySheet } from './SpongyMemorySheet';
 import { ActivityLogEditModal } from './ActivityLogEditModal';
@@ -99,6 +101,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   const [expandedBot, setExpandedBot] = useState<CrewBotKey | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
   const [editingLog, setEditingLog] = useState<any | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
@@ -113,8 +116,16 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 
   const runningTodo = useMemo(() => {
     if (!todos) return null;
-    return todos.find((t) => t.status === 'in_progress' && t.timerStartTime) || null;
-  }, [todos]);
+    const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+    return (
+      todos.find((t) => {
+        if (t.status !== 'in_progress' || typeof t.timerStartTime !== 'number') return false;
+        if (t.isPaused || t.timerPausedAt) return false;
+        const elapsed = nowMs - t.timerStartTime;
+        return elapsed >= 0 && elapsed <= FOUR_HOURS_MS;
+      }) || null
+    );
+  }, [todos, nowMs]);
 
   const autoCompletedTodo = useMemo(() => {
     if (!todos) return null;
@@ -221,6 +232,18 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 
   const safeFocusedIndex = Math.max(0, Math.min(Math.max(0, slots.length - 1), focusedIndex));
   const focusedSlot: WheelChronSlot | null = slots[safeFocusedIndex] || null;
+  const nowSlotIndex = useMemo(() => slots.findIndex((s) => s.isNow), [slots]);
+  const showJumpToNow =
+    isToday && nowSlotIndex >= 0 && Math.abs(safeFocusedIndex - nowSlotIndex) > 1;
+
+  const handleJumpToNow = useCallback(() => {
+    if (nowSlotIndex < 0) return;
+    Haptics.selectionAsync().catch(() => {});
+    setPopoverOpen(false);
+    setTargetIndex(nowSlotIndex);
+    setFocusedIndex(nowSlotIndex);
+    setSpinNonce((n) => n + 1);
+  }, [nowSlotIndex]);
 
   // Tap Bot -> Spotlight Filter & Spin/Cycle to its slots on the wheel
   const handleTapBot = useCallback(
@@ -319,6 +342,67 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     });
   };
 
+  const handleQuickLogHour = async (slot: WheelChronSlot, bucket: SpongyBucket) => {
+    const startMs = selectedDateTs + slot.sortMinutes * 60000;
+    const durMs = 60 * 60000;
+    const endMs = startMs + durMs;
+    const defaultTitle =
+      bucket === 'planned_focus'
+        ? isArabic
+          ? 'جلسة تركيز'
+          : 'Focus Block'
+        : bucket === 'reactive_work'
+        ? isArabic
+          ? 'عمل طارئ'
+          : 'Reactive Work'
+        : bucket === 'rest'
+        ? isArabic
+          ? 'راحة / نوم'
+          : 'Rest / Sleep'
+        : isArabic
+        ? 'وقت غير منتج'
+        : 'Unproductive Time';
+
+    await spongy.mutations.logActivity({
+      userId,
+      dayKey: selectedDayKey,
+      title: defaultTitle,
+      bucket,
+      actor: 'user',
+      startTime: startMs,
+      endTime: endMs,
+      durationMs: durMs,
+      isFuzzyDuration: false,
+      source: 'manual',
+    });
+  };
+
+  const handleChangeLogBucket = async (log: any, bucket: SpongyBucket) => {
+    if (!log?._id) return;
+    await spongy.mutations.updateActivityLog({
+      id: log._id,
+      bucket,
+    });
+  };
+
+  const handleStartTaskFocus = async (todo: any) => {
+    if (!todo?._id) return;
+    await spongy.mutations.updateTodo({
+      id: todo._id,
+      status: 'in_progress',
+      timerStartTime: Date.now(),
+    });
+  };
+
+  const handleCompleteTask = async (todo: any) => {
+    if (!todo?._id) return;
+    await spongy.mutations.updateTodo({
+      id: todo._id,
+      status: 'done',
+      isCompleted: true,
+    });
+  };
+
   const showIntro =
     snapshot !== undefined && !spongy.introCompleted && !introDismissed;
 
@@ -370,7 +454,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         style={[
           styles.memoryBtn,
           {
-            top: insets.top > 0 ? insets.top + 5 : 7,
+            top: (insets.top > 0 ? insets.top + 4 : 8) + 5,
             backgroundColor: palette.surface,
             borderColor: palette.border,
           },
@@ -484,6 +568,33 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         </TouchableOpacity>
       )}
 
+      {/* Jump back to live NOW hour whenever user scrolls away */}
+      {showJumpToNow && !popoverOpen && (
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={handleJumpToNow}
+          style={[
+            styles.jumpNowChip,
+            {
+              top:
+                geometry.dayWheelTop +
+                geometry.dayWheelHeight +
+                (activeBotFilter ? 44 : 18),
+              backgroundColor: palette.surfaceHigh,
+              borderColor: palette.accent,
+            },
+            isArabic ? { right: 14, flexDirection: 'row-reverse' } : { left: 14 },
+          ]}
+        >
+          <View style={[styles.jumpNowDot, { backgroundColor: palette.lime }]} />
+          <Text style={[styles.jumpNowText, { color: palette.ink }]}>
+            {isArabic
+              ? `الآن · ${slots[nowSlotIndex]?.timeLabel || ''}`
+              : `NOW · ${slots[nowSlotIndex]?.timeLabel || ''}`}
+          </Text>
+        </TouchableOpacity>
+      )}
+
       {/* Tap-to-open Floating Item Popover */}
       {snapshot && (
         <SpongyFocalHUD
@@ -509,7 +620,10 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
               mode: 'day_off_unplanned',
             })
           }
-          onVoiceLog={() => spongy.toggleVoiceCapture()}
+          onVoiceLog={async () => {
+            const started = await spongy.startVoiceCapture();
+            if (started) setRecordingOverlayOpen(true);
+          }}
           onResolveGap={(resolution) =>
             spongy.mutations.resolveMorningGap({
               userId,
@@ -531,6 +645,10 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
           onCatchUpLog30m={handleCatchUpLog30m}
           onCatchUpLater={handleCatchUpLater}
           onCatchUpTomorrow={handleCatchUpTomorrow}
+          onQuickLogHour={handleQuickLogHour}
+          onChangeLogBucket={handleChangeLogBucket}
+          onStartTaskFocus={handleStartTaskFocus}
+          onCompleteTask={handleCompleteTask}
           onOpenChat={() => setChatOpen(true)}
         />
       )}
@@ -581,7 +699,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         onCommitSpaceBlueprint={spongy.mutations.createSpaceBlueprint}
       />
 
-      {/* Layer 1: Concentric Corner Spongy Hub (Tap voice / Hold chat) */}
+      {/* Layer 1: Concentric Corner Spongy Hub (Tap chat / Hold voice) */}
       <SpongyCornerDock
         isRecording={spongy.recorder.isRecording}
         isProcessing={spongy.isProcessing}
@@ -590,8 +708,33 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         isArabic={isArabic}
         bottomOffset={geometry.dockHeight}
         size={geometry.spongySize}
-        onTapVoice={() => spongy.toggleVoiceCapture()}
-        onHoldChat={() => setChatOpen(true)}
+        onTapChat={() => setChatOpen(true)}
+        onHoldVoice={async () => {
+          const started = await spongy.startVoiceCapture();
+          if (started) setRecordingOverlayOpen(true);
+        }}
+      />
+
+      <SpongyRecordingOverlay
+        visible={recordingOverlayOpen && (spongy.recorder.isRecording || spongy.isProcessing)}
+        isRecording={spongy.recorder.isRecording}
+        isPaused={spongy.recorder.isPaused}
+        isProcessing={spongy.isProcessing}
+        duration={spongy.recorder.duration}
+        audioLevel={spongy.recorder.audioLevel}
+        isArabic={isArabic}
+        onPauseToggle={() => {
+          if (spongy.recorder.isPaused) spongy.recorder.resumeRecording();
+          else spongy.recorder.pauseRecording();
+        }}
+        onCancel={async () => {
+          await spongy.cancelVoiceCapture();
+          setRecordingOverlayOpen(false);
+        }}
+        onSend={async () => {
+          await spongy.stopAndSendVoiceCapture();
+          setRecordingOverlayOpen(false);
+        }}
       />
 
       {/* Modals & Drawers */}
@@ -724,5 +867,27 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     textTransform: 'uppercase',
+  },
+  jumpNowChip: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    zIndex: 28,
+  },
+  jumpNowDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  jumpNowText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
 });
