@@ -41,6 +41,10 @@ const AuthScreen = () => {
       en: "Please enter your full name.",
       ar: "من فضلك أدخل الاسم الكامل.",
     },
+    LEGACY_PASSWORD: {
+      en: "This account uses an old password format. Update the app once to sign in, or sign up again with a new email.",
+      ar: "الحساب ده معمول بنسخة قديمة. حدّث التطبيق مرة عشان تعرف تسجل دخول، أو اعمل حساب جديد بإيميل تاني.",
+    },
   };
 
   const describeAuthError = (error: any): string => {

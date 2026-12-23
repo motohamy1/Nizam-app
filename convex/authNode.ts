@@ -1,15 +1,15 @@
 "use node";
 
 /**
- * Password hashing for sign in / sign up.
+ * Sign up / sign in as Node-runtime ACTIONS (used by the current app build).
  *
- * These MUST run in the Node runtime ("use node"): bcryptjs is pure JavaScript
- * and inside Convex's default V8 runtime a cost-10 hash/compare exceeds the 1s
- * mutation limit, which the app saw as "Server Error" on every attempt. In the
- * Node runtime with native crypto the same work takes ~80ms.
+ * The V8 mutations in `convex/auth.ts` expose the same two operations and are
+ * what older app builds call. Both share the WebCrypto PBKDF2 hash format from
+ * `convex/password.ts`.
  *
- * DB access stays in `convex/auth.ts` (internal functions); these actions only
- * hash and verify.
+ * The Node runtime is only needed for the one thing the V8 runtime cannot do
+ * inside its 1s limit: verifying a legacy bcrypt hash (bcryptjs is pure
+ * JavaScript). When that succeeds the stored hash is upgraded to PBKDF2.
  */
 
 import { action } from "./_generated/server";
@@ -17,13 +17,12 @@ import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import bcrypt from "bcryptjs";
-
-const BCRYPT_ROUNDS = 10;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
+import {
+  hashPassword,
+  isLegacyBcryptHash,
+  validateSignUp,
+  verifyPassword,
+} from "./password";
 
 export const signUp = action({
   args: {
@@ -33,28 +32,19 @@ export const signUp = action({
     anonymousId: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<Id<"users">> => {
-    const email = normalizeEmail(args.email);
+    const email = args.email.trim().toLowerCase();
     const name = args.name.trim();
 
-    if (!EMAIL_RE.test(email)) {
-      throw new ConvexError("INVALID_EMAIL");
-    }
-    if (args.password.length < 6) {
-      throw new ConvexError("WEAK_PASSWORD");
-    }
-    if (!name) {
-      throw new ConvexError("INVALID_NAME");
-    }
+    const validationError = validateSignUp(email, args.password, name);
+    if (validationError) throw new ConvexError(validationError);
 
     const existing = await ctx.runQuery(
       internal.auth.getUserCredentialsByEmail,
       { email }
     );
-    if (existing) {
-      throw new ConvexError("USER_EXISTS");
-    }
+    if (existing) throw new ConvexError("USER_EXISTS");
 
-    const passwordHash = await bcrypt.hash(args.password, BCRYPT_ROUNDS);
+    const passwordHash = await hashPassword(args.password);
 
     return await ctx.runMutation(internal.auth.createUserFromSignUp, {
       email,
@@ -71,7 +61,7 @@ export const signIn = action({
     password: v.string(),
   },
   handler: async (ctx, args): Promise<Id<"users">> => {
-    const email = normalizeEmail(args.email);
+    const email = args.email.trim().toLowerCase();
 
     const user = await ctx.runQuery(internal.auth.getUserCredentialsByEmail, {
       email,
@@ -81,11 +71,21 @@ export const signIn = action({
       throw new ConvexError("INVALID_CREDENTIALS");
     }
 
-    const isValid = await bcrypt.compare(args.password, user.password);
+    if (isLegacyBcryptHash(user.password)) {
+      const legacyValid = await bcrypt.compare(args.password, user.password);
+      if (!legacyValid) throw new ConvexError("INVALID_CREDENTIALS");
 
-    if (!isValid) {
-      throw new ConvexError("INVALID_CREDENTIALS");
+      // Upgrade the stored hash so later logins take the fast PBKDF2 path.
+      const passwordHash = await hashPassword(args.password);
+      await ctx.runMutation(internal.auth.setPasswordHash, {
+        userId: user._id,
+        passwordHash,
+      });
+      return user._id;
     }
+
+    const isValid = await verifyPassword(args.password, user.password);
+    if (!isValid) throw new ConvexError("INVALID_CREDENTIALS");
 
     return user._id;
   },

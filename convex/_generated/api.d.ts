@@ -13,6 +13,7 @@ import type * as aiNotes from "../aiNotes.js";
 import type * as audio from "../audio.js";
 import type * as auth from "../auth.js";
 import type * as authNode from "../authNode.js";
+import type * as password from "../password.js";
 import type * as crons from "../crons.js";
 import type * as http from "../http.js";
 import type * as idempotency from "../idempotency.js";
@@ -36,6 +37,7 @@ declare const fullApi: ApiFromModules<{
   audio: typeof audio;
   auth: typeof auth;
   authNode: typeof authNode;
+  password: typeof password;
   crons: typeof crons;
   http: typeof http;
   idempotency: typeof idempotency;
