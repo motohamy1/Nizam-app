@@ -1,16 +1,8 @@
 import { v } from "convex/values";
-import { action } from "./_generated/server";
-import { api, internal } from "./_generated/api";
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
+import { action, ActionCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { Id } from "./_generated/dataModel";
+import { arrayBufferToBase64, transcribeBufferWithGroq } from "./audio";
 
 function safeParseJson<T>(raw: string): T | null {
   try {
@@ -202,73 +194,15 @@ Output STRICT JSON ONLY matching this shape:
 }`;
 }
 
-async function transcribeWithGroqWhisper(
-  audioBuffer: ArrayBuffer,
-  groqApiKey: string,
-  languageHint?: string
-): Promise<string> {
-  const whisperModels = ["whisper-large-v3-turbo", "whisper-large-v3"];
-  for (const modelName of whisperModels) {
-    try {
-      const formData = new FormData();
-      const audioBlob = new Blob([audioBuffer], { type: "audio/m4a" });
-      formData.append("file", audioBlob, "recording.m4a");
-      formData.append("model", modelName);
-      formData.append("response_format", "verbose_json");
-      formData.append("temperature", "0");
-      formData.append(
-        "prompt",
-        "Voice dictation in Arabic and English. Transcribe verbatim, seamlessly supporting code-switching, English technical terms, product names, and natural Arabic speech."
-      );
-      if (languageHint === "ar" || languageHint === "en") {
-        formData.append("language", languageHint);
-      }
-
-      const groqRes = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${groqApiKey}`,
-        },
-        body: formData,
-      });
-
-      if (groqRes.ok) {
-        const data = (await groqRes.json()) as any;
-        let text = "";
-        if (Array.isArray(data.segments) && data.segments.length > 0) {
-          const speechSegments = data.segments.filter((s: any) => {
-            const noSpeech = typeof s.no_speech_prob === "number" ? s.no_speech_prob : 0;
-            const avgLogProb = typeof s.avg_logprob === "number" ? s.avg_logprob : 0;
-            if (noSpeech > 0.65 && avgLogProb < -1.0) return false;
-            return (s.text || "").trim().length > 0;
-          });
-          text =
-            speechSegments.length > 0
-              ? speechSegments.map((s: any) => s.text.trim()).join(" ").trim()
-              : (data.text || "").trim();
-        } else {
-          text = (data.text || "").trim();
-        }
-        if (text) return text;
-      } else {
-        console.warn(`Spongy Groq Whisper ${modelName} error:`, await groqRes.text());
-      }
-    } catch (err) {
-      console.warn(`Spongy Groq Whisper ${modelName} exception:`, err);
-    }
-  }
-  return "";
-}
-
 async function orchestrateWithGroqLLM(
   systemPrompt: string,
   userText: string,
   groqApiKey: string
 ): Promise<ParsedOrchestration | null> {
   const groqModels = [
+    "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
-    "openai/gpt-oss-20b",
   ];
   for (const model of groqModels) {
     try {
@@ -286,6 +220,7 @@ async function orchestrateWithGroqLLM(
           ],
           temperature: 0.25,
         }),
+        signal: AbortSignal.timeout(6000),
       });
       if (groqRes.ok) {
         const data = (await groqRes.json()) as any;
@@ -302,148 +237,153 @@ async function orchestrateWithGroqLLM(
   return null;
 }
 
-export const orchestrateCapture = action({
-  args: {
-    userId: v.union(v.id("users"), v.string()),
-    dayKey: v.string(),
-    recordedAt: v.number(),
-    text: v.optional(v.string()),
-    audioStorageId: v.optional(v.id("_storage")),
-    audioMimeType: v.optional(v.string()),
-    languageHint: v.optional(v.string()),
-    localId: v.optional(v.string()),
-    timeZoneOffsetMins: v.optional(v.number()),
-  },
-  handler: async (ctx, args): Promise<{
-    success: boolean;
-    messageId?: string;
-    transcript: string;
-    reply: string;
-    receiptItems: any[];
-    suggestedLinks: any[];
-    overlapChoice?: any;
-    clientEffects?: any[];
-  }> => {
-    const context = await ctx.runQuery(internal.spongy.getDayContextInternal, {
+export interface OrchestrationArgs {
+  userId: Id<"users"> | string;
+  dayKey: string;
+  recordedAt: number;
+  text?: string;
+  audioStorageId?: Id<"_storage">;
+  audioMimeType?: string;
+  languageHint?: string;
+  localId?: string;
+  timeZoneOffsetMins?: number;
+}
+
+export interface OrchestrationResult {
+  success: boolean;
+  messageId?: string;
+  transcript: string;
+  reply: string;
+  receiptItems: any[];
+  suggestedLinks: any[];
+  overlapChoice?: any;
+  clientEffects?: any[];
+}
+
+export async function runSpongyOrchestration(
+  ctx: ActionCtx,
+  args: OrchestrationArgs,
+  preloadedAudioBuffer?: ArrayBuffer | null
+): Promise<OrchestrationResult> {
+  const geminiApiKey = process.env.GEMINI_API_KEY;
+  const groqApiKey = process.env.GROQ_API_KEY;
+  const mimeType = args.audioMimeType || "audio/m4a";
+
+  const fetchAudioBuffer = async (): Promise<ArrayBuffer | null> => {
+    if (preloadedAudioBuffer && preloadedAudioBuffer.byteLength > 0) {
+      return preloadedAudioBuffer;
+    }
+    if (!args.audioStorageId) return null;
+    try {
+      const audioUrl = await ctx.storage.getUrl(args.audioStorageId);
+      if (!audioUrl) return null;
+      const resp = await fetch(audioUrl, { signal: AbortSignal.timeout(6000) });
+      if (!resp.ok) return null;
+      return await resp.arrayBuffer();
+    } catch (e) {
+      console.warn("Spongy audio fetch failed:", e);
+      return null;
+    }
+  };
+
+  // Run context read and audio download in parallel
+  const [context, audioBuffer] = await Promise.all([
+    ctx.runQuery(internal.spongy.getDayContextInternal, {
       userId: args.userId,
       dayKey: args.dayKey,
-    });
+    }),
+    fetchAudioBuffer(),
+  ]);
 
-    const geminiApiKey = process.env.GEMINI_API_KEY;
-    const groqApiKey = process.env.GROQ_API_KEY;
+  const base64Audio = audioBuffer && geminiApiKey ? arrayBufferToBase64(audioBuffer) : null;
 
-    let audioBuffer: ArrayBuffer | null = null;
-    let base64Audio: string | null = null;
-    const mimeType = args.audioMimeType || "audio/m4a";
+  const systemPrompt = buildSystemPrompt(
+    context,
+    args.dayKey,
+    args.recordedAt,
+    args.timeZoneOffsetMins
+  );
+  let parsed: ParsedOrchestration | null = null;
 
-    if (args.audioStorageId) {
+  // 1. Primary: 1-Pass Gemini Multimodal (fast model first, minimal thinking, tight timeout)
+  if (geminiApiKey && (base64Audio || args.text?.trim())) {
+    const models = [
+      { name: "gemini-3.5-flash-lite", useThinkingLevel: true },
+      { name: "gemini-flash-latest", useThinkingLevel: false },
+    ];
+    for (const { name: model, useThinkingLevel } of models) {
+      if (parsed) break;
       try {
-        const audioUrl = await ctx.storage.getUrl(args.audioStorageId);
-        if (audioUrl) {
-          const resp = await fetch(audioUrl);
-          if (resp.ok) {
-            audioBuffer = await resp.arrayBuffer();
-            if (geminiApiKey) {
-              base64Audio = arrayBufferToBase64(audioBuffer);
-            }
-          }
-        }
-      } catch (e) {
-        console.warn("Spongy audio fetch failed:", e);
-      }
-    }
-
-    const systemPrompt = buildSystemPrompt(
-      context,
-      args.dayKey,
-      args.recordedAt,
-      args.timeZoneOffsetMins
-    );
-    let parsed: ParsedOrchestration | null = null;
-
-    // 1. Primary: 1-Pass Gemini Multimodal Audio + Text Orchestration (live Dec 2026 models)
-    if (geminiApiKey && (base64Audio || args.text?.trim())) {
-      const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"];
-      for (const model of models) {
-        if (parsed) break;
-        try {
-          const parts: any[] = [];
-          if (base64Audio) {
-            parts.push({
-              inlineData: {
-                mimeType,
-                data: base64Audio,
-              },
-            });
-          }
+        const parts: any[] = [];
+        if (base64Audio) {
           parts.push({
-            text: args.text
-              ? `User message: ${args.text}`
-              : "Listen to this audio carefully. Transcribe verbatim and orchestrate the user's day.",
+            inlineData: {
+              mimeType: mimeType.includes("webm") ? "audio/webm" : "audio/mp4",
+              data: base64Audio,
+            },
           });
-
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: "user", parts }],
-                generationConfig: {
-                  temperature: 0.25,
-                  responseMimeType: "application/json",
-                },
-              }),
-            }
-          );
-
-          if (res.ok) {
-            const data = (await res.json()) as any;
-            const rawText =
-              data.candidates?.[0]?.content?.parts
-                ?.filter((p: any) => !p.thought)
-                ?.map((p: any) => p.text || "")
-                ?.join("") || "";
-            parsed = safeParseJson<ParsedOrchestration>(rawText);
-          } else {
-            console.warn(`Spongy Gemini ${model} error:`, await res.text());
-          }
-        } catch (err) {
-          console.warn(`Spongy Gemini ${model} exception:`, err);
         }
-      }
-    }
-
-    // 2. Groq Whisper STT (direct binary buffer -> Whisper turbo/v3)
-    let fallbackTranscript = args.text?.trim() || "";
-    if (!parsed && !fallbackTranscript && audioBuffer && groqApiKey) {
-      fallbackTranscript = await transcribeWithGroqWhisper(
-        audioBuffer,
-        groqApiKey,
-        args.languageHint
-      );
-    }
-
-    // 3. Fallback STT via shared audio action if still empty
-    if (!parsed && !fallbackTranscript && args.audioStorageId) {
-      try {
-        const sttRes = await ctx.runAction(api.audio.transcribeAudio, {
-          storageId: args.audioStorageId,
-          languageHint: args.languageHint,
+        parts.push({
+          text: args.text
+            ? `User message: ${args.text}`
+            : "Listen to this audio carefully. Transcribe verbatim and orchestrate the user's day.",
         });
-        if (sttRes?.success && sttRes.transcript && !sttRes.transcript.startsWith("[")) {
-          fallbackTranscript = sttRes.transcript.trim();
+
+        const generationConfig: Record<string, any> = {
+          temperature: 0.25,
+          responseMimeType: "application/json",
+        };
+        if (useThinkingLevel) {
+          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
         }
-      } catch (e) {
-        console.warn("Spongy shared STT fallback failed:", e);
+
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts }],
+              generationConfig,
+            }),
+            signal: AbortSignal.timeout(6500),
+          }
+        );
+
+        if (res.ok) {
+          const data = (await res.json()) as any;
+          const rawText =
+            data.candidates?.[0]?.content?.parts
+              ?.filter((p: any) => !p.thought)
+              ?.map((p: any) => p.text || "")
+              ?.join("") || "";
+          parsed = safeParseJson<ParsedOrchestration>(rawText);
+        } else {
+          console.warn(`Spongy Gemini ${model} error:`, await res.text());
+        }
+      } catch (err) {
+        console.warn(`Spongy Gemini ${model} exception:`, err);
       }
     }
+  }
 
-    // 4. Groq LLM orchestration on real transcript
-    if (!parsed && fallbackTranscript && groqApiKey) {
-      parsed = await orchestrateWithGroqLLM(systemPrompt, fallbackTranscript, groqApiKey);
-    }
+  // 2. Fallback: Groq Whisper STT -> Fast Groq LLM (no redundant action hop)
+  let fallbackTranscript = args.text?.trim() || "";
+  if (!parsed && !fallbackTranscript && audioBuffer && groqApiKey) {
+    const groqStt = await transcribeBufferWithGroq(
+      audioBuffer,
+      groqApiKey,
+      args.languageHint,
+      mimeType,
+      5500
+    );
+    fallbackTranscript = groqStt.transcript;
+  }
+
+  if (!parsed && fallbackTranscript && groqApiKey) {
+    parsed = await orchestrateWithGroqLLM(systemPrompt, fallbackTranscript, groqApiKey);
+  }
 
     const realTranscript = parsed?.transcript?.trim() || fallbackTranscript;
     const isAr =
@@ -669,6 +609,22 @@ export const orchestrateCapture = action({
       overlapChoice: committed?.overlapChoice,
       clientEffects: committed?.clientEffects || [],
     };
+}
+
+export const orchestrateCapture = action({
+  args: {
+    userId: v.union(v.id("users"), v.string()),
+    dayKey: v.string(),
+    recordedAt: v.number(),
+    text: v.optional(v.string()),
+    audioStorageId: v.optional(v.id("_storage")),
+    audioMimeType: v.optional(v.string()),
+    languageHint: v.optional(v.string()),
+    localId: v.optional(v.string()),
+    timeZoneOffsetMins: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<OrchestrationResult> => {
+    return await runSpongyOrchestration(ctx, args);
   },
 });
 
@@ -686,11 +642,21 @@ export const generateSpaceBlueprint = action({
 Shape: {"categoryName":"string","categoryIcon":"Ionicons outline name","categoryColor":"#defef9 | #dbd4fd | #e5f19d | #f6e5c9","subCategoryName":"string","projectName":"string","projectDescription":"string"}.
 Match language: ${isAr ? "Arabic (keep technical terms in English)" : "English"}.`;
 
-    // 1. Primary: Gemini live Dec 2026 models
+    // 1. Primary: Fast Gemini models with minimal thinking & timeout
     if (geminiApiKey) {
-      const geminiModels = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"];
-      for (const model of geminiModels) {
+      const geminiModels = [
+        { name: "gemini-3.5-flash-lite", useThinkingLevel: true },
+        { name: "gemini-flash-latest", useThinkingLevel: false },
+      ];
+      for (const { name: model, useThinkingLevel } of geminiModels) {
         try {
+          const generationConfig: Record<string, any> = {
+            temperature: 0.3,
+            responseMimeType: "application/json",
+          };
+          if (useThinkingLevel) {
+            generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+          }
           const res = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
             {
@@ -699,11 +665,9 @@ Match language: ${isAr ? "Arabic (keep technical terms in English)" : "English"}
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemInstruction }] },
                 contents: [{ role: "user", parts: [{ text: args.prompt }] }],
-                generationConfig: {
-                  temperature: 0.3,
-                  responseMimeType: "application/json",
-                },
+                generationConfig,
               }),
+              signal: AbortSignal.timeout(6000),
             }
           );
 

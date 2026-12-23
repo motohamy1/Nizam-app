@@ -12,8 +12,6 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dimensions,
-  KeyboardAvoidingView,
-  Keyboard,
   Modal,
   Platform,
   ScrollView,
@@ -40,11 +38,7 @@ import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { AIChatMessage } from '@/types/voiceNote';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeyboard } from '@/hooks/useKeyboard';
-import {
-  KeyboardController,
-  AndroidSoftInputModes,
-  KeyboardStickyView,
-} from 'react-native-keyboard-controller';
+import { KeyboardController, KeyboardScreenContainer } from '@/components/keyboard';
 
 const NoteHeader = React.memo(({ 
   title, 
@@ -70,7 +64,7 @@ const NoteHeader = React.memo(({
         placeholderTextColor={colors.textMuted}
         value={title}
         onChangeText={setTitle}
-        blurOnSubmit={true}
+        submitBehavior="blurAndSubmit"
         multiline={true}
         scrollEnabled={false}
         onContentSizeChange={(e) => setTitleHeight(e.nativeEvent.contentSize.height)}
@@ -149,21 +143,6 @@ export default function NoteDetailScreen() {
   type ActiveMenuType = 'none' | 'typography' | 'fontFamily' | 'fontSize' | 'color';
   const [activeMenu, setActiveMenu] = useState<ActiveMenuType>('none');
   const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-
-  // This screen is fully hand-managed: while it is mounted, disable the OS
-  // window resize/pan entirely (ADJUST_NOTHING) so the keyboard never moves
-  // our layout natively. The compact toolbar then rides the keyboard edge
-  // frame-by-frame via KeyboardStickyView (true IME insets), and the editor
-  // clears the keyboard through scroll padding. This avoids the
-  // double-compensation (OS resize + manual lift) that pushed the toolbar
-  // far above the keyboard on RN 0.86 / Android 15+.
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    KeyboardController.setInputMode(AndroidSoftInputModes.SOFT_INPUT_ADJUST_NOTHING);
-    return () => {
-      KeyboardController.setDefaultMode();
-    };
-  }, []);
 
   const keepCaretVisible = useCallback((y: number | null) => {
     if (y === null && activeLineYRef.current) y = activeLineYRef.current.y;
@@ -250,6 +229,7 @@ export default function NoteDetailScreen() {
   const attachAudioToNote = useMutation(api.audio.attachAudioToNote);
   const removeAudioFromNote = useMutation(api.audio.removeAudioFromNote);
   const transcribeAudioAction = useAction(api.audio.transcribeAudio);
+  const prefetchedUploadUrlRef = useRef<string | null>(null);
   const generateNoteSummaryAction = useAction(api.aiNotes.generateNoteSummary);
   const extractActionItemsAction = useAction(api.aiNotes.extractActionItems);
   const chatWithNoteAction = useAction(api.aiNotes.chatWithNote);
@@ -387,46 +367,62 @@ export default function NoteDetailScreen() {
         await handleVoiceRecordingFinished(result);
       }
     } else {
-      await startRecording();
+      const started = await startRecording();
+      if (started) {
+        generateAudioUploadUrl()
+          .then((url) => {
+            prefetchedUploadUrlRef.current = url;
+          })
+          .catch(() => {});
+      }
     }
   };
 
   const handleVoiceRecordingFinished = async (result: { uri: string; duration: number }) => {
-    let targetId = currentNoteId || id;
-    if (!targetId && userId) {
-      try {
-        const newId = await addNote({
-          userId,
-          text: title.trim() || (isArabic ? 'ملاحظة صوتية جديدة' : 'New Voice Note'),
-          type: 'note',
-          description: body,
-        });
-        if (newId) {
-          targetId = newId;
-          setCurrentNoteId(newId);
-        }
-      } catch (createErr) {
-        console.warn('Could not auto-create note for audio recording:', createErr);
-      }
-    }
+    const existingTargetId = currentNoteId || id;
+    const mimeType = result.uri.toLowerCase().endsWith('.webm') ? 'audio/webm' : 'audio/m4a';
 
     try {
       setIsTranscribing(true);
 
-      const uploadUrl = await generateAudioUploadUrl();
-      const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
-        httpMethod: 'POST',
-        uploadType: FileSystemUploadType.BINARY_CONTENT,
-        headers: {
-          'Content-Type': 'audio/m4a',
-        },
-      });
+      const ensureNoteId = async (): Promise<string | undefined> => {
+        if (existingTargetId) return existingTargetId;
+        if (!userId) return undefined;
+        try {
+          const newId = await addNote({
+            userId,
+            text: title.trim() || (isArabic ? 'ملاحظة صوتية جديدة' : 'New Voice Note'),
+            type: 'note',
+            description: body,
+          });
+          if (newId) {
+            setCurrentNoteId(newId);
+            return newId;
+          }
+        } catch (createErr) {
+          console.warn('Could not auto-create note for audio recording:', createErr);
+        }
+        return undefined;
+      };
 
-      if (uploadResult.status !== 200) {
-        throw new Error(`Upload failed with status ${uploadResult.status}`);
-      }
+      const uploadPromise = (async () => {
+        const cachedUrl = prefetchedUploadUrlRef.current;
+        prefetchedUploadUrlRef.current = null;
+        const uploadUrl = cachedUrl || (await generateAudioUploadUrl());
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystemUploadType.BINARY_CONTENT,
+          headers: {
+            'Content-Type': mimeType,
+          },
+        });
+        if (uploadResult.status !== 200) {
+          throw new Error(`Upload failed with status ${uploadResult.status}`);
+        }
+        return JSON.parse(uploadResult.body).storageId;
+      })();
 
-      const { storageId } = JSON.parse(uploadResult.body);
+      const [targetId, storageId] = await Promise.all([ensureNoteId(), uploadPromise]);
 
       if (targetId) {
         try {
@@ -434,6 +430,7 @@ export default function NoteDetailScreen() {
             noteId: targetId as any,
             storageId,
             duration: Math.round(result.duration),
+            mimeType,
           });
         } catch (attachErr) {
           console.warn('Could not attach audio metadata:', attachErr);
@@ -443,6 +440,7 @@ export default function NoteDetailScreen() {
       const transcribeRes = await transcribeAudioAction({
         noteId: targetId ? (targetId as any) : undefined,
         storageId,
+        mimeType,
         languageHint: 'mixed',
       });
 
@@ -776,17 +774,10 @@ export default function NoteDetailScreen() {
   };
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <KeyboardScreenContainer
       style={{
         flex: 1,
         backgroundColor: noteBg,
-        // Android 15/16 edge-to-edge: the OS no longer reliably resizes the
-        // window for the keyboard (softwareKeyboardLayoutMode "resize" is
-        // flaky), so lift the whole screen — including the toolbar and AI
-        // presets — using the useKeyboard() event-listener height instead.
-        // iOS keeps the KeyboardAvoidingView padding behavior.
-        marginBottom: Platform.OS === 'android' ? keyboardHeight : 0,
       }}
     >
       <View style={{ flex: 1, backgroundColor: noteBg }}>
@@ -795,7 +786,7 @@ export default function NoteDetailScreen() {
           style={{ flex: 1, backgroundColor: noteBg }}
           contentContainerStyle={{ 
             paddingTop: insets.top + 8,
-            paddingBottom: isKeyboardVisible ? 140 : Math.max(insets.bottom + 20, 80),
+            paddingBottom: isKeyboardVisible ? 32 : Math.max(insets.bottom + 20, 80),
             flexGrow: 1,
             backgroundColor: noteBg,
           }}
@@ -1213,7 +1204,7 @@ export default function NoteDetailScreen() {
               >
                 {/* 1. Dismiss Keyboard Button */}
                 <TouchableOpacity
-                  onPress={() => Keyboard.dismiss()}
+                  onPress={() => KeyboardController.dismiss()}
                   style={styles.toolbarIconBtn}
                   hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                 >
@@ -2055,6 +2046,6 @@ export default function NoteDetailScreen() {
           </View>
         </TouchableOpacity>
       </Modal>
-    </KeyboardAvoidingView>
+    </KeyboardScreenContainer>
   );
 }

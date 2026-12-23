@@ -23,6 +23,7 @@ import { FileSystemUploadType } from 'expo-file-system/legacy';
 import { useAction, useMutation } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import { VoiceRecordModal } from '@/components/VoiceRecordModal';
+import { getConvexSiteUrl, getVoiceMimeType, postVoiceBinary } from '@/utils/voiceUpload';
 import { AIGoalMessage } from '@/types/aiGoals';
 
 interface AIGoalConversationProps {
@@ -68,22 +69,35 @@ export const AIGoalConversation: React.FC<AIGoalConversationProps> = ({
   const handleFinishVoice = async (result: { uri: string; duration: number }) => {
     try {
       setIsTranscribing(true);
-      const uploadUrl = await generateAudioUploadUrl();
-      const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
-        httpMethod: 'POST',
-        uploadType: FileSystemUploadType.BINARY_CONTENT,
-        headers: { 'Content-Type': 'audio/m4a' },
-      });
+      const mimeType = getVoiceMimeType(result.uri);
+      const languageHint = isArabic ? 'ar' : 'en';
+      let transcribeRes: any;
 
-      if (uploadResult.status !== 200) {
-        throw new Error(`Upload failed with status ${uploadResult.status}`);
+      if (getConvexSiteUrl()) {
+        transcribeRes = await postVoiceBinary(
+          '/api/voice/transcribe',
+          result.uri,
+          { languageHint, skipCleanup: 'true', mimeType },
+          mimeType
+        );
+      } else {
+        const uploadUrl = await generateAudioUploadUrl();
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystemUploadType.BINARY_CONTENT,
+          headers: { 'Content-Type': mimeType },
+        });
+        if (uploadResult.status !== 200) {
+          throw new Error(`Upload failed with status ${uploadResult.status}`);
+        }
+        const { storageId } = JSON.parse(uploadResult.body);
+        transcribeRes = await transcribeAudioAction({
+          storageId,
+          languageHint,
+          mimeType,
+          skipCleanup: true,
+        });
       }
-
-      const { storageId } = JSON.parse(uploadResult.body);
-      const transcribeRes = await transcribeAudioAction({
-        storageId,
-        languageHint: isArabic ? 'ar' : 'en',
-      });
 
       if (transcribeRes?.transcript?.trim()) {
         onSendMessage(transcribeRes.transcript.trim());
@@ -92,7 +106,6 @@ export const AIGoalConversation: React.FC<AIGoalConversationProps> = ({
       console.warn('Voice transcription error:', err);
     } finally {
       setIsTranscribing(false);
-      setIsVoiceOpen(false);
     }
   };
 
@@ -116,6 +129,7 @@ export const AIGoalConversation: React.FC<AIGoalConversationProps> = ({
         style={styles.messagesScroll}
         contentContainerStyle={styles.messagesList}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         {messages.map((m) => {
           const isUser = m.role === 'user';
@@ -193,6 +207,7 @@ export const AIGoalConversation: React.FC<AIGoalConversationProps> = ({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.chipsContainer, isArabic && styles.chipsContainerRtl]}
         >
           {defaultQuickChips.map((chip, idx) => (

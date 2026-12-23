@@ -720,32 +720,40 @@ export const getDayContextInternal = internalQuery({
           q.eq("userId", args.userId).eq("dayKey", args.dayKey)
         )
         .order("desc")
-        .take(50)
+        .take(30)
     ).filter((l) => !l.isDeleted);
 
     const allTodos = await ctx.db
       .query("todos")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .order("desc")
-      .take(80);
+      .take(50);
 
-    const tasks = allTodos
-      .filter((t) => !t.parentId && (!t.type || t.type === "task"))
-      .slice(0, 30)
-      .map((t) => ({
-        _id: t._id,
-        text: t.text,
-        status: t.status || "not_started",
-        priority: t.priority,
-        date: t.date,
-        dueDate: t.dueDate,
-        autoCompletedAt: t.autoCompletedAt,
-        timerDuration: t.timerDuration,
-        timerStartTime: t.timerStartTime,
-        projectId: t.projectId,
-        categoryId: t.categoryId,
-        goalId: t.goalId,
-      }));
+    const taskCandidates = allTodos.filter((t) => !t.parentId && (!t.type || t.type === "task"));
+    const activeFirst = [
+      ...taskCandidates.filter((t) => (t.status || "not_started") !== "done"),
+      ...taskCandidates.filter((t) => t.status === "done"),
+    ];
+
+    const tasks = activeFirst
+      .slice(0, 20)
+      .map((t) => {
+        const entry: Record<string, any> = {
+          _id: t._id,
+          text: t.text,
+          status: t.status || "not_started",
+        };
+        if (t.priority) entry.priority = t.priority;
+        if (t.date) entry.date = t.date;
+        if (t.dueDate) entry.dueDate = t.dueDate;
+        if (t.autoCompletedAt) entry.autoCompletedAt = t.autoCompletedAt;
+        if (t.timerDuration) entry.timerDuration = t.timerDuration;
+        if (t.timerStartTime) entry.timerStartTime = t.timerStartTime;
+        if (t.projectId) entry.projectId = t.projectId;
+        if (t.categoryId) entry.categoryId = t.categoryId;
+        if (t.goalId) entry.goalId = t.goalId;
+        return entry;
+      });
 
     const reminders = allTodos
       .filter(
@@ -754,56 +762,56 @@ export const getDayContextInternal = internalQuery({
           t.type === "meeting" ||
           t.type === "appointment"
       )
-      .slice(0, 20)
+      .slice(0, 12)
       .map((r) => ({
         _id: r._id,
         text: r.text,
         status: r.status || "not_started",
-        dueDate: r.dueDate,
-        repeatPeriod: r.repeatPeriod,
+        ...(r.dueDate ? { dueDate: r.dueDate } : {}),
+        ...(r.repeatPeriod ? { repeatPeriod: r.repeatPeriod } : {}),
       }));
 
     const notes = allTodos
       .filter((t) => t.type === "note")
-      .slice(0, 15)
+      .slice(0, 8)
       .map((n) => ({
         _id: n._id,
         text: n.text,
-        hashtags: n.hashtags,
+        ...(n.hashtags?.length ? { hashtags: n.hashtags } : {}),
       }));
 
     const goals = await ctx.db
       .query("yearlyGoals")
       .withIndex("by_user_year", (q) => q.eq("userId", args.userId))
-      .take(40);
+      .take(25);
 
     const categories = await ctx.db
       .query("projectCategories")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(30);
+      .take(20);
 
     const subCategories = await ctx.db
       .query("projectSubCategories")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(40);
+      .take(25);
 
     const projects = await ctx.db
       .query("projects")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(50);
+      .take(30);
 
     const dayWidgets = await ctx.db
       .query("spongyWidgets")
       .withIndex("by_user_dayKey", (q) =>
         q.eq("userId", args.userId).eq("dayKey", args.dayKey)
       )
-      .take(25);
+      .take(15);
     const pinnedWidgets = await ctx.db
       .query("spongyWidgets")
       .withIndex("by_user_scope", (q) =>
         q.eq("userId", args.userId).eq("scope", "pinned")
       )
-      .take(25);
+      .take(15);
     const widgetMap = new Map<string, Doc<"spongyWidgets">>();
     for (const w of [...pinnedWidgets, ...dayWidgets]) {
       if (!w.isHidden) widgetMap.set(w._id, w);
@@ -812,7 +820,7 @@ export const getDayContextInternal = internalQuery({
     const memories = await ctx.db
       .query("spongyMemories")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(40);
+      .take(25);
 
     const recentMsgs = await ctx.db
       .query("spongyMessages")
@@ -820,7 +828,7 @@ export const getDayContextInternal = internalQuery({
         q.eq("userId", args.userId).eq("dayKey", args.dayKey)
       )
       .order("desc")
-      .take(10);
+      .take(6);
 
     const [cy, cm, cd] = args.dayKey.split("-").map(Number);
     const dayStartLocal = new Date(cy, (cm || 1) - 1, cd || 1, 0, 0, 0, 0).getTime();
@@ -832,74 +840,101 @@ export const getDayContextInternal = internalQuery({
         if (typeof refTs !== "number") return false;
         return refTs < Date.now() - 5 * 60000 && refTs >= dayStartLocal - 86400000;
       })
-      .slice(0, 12)
+      .slice(0, 8)
       .map((t) => ({
         _id: t._id,
         text: t.text,
         status: t.status || "not_started",
-        dueDate: t.dueDate,
-        date: t.date,
-        timerDuration: t.timerDuration,
+        ...(t.dueDate ? { dueDate: t.dueDate } : {}),
+        ...(t.date ? { date: t.date } : {}),
+        ...(t.timerDuration ? { timerDuration: t.timerDuration } : {}),
       }));
 
     return {
       session,
-      catchUpCandidates,
-      logs: logs.map((l) => ({
-        _id: l._id,
-        title: l.title,
-        bucket: l.bucket,
-        durationMs: l.durationMs,
-        startTime: l.startTime,
-        endTime: l.endTime,
-        isFuzzyDuration: l.isFuzzyDuration,
-        linkedTodoId: l.linkedTodoId,
-        linkedProjectId: l.linkedProjectId,
-        linkedGoalId: l.linkedGoalId,
-      })),
+      ...(catchUpCandidates.length ? { catchUpCandidates } : {}),
+      logs: logs.map((l) => {
+        const entry: Record<string, any> = {
+          _id: l._id,
+          title: l.title,
+          bucket: l.bucket,
+          durationMs: l.durationMs,
+        };
+        if (l.startTime) entry.startTime = l.startTime;
+        if (l.endTime) entry.endTime = l.endTime;
+        if (l.isFuzzyDuration) entry.isFuzzyDuration = true;
+        if (l.linkedTodoId) entry.linkedTodoId = l.linkedTodoId;
+        if (l.linkedProjectId) entry.linkedProjectId = l.linkedProjectId;
+        if (l.linkedGoalId) entry.linkedGoalId = l.linkedGoalId;
+        return entry;
+      }),
       todos: tasks,
-      reminders,
-      notes,
-      goals: goals.map((g) => ({
-        _id: g._id,
-        text: g.text,
-        year: g.year,
-        month: g.month,
-        isCompleted: Boolean(g.isCompleted),
-        milestones: g.milestones || [],
-      })),
-      categories: categories.map((c) => ({ _id: c._id, name: c.name })),
-      subCategories: subCategories.map((sc) => ({
-        _id: sc._id,
-        name: sc.name,
-        categoryId: sc.categoryId,
-      })),
-      projects: projects.map((p) => ({
-        _id: p._id,
-        name: p.name,
-        categoryId: p.categoryId,
-        subCategoryId: p.subCategoryId,
-        status: p.status,
-      })),
-      widgets: Array.from(widgetMap.values()).map((w) => ({
-        _id: w._id,
-        widgetType: w.widgetType,
-        title: w.title,
-        scope: w.scope,
-        pinToNormal: w.pinToNormal,
-      })),
-      memories: memories.map((m) => ({
-        _id: m._id,
-        kind: m.kind,
-        key: m.key,
-        value: m.value,
-      })),
-      recentMessages: recentMsgs
-        .reverse()
-        .map((m) => ({
-          role: m.role,
-          text: m.transcript || m.text,
-        })),
+      ...(reminders.length ? { reminders } : {}),
+      ...(notes.length ? { notes } : {}),
+      ...(goals.length
+        ? {
+            goals: goals.map((g) => ({
+              _id: g._id,
+              text: g.text,
+              year: g.year,
+              ...(g.month ? { month: g.month } : {}),
+              isCompleted: Boolean(g.isCompleted),
+              ...(g.milestones?.length ? { milestones: g.milestones } : {}),
+            })),
+          }
+        : {}),
+      ...(categories.length
+        ? { categories: categories.map((c) => ({ _id: c._id, name: c.name })) }
+        : {}),
+      ...(subCategories.length
+        ? {
+            subCategories: subCategories.map((sc) => ({
+              _id: sc._id,
+              name: sc.name,
+              categoryId: sc.categoryId,
+            })),
+          }
+        : {}),
+      ...(projects.length
+        ? {
+            projects: projects.map((p) => ({
+              _id: p._id,
+              name: p.name,
+              ...(p.categoryId ? { categoryId: p.categoryId } : {}),
+              ...(p.subCategoryId ? { subCategoryId: p.subCategoryId } : {}),
+              ...(p.status ? { status: p.status } : {}),
+            })),
+          }
+        : {}),
+      ...(widgetMap.size
+        ? {
+            widgets: Array.from(widgetMap.values()).map((w) => ({
+              _id: w._id,
+              widgetType: w.widgetType,
+              title: w.title,
+              scope: w.scope,
+              ...(w.pinToNormal ? { pinToNormal: true } : {}),
+            })),
+          }
+        : {}),
+      ...(memories.length
+        ? {
+            memories: memories.map((m) => ({
+              _id: m._id,
+              kind: m.kind,
+              key: m.key,
+              value: m.value,
+            })),
+          }
+        : {}),
+      ...(recentMsgs.length
+        ? {
+            recentMessages: recentMsgs.reverse().map((m) => ({
+              role: m.role,
+              text: (m.transcript || m.text || "").slice(0, 200),
+            })),
+          }
+        : {}),
     };
   },
 });

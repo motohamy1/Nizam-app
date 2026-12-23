@@ -14,13 +14,13 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Alert,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import useTheme from '@/hooks/useTheme';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import { KeyboardScreenContainer } from '@/components/keyboard';
 import { getAiTheme } from '@/utils/aiGoalTheme';
 import { useAIGoalSession } from '@/hooks/useAIGoalSession';
 import { AIGoalPreview } from '@/components/ai-goals/AIGoalPreview';
@@ -29,6 +29,7 @@ import { AIGoalExpansionPanel } from '@/components/ai-goals/AIGoalExpansionPanel
 import { AIGoalConversation } from '@/components/ai-goals/AIGoalConversation';
 import { AIGoalFinalReview } from '@/components/ai-goals/AIGoalFinalReview';
 import { VoiceRecordModal } from '@/components/VoiceRecordModal';
+import { getConvexSiteUrl, getVoiceMimeType, postVoiceBinary } from '@/utils/voiceUpload';
 import * as FileSystem from 'expo-file-system/legacy';
 import { FileSystemUploadType } from 'expo-file-system/legacy';
 import { useAction, useMutation } from 'convex/react';
@@ -81,7 +82,7 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
   onPlanApplied,
 }) => {
   const { colors, isDarkMode } = useTheme();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
+  const insets = useSafeAreaInsets();
   const T = getAiTheme(colors, isDarkMode);
   const styles = createStyles(T, isDarkMode);
 
@@ -166,22 +167,35 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
   const handleInitialVoiceFinish = async (result: { uri: string; duration: number }) => {
     try {
       setIsInitialTranscribing(true);
-      const uploadUrl = await generateAudioUploadUrl();
-      const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
-        httpMethod: 'POST',
-        uploadType: FileSystemUploadType.BINARY_CONTENT,
-        headers: { 'Content-Type': 'audio/m4a' },
-      });
+      const mimeType = getVoiceMimeType(result.uri);
+      const languageHint = isArabic ? 'ar' : 'en';
+      let transcribeRes: any;
 
-      if (uploadResult.status !== 200) {
-        throw new Error(`Upload failed: ${uploadResult.status}`);
+      if (getConvexSiteUrl()) {
+        transcribeRes = await postVoiceBinary(
+          '/api/voice/transcribe',
+          result.uri,
+          { languageHint, skipCleanup: 'true', mimeType },
+          mimeType
+        );
+      } else {
+        const uploadUrl = await generateAudioUploadUrl();
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystemUploadType.BINARY_CONTENT,
+          headers: { 'Content-Type': mimeType },
+        });
+        if (uploadResult.status !== 200) {
+          throw new Error(`Upload failed: ${uploadResult.status}`);
+        }
+        const { storageId } = JSON.parse(uploadResult.body);
+        transcribeRes = await transcribeAudioAction({
+          storageId,
+          languageHint,
+          mimeType,
+          skipCleanup: true,
+        });
       }
-
-      const { storageId } = JSON.parse(uploadResult.body);
-      const transcribeRes = await transcribeAudioAction({
-        storageId,
-        languageHint: isArabic ? 'ar' : 'en',
-      });
 
       if (transcribeRes?.transcript?.trim()) {
         const text = transcribeRes.transcript.trim();
@@ -196,7 +210,6 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
       );
     } finally {
       setIsInitialTranscribing(false);
-      setIsInitialVoiceOpen(false);
     }
   };
 
@@ -216,13 +229,13 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
       animationType="slide"
       transparent={false}
       onRequestClose={onClose}
+      statusBarTranslucent
+      navigationBarTranslucent
+      hardwareAccelerated
     >
-      <KeyboardAvoidingView
-        style={[styles.container, { backgroundColor: T.page }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardScreenContainer style={[styles.container, { backgroundColor: T.page }]}>
         {/* Top Header Bar */}
-        <View style={[styles.modalHeader, isArabic && styles.rowRtl]}>
+        <View style={[styles.modalHeader, { paddingTop: insets.top + 12 }, isArabic && styles.rowRtl]}>
           <View style={styles.headerInfo}>
             <View style={[styles.titleBadgeRow, isArabic && styles.rowRtl]}>
               <Ionicons name="sparkles" size={18} color={T.accent} />
@@ -247,10 +260,7 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
         {/* Modal Body */}
         <ScrollView
           style={styles.scrollBody}
-          contentContainerStyle={[
-            styles.scrollContent,
-            isKeyboardVisible && { paddingBottom: Math.max(120, keyboardHeight + 20) },
-          ]}
+          contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
@@ -495,7 +505,7 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
           onFinishRecording={handleInitialVoiceFinish}
           isArabic={isArabic}
         />
-      </KeyboardAvoidingView>
+      </KeyboardScreenContainer>
     </Modal>
   );
 };

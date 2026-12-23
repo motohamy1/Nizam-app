@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
-  Modal,
   TextInput,
   TouchableOpacity,
   ScrollView,
@@ -10,9 +9,9 @@ import {
   ActivityIndicator,
   Platform,
   Alert,
-  useWindowDimensions,
   type ScrollViewInstance,
 } from 'react-native';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -20,7 +19,6 @@ import { FileSystemUploadType } from 'expo-file-system/legacy';
 import { useAction, useMutation } from 'convex/react';
 import useTheme from '@/hooks/useTheme';
 import LivePress from '@/components/LivePress';
-import { useKeyboard } from '@/hooks/useKeyboard';
 
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
@@ -28,6 +26,7 @@ import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { UniversalLinkPickerModal } from './UniversalLinkPickerModal';
 import { PostalStampGoalCard } from './ai-goals/PostalStampGoalCard';
 import { VoiceRecordModal } from './VoiceRecordModal';
+import { getConvexSiteUrl, getVoiceMimeType, postVoiceBinary } from '@/utils/voiceUpload';
 
 export interface MilestoneItem {
   id: string;
@@ -104,8 +103,6 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
   onDelete,
 }) => {
   const { colors, isDarkMode } = useTheme();
-  const { height: screenHeight } = useWindowDimensions();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const scrollViewRef = useRef<ScrollViewInstance>(null);
 
   const isEdit = mode === 'edit' || (item && item._id);
@@ -326,22 +323,35 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
   const handleFinishVoiceRecording = async (result: { uri: string; duration: number }) => {
     try {
       setIsTranscribingVoice(true);
-      const uploadUrl = await generateAudioUploadUrl();
-      const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
-        httpMethod: 'POST',
-        uploadType: FileSystemUploadType.BINARY_CONTENT,
-        headers: { 'Content-Type': 'audio/m4a' },
-      });
+      const mimeType = getVoiceMimeType(result.uri);
+      const languageHint = isArabic ? 'ar' : 'en';
+      let transcribeRes: any;
 
-      if (uploadResult.status !== 200) {
-        throw new Error(`Upload failed with status ${uploadResult.status}`);
+      if (getConvexSiteUrl()) {
+        transcribeRes = await postVoiceBinary(
+          '/api/voice/transcribe',
+          result.uri,
+          { languageHint, skipCleanup: 'true', mimeType },
+          mimeType
+        );
+      } else {
+        const uploadUrl = await generateAudioUploadUrl();
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystemUploadType.BINARY_CONTENT,
+          headers: { 'Content-Type': mimeType },
+        });
+        if (uploadResult.status !== 200) {
+          throw new Error(`Upload failed with status ${uploadResult.status}`);
+        }
+        const { storageId } = JSON.parse(uploadResult.body);
+        transcribeRes = await transcribeAudioAction({
+          storageId,
+          languageHint,
+          mimeType,
+          skipCleanup: true,
+        });
       }
-
-      const { storageId } = JSON.parse(uploadResult.body);
-      const transcribeRes = await transcribeAudioAction({
-        storageId,
-        languageHint: isArabic ? 'ar' : 'en',
-      });
 
       if (transcribeRes?.transcript?.trim()) {
         const spokenText = transcribeRes.transcript.trim();
@@ -356,7 +366,6 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
       );
     } finally {
       setIsTranscribingVoice(false);
-      setIsVoiceModalOpen(false);
     }
   };
 
@@ -434,22 +443,24 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={true} onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View 
-          style={[
-            styles.modalSheet, 
-            { 
-              backgroundColor: isDarkMode ? '#0B0812' : colors.surface,
-              borderColor: isDarkMode ? '#2D2245' : 'transparent',
-              borderWidth: isDarkMode ? 1.5 : 0,
-              marginBottom: keyboardHeight,
-              maxHeight: isKeyboardVisible 
-                ? Math.max(300, screenHeight - keyboardHeight - 44) 
-                : '92%',
-            }
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0, 0, 0, 0.55)"
+      closedTopRatio={0.08}
+    >
+      <View
+        style={[
+          styles.modalSheet,
+          {
+            backgroundColor: isDarkMode ? '#0B0812' : colors.surface,
+            borderColor: isDarkMode ? '#2D2245' : 'transparent',
+            borderWidth: isDarkMode ? 1.5 : 0,
+            paddingBottom: 0,
+          },
+        ]}
+      >
           {/* Header */}
           <View style={[styles.headerRow, isArabic && styles.rowReverse]}>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -478,7 +489,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
           <ScrollView
             ref={scrollViewRef}
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={[styles.scrollContent, { paddingBottom: isKeyboardVisible ? 120 : 30 }]}
+            contentContainerStyle={[styles.scrollContent, { paddingBottom: 24 }]}
             keyboardShouldPersistTaps="handled"
           >
             {/* Type Selector Toggle (Goal vs Achievement) */}
@@ -1165,7 +1176,9 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
           </ScrollView>
 
           {/* Bottom Action Row */}
-          <View
+          <KeyboardBottomInset
+            closedPadding={20}
+            openedPadding={10}
             style={[
               styles.bottomActionRow,
               { borderTopColor: isDarkMode ? '#282836' : '#E5E7EB' },
@@ -1199,7 +1212,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
                 </>
               )}
             </LivePress>
-          </View>
+          </KeyboardBottomInset>
 
           <UniversalLinkPickerModal
             visible={isLinkPickerOpen}
@@ -1234,26 +1247,21 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
             isArabic={isArabic}
           />
         </View>
-      </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 export const EditGoalModal = GoalFormModal;
 
 const styles = StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-    justifyContent: 'flex-end',
-  },
   modalSheet: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    maxHeight: '90%',
     paddingTop: 16,
     paddingHorizontal: 20,
-    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
   },
   headerRow: {
     flexDirection: 'row',

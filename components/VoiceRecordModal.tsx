@@ -63,12 +63,15 @@ export const VoiceRecordModal: React.FC<VoiceRecordModalProps> = ({
     try {
       setIsProcessing(true);
       const res = await stopRecording();
-      if (res && res.uri) {
-        await onFinishRecording(res);
-      }
       onClose();
+      if (res && res.uri) {
+        Promise.resolve(onFinishRecording(res)).catch((err) => {
+          console.warn('Error processing voice recording:', err);
+        });
+      }
     } catch (err) {
       console.warn('Error saving voice recording:', err);
+      onClose();
     } finally {
       setIsProcessing(false);
     }

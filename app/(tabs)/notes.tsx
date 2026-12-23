@@ -1,5 +1,6 @@
+import { StatusBar } from 'expo-status-bar';
 import ScreenBackground from '@/components/ScreenBackground';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,9 +10,16 @@ import {
   Share,
   Platform,
   Modal,
-  Keyboard,
+  type TextInputInstance,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  KeyboardAwareFormScrollView,
+  KeyboardBottomInset,
+  KeyboardController,
+  KeyboardModalSheet,
+  useModalAutoFocus,
+} from '@/components/keyboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -33,6 +41,7 @@ import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useGuardedSubmit } from '@/hooks/useSubmitGuard';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import useTheme from '@/hooks/useTheme';
+import { BAR_WIDGET_COLOR, COLOR_DARK_PURPLE, COLOR_VIOLET_ACCENT } from '@/components/home/HomeTopWidget';
 import { modeColor } from '@/utils/colorUtils';
 import { useTranslation } from '@/utils/i18n';
 import ActionModal from '@/components/ActionModal';
@@ -45,7 +54,7 @@ import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import * as FileSystem from 'expo-file-system/legacy';
 import { FileSystemUploadType } from 'expo-file-system/legacy';
 import { useMutation, useAction } from 'convex/react';
-import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
+import ScreenTopWidget from '@/components/ScreenTopWidget';
 
 // Helper to format date with ordinal day (e.g., "4th Jan 2026")
 const formatCardDate = (timestamp?: number): string => {
@@ -154,6 +163,8 @@ export default function AddScreen() {
   const [customHashtags, setCustomHashtags] = useState<string[]>(['#work', '#Personal', '#Fitness', '#Ideas']);
   const [isAddTagModalVisible, setAddTagModalVisible] = useState(false);
   const [newTagInput, setNewTagInput] = useState('');
+  const tagInputRef = useRef<TextInputInstance>(null);
+  const onTagModalShow = useModalAutoFocus(tagInputRef, isAddTagModalVisible);
 
   // Quick Typing State
   const [typingText, setTypingText] = useState('');
@@ -201,72 +212,75 @@ export default function AddScreen() {
   const generateAudioUploadUrl = useMutation(api.audio.generateAudioUploadUrl);
   const attachAudioToNote = useMutation(api.audio.attachAudioToNote);
   const transcribeAudioAction = useAction(api.audio.transcribeAudio);
+  const prefetchedUploadUrlRef = useRef<string | null>(null);
 
   // Handler when voice recording completes in notes tab
   const handleVoiceRecordingFinished = async (result: { uri: string; duration: number }) => {
     if (!userId) return;
     try {
-      // 1. Create a new note directly on Convex if online so we get a canonical ID immediately;
-      // fallback to offline addTodo if network is temporarily disconnected.
-      let newNoteId: string;
-      try {
-        newNoteId = await addTodoDirect({
-          userId,
-          text: isArabic ? 'ملاحظة صوتية' : 'Voice Note',
-          description: '',
-          status: 'not_started',
-          type: 'note',
-          hashtags: [currentHashtag || '#Voice'],
-          date: Date.now(),
-        });
-      } catch (directErr) {
-        newNoteId = await addTodo({
-          userId,
-          text: isArabic ? 'ملاحظة صوتية' : 'Voice Note',
-          description: '',
-          status: 'not_started',
-          type: 'note',
-          hashtags: [currentHashtag || '#Voice'],
-          date: Date.now(),
-        });
-      }
+      const mimeType = result.uri.toLowerCase().endsWith('.webm') ? 'audio/webm' : 'audio/m4a';
 
+      const createNotePromise = (async () => {
+        try {
+          return await addTodoDirect({
+            userId,
+            text: isArabic ? 'ملاحظة صوتية' : 'Voice Note',
+            description: '',
+            status: 'not_started',
+            type: 'note',
+            hashtags: [currentHashtag || '#Voice'],
+            date: Date.now(),
+          });
+        } catch {
+          return await addTodo({
+            userId,
+            text: isArabic ? 'ملاحظة صوتية' : 'Voice Note',
+            description: '',
+            status: 'not_started',
+            type: 'note',
+            hashtags: [currentHashtag || '#Voice'],
+            date: Date.now(),
+          });
+        }
+      })();
+
+      const uploadPromise = (async () => {
+        const cachedUrl = prefetchedUploadUrlRef.current;
+        prefetchedUploadUrlRef.current = null;
+        const uploadUrl = cachedUrl || (await generateAudioUploadUrl());
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystemUploadType.BINARY_CONTENT,
+          headers: {
+            'Content-Type': mimeType,
+          },
+        });
+        if (uploadResult.status !== 200) {
+          throw new Error(`Audio upload failed: ${uploadResult.body}`);
+        }
+        return JSON.parse(uploadResult.body).storageId;
+      })();
+
+      // Create the note and upload the audio in parallel
+      const [newNoteId, storageId] = await Promise.all([createNotePromise, uploadPromise]);
       if (!newNoteId) return;
 
-      // 2. Request signed upload URL from Convex
-      const uploadUrl = await generateAudioUploadUrl();
-
-      // 3. Upload audio binary directly to Convex storage
-      const uploadResult = await FileSystem.uploadAsync(uploadUrl, result.uri, {
-        httpMethod: 'POST',
-        uploadType: FileSystemUploadType.BINARY_CONTENT,
-        headers: {
-          'Content-Type': 'audio/m4a',
-        },
-      });
-
-      if (uploadResult.status !== 200) {
-        throw new Error(`Audio upload failed: ${uploadResult.body}`);
-      }
-
-      const { storageId } = JSON.parse(uploadResult.body);
-
-      // 4. Attach audio to note document
+      // Attach audio metadata and kick off transcription immediately
       await attachAudioToNote({
         noteId: newNoteId as any,
         storageId,
         duration: result.duration,
-        mimeType: 'audio/m4a',
+        mimeType,
       });
 
-      // 5. Trigger AI transcription in background
       transcribeAudioAction({
         noteId: newNoteId as any,
         storageId,
+        mimeType,
         languageHint: isArabic ? 'ar' : 'en',
       }).catch((err) => console.warn('Background transcription error:', err));
 
-      // 6. Navigate directly to the new note detail screen
+      // Navigate immediately while transcription streams into the note reactively
       router.push({
         pathname: '/note-detail',
         params: { id: newNoteId },
@@ -283,7 +297,14 @@ export default function AddScreen() {
         await handleVoiceRecordingFinished(result);
       }
     } else {
-      await startRecording();
+      const started = await startRecording();
+      if (started) {
+        generateAudioUploadUrl()
+          .then((url) => {
+            prefetchedUploadUrlRef.current = url;
+          })
+          .catch(() => {});
+      }
     }
   };
 
@@ -434,7 +455,7 @@ export default function AddScreen() {
 
     setTypingText('');
     setTypingDueDate(undefined);
-    Keyboard.dismiss();
+    KeyboardController.dismiss();
 
     if (userId) {
       try {
@@ -463,139 +484,258 @@ export default function AddScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.bg }]} edges={['top', 'left', 'right']}>
-      <ScrollView
+    <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+      <StatusBar style="dark" />
+      <KeyboardAwareFormScrollView
         style={{ flex: 1 }}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ─── Top Status Bar ────────────────────────────────────────── */}
-        <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
-          <View style={[styles.topStatusBar, { paddingBottom: 6 }]}>
-            <View style={styles.statusBadge}>
-              <View style={styles.statusDot} />
-              <Text style={styles.statusText}>
+        {/* ─── Top Upper Widget (wraps down to the voice waves) ──────── */}
+        <ScreenTopWidget
+          backgroundColor={BAR_WIDGET_COLOR}
+          showTexture={false}
+          bottomPadding={inputMode === 'voice' ? 14 : 12}
+          overscrollFill
+          style={{ marginBottom: inputMode === 'voice' ? 4 : 8 }}
+        >
+          <View style={[styles.topStatusBar, { paddingTop: 0, paddingBottom: 12 }]}>
+            <View
+              style={[
+                styles.statusBadge,
+                {
+                  backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                  borderColor: 'rgba(24, 4, 43, 0.14)',
+                },
+              ]}
+            >
+              <View style={[styles.statusDot, { backgroundColor: COLOR_VIOLET_ACCENT }]} />
+              <Text style={[styles.statusText, { color: COLOR_DARK_PURPLE }]}>
                 {isArabic ? 'الملاحظات' : 'Notes'}
               </Text>
             </View>
 
             <TouchableOpacity
-              style={styles.topMenuBtn}
+              style={[
+                styles.topMenuBtn,
+                {
+                  backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                  borderColor: 'rgba(24, 4, 43, 0.14)',
+                },
+              ]}
               activeOpacity={0.8}
               onPress={() => setMenuVisible(true)}
             >
-              <Ionicons name="ellipsis-vertical" size={18} color={colors.text} />
+              <Ionicons name="ellipsis-vertical" size={18} color={COLOR_DARK_PURPLE} />
             </TouchableOpacity>
           </View>
-        </AnimatedWavyHeader>
 
-        {/* ─── Mode Switcher: Voice vs Type ─────────────────────────── */}
-        <View style={styles.modeSelectorRow}>
-          <TouchableOpacity
-            style={[styles.modePill, inputMode === 'voice' && styles.modePillActive]}
-            onPress={() => {
-              setInputMode('voice');
-              Keyboard.dismiss();
-            }}
-            activeOpacity={0.8}
+          {/* ─── Mode Switcher: Voice vs Type ─────────────────────────── */}
+          <View
+            style={[
+              styles.modeSelectorRow,
+              { marginBottom: inputMode === 'voice' ? 14 : 2 },
+            ]}
           >
-            <Ionicons
-              name="mic-outline"
-              size={16}
-              color={inputMode === 'voice' ? colors.text : colors.textMuted}
-            />
-            <Text style={[styles.modePillText, inputMode === 'voice' && styles.modePillTextActive]}>
-              {isArabic ? 'إملاء صوتي' : 'Voice Input'}
-            </Text>
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.modePill,
+                {
+                  backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                  borderColor: 'rgba(24, 4, 43, 0.14)',
+                },
+                inputMode === 'voice' && {
+                  backgroundColor: COLOR_DARK_PURPLE,
+                  borderColor: COLOR_DARK_PURPLE,
+                },
+              ]}
+              onPress={() => {
+                setInputMode('voice');
+                KeyboardController.dismiss();
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name="mic-outline"
+                size={16}
+                color={inputMode === 'voice' ? '#FFFFFF' : 'rgba(24, 4, 43, 0.76)'}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  { color: 'rgba(24, 4, 43, 0.76)' },
+                  inputMode === 'voice' && { color: '#FFFFFF', fontWeight: '700' },
+                ]}
+              >
+                {isArabic ? 'إملاء صوتي' : 'Voice Input'}
+              </Text>
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[styles.modePill, inputMode === 'text' && styles.modePillActive]}
-            onPress={() => {
-              setInputMode('text');
-            }}
-            activeOpacity={0.8}
-          >
-            <Ionicons
-              name="create-outline"
-              size={16}
-              color={inputMode === 'text' ? colors.text : colors.textMuted}
-            />
-            <Text style={[styles.modePillText, inputMode === 'text' && styles.modePillTextActive]}>
-              {isArabic ? 'كتابة سريعة' : 'Quick Type'}
-            </Text>
-          </TouchableOpacity>
-        </View>
+            <TouchableOpacity
+              style={[
+                styles.modePill,
+                {
+                  backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                  borderColor: 'rgba(24, 4, 43, 0.14)',
+                },
+                inputMode === 'text' && {
+                  backgroundColor: COLOR_DARK_PURPLE,
+                  borderColor: COLOR_DARK_PURPLE,
+                },
+              ]}
+              onPress={() => {
+                setInputMode('text');
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name="create-outline"
+                size={16}
+                color={inputMode === 'text' ? '#FFFFFF' : 'rgba(24, 4, 43, 0.76)'}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  { color: 'rgba(24, 4, 43, 0.76)' },
+                  inputMode === 'text' && { color: '#FFFFFF', fontWeight: '700' },
+                ]}
+              >
+                {isArabic ? 'كتابة سريعة' : 'Quick Type'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {inputMode === 'voice' && (
+            <View
+              style={[
+                styles.heroStatusRow,
+                { paddingHorizontal: 20, marginBottom: 0 },
+              ]}
+            >
+              {/* Listening / Idle Status Indicator */}
+              <TouchableOpacity
+                style={[
+                  isRecording ? styles.listeningPill : styles.idlePill,
+                  isRecording
+                    ? {
+                        backgroundColor: 'rgba(24, 4, 43, 0.85)',
+                        borderColor: 'rgba(248, 113, 113, 0.6)',
+                      }
+                    : {
+                        backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                        borderColor: 'rgba(24, 4, 43, 0.14)',
+                      },
+                ]}
+                activeOpacity={0.8}
+                onPress={handleToggleInlineRecording}
+              >
+                {isRecording ? (
+                  <>
+                    <Animated.View style={[styles.recordingDot, animatedDotStyle]} />
+                    <Text style={[styles.listeningText, { color: '#FFFFFF' }]}>
+                      {isPaused
+                        ? (isArabic ? `متوقف مؤقتاً (${formatRecordingTime(recordingDuration)})` : `Paused ${formatRecordingTime(recordingDuration)}`)
+                        : (isArabic ? `تسجيل (${formatRecordingTime(recordingDuration)})` : `Recording ${formatRecordingTime(recordingDuration)}`)}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Ionicons name="mic-outline" size={13} color={COLOR_DARK_PURPLE} />
+                    <Text style={[styles.idleText, { color: COLOR_DARK_PURPLE }]}>
+                      {isArabic ? 'جاهز للتسجيل' : 'Tap to Speak'}
+                    </Text>
+                    <View style={[styles.idleDot, { backgroundColor: COLOR_VIOLET_ACCENT }]} />
+                  </>
+                )}
+              </TouchableOpacity>
+
+              {/* User Defined Hashtag Chip */}
+              <TouchableOpacity
+                style={[
+                  styles.heroTagChip,
+                  {
+                    backgroundColor: 'rgba(24, 4, 43, 0.10)',
+                    borderColor: 'rgba(24, 4, 43, 0.18)',
+                  },
+                ]}
+                activeOpacity={0.8}
+                onPress={() => setAddTagModalVisible(true)}
+              >
+                <Ionicons name="pricetag-outline" size={13} color={COLOR_VIOLET_ACCENT} />
+                <Text style={[styles.heroTagChipText, { color: COLOR_DARK_PURPLE }]}>{currentHashtag}</Text>
+                <Ionicons name="chevron-down" size={12} color={COLOR_VIOLET_ACCENT} />
+              </TouchableOpacity>
+            </View>
+          )}
+        </ScreenTopWidget>
 
         {/* ─── Hero Input Section: Voice OR Typing ─────────────────── */}
-        <Animated.View entering={FadeInDown.duration(400)} style={styles.heroSection}>
+        <Animated.View
+          entering={FadeInDown.duration(400)}
+          style={[
+            styles.heroSection,
+            inputMode === 'voice' && { paddingTop: 2, paddingBottom: 10 },
+          ]}
+        >
           {inputMode === 'voice' ? (
-            /* ─── Voice Hero Card ─────────────────────────────────── */
-            <View style={styles.voiceHeroCard}>
-              <View style={styles.heroStatusRow}>
-                {/* Listening / Idle Status Indicator */}
-                <TouchableOpacity
-                  style={isRecording ? styles.listeningPill : styles.idlePill}
-                  activeOpacity={0.8}
-                  onPress={handleToggleInlineRecording}
-                >
-                  {isRecording ? (
-                    <>
-                      <Animated.View style={[styles.recordingDot, animatedDotStyle]} />
-                      <Text style={styles.listeningText}>
-                        {isPaused
-                          ? (isArabic ? `متوقف مؤقتاً (${formatRecordingTime(recordingDuration)})` : `Paused ${formatRecordingTime(recordingDuration)}`)
-                          : (isArabic ? `تسجيل (${formatRecordingTime(recordingDuration)})` : `Recording ${formatRecordingTime(recordingDuration)}`)}
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Ionicons name="mic-outline" size={13} color={colors.textMuted} />
-                      <Text style={styles.idleText}>
-                        {isArabic ? 'جاهز للتسجيل' : 'Tap to Speak'}
-                      </Text>
-                      <View style={styles.idleDot} />
-                    </>
-                  )}
-                </TouchableOpacity>
-
-                {/* User Defined Hashtag Chip */}
-                <TouchableOpacity
-                  style={styles.heroTagChip}
-                  activeOpacity={0.8}
-                  onPress={() => setAddTagModalVisible(true)}
-                >
-                  <Ionicons name="pricetag-outline" size={13} color={modeColor('#D4FF00', isDarkMode)} />
-                  <Text style={styles.heroTagChipText}>{currentHashtag}</Text>
-                  <Ionicons name="chevron-down" size={12} color={modeColor('#D4FF00', isDarkMode)} />
-                </TouchableOpacity>
-              </View>
-
-              {/* Pure Transparent Siri Waveform responding to live voice audio level */}
+            /* ─── Voice Hero Card (starts right at the waves) ──────── */
+            <View style={[styles.voiceHeroCard, { paddingTop: 0, paddingBottom: 2 }]}>
+              {/* Pure Transparent Siri Waveform — consistent hero height in idle & recording */}
               <TouchableOpacity
-                style={styles.waveformBox}
+                style={[
+                  styles.waveformBox,
+                  { height: 112, marginVertical: 2 },
+                ]}
                 activeOpacity={0.9}
                 onPress={handleToggleInlineRecording}
               >
-                <VoiceWaveform isListening={isRecording && !isPaused} audioLevel={audioLevel} />
+                <VoiceWaveform
+                  isListening={isRecording && !isPaused}
+                  audioLevel={audioLevel}
+                  height={104}
+                />
               </TouchableOpacity>
 
               {/* Dynamic Transcript / Recording Status Preview */}
-              <View style={styles.transcriptContainer}>
-                <Text style={styles.transcriptPreviousText}>
+              <View
+                style={[
+                  styles.transcriptContainer,
+                  { marginTop: 2, minHeight: 62, justifyContent: 'center' },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.transcriptPreviousText,
+                    isRecording
+                      ? { fontSize: 12.5, marginBottom: 1 }
+                      : { fontSize: 14, marginBottom: 2 },
+                  ]}
+                >
                   {isRecording
                     ? (isArabic ? 'جارِ التقاط الصوت بجودة عالية...' : 'Capturing voice in high fidelity...')
                     : (isArabic ? 'ملاحظة صوتية ذكية' : 'Smart Voice Note')}
                 </Text>
-                <Text style={styles.transcriptFocusText}>
+                <Text
+                  style={[
+                    styles.transcriptFocusText,
+                    isRecording
+                      ? { fontSize: 15, marginBottom: 1 }
+                      : { fontSize: 17, marginBottom: 2 },
+                  ]}
+                >
                   {isRecording
                     ? (isPaused
                         ? (isArabic ? 'التسجيل متوقف مؤقتاً' : 'Recording is paused')
                         : (isArabic ? 'تحدث الآن، ستتفاعل الأمواج مع صوتك' : 'Speak now — waves react to your voice'))
                     : (isArabic ? 'اضغط للتحدث أو تسجيل فكرة' : 'Tap below to capture your idea')}
                 </Text>
-                <Text style={styles.transcriptNextText}>
+                <Text
+                  style={[
+                    styles.transcriptNextText,
+                    isRecording ? { fontSize: 11.5 } : { fontSize: 12.5 },
+                  ]}
+                >
                   {isRecording
                     ? (isArabic ? `سيتم تحويلها لنص وحفظها تحت ${currentHashtag}` : `Will transcribe & save to ${currentHashtag}`)
                     : (isArabic ? 'سيتم حفظها تحت الوسم المحدد' : `Will be saved under ${currentHashtag}`)}
@@ -1022,7 +1162,7 @@ export default function AddScreen() {
             ))
           )}
         </Animated.View>
-      </ScrollView>
+      </KeyboardAwareFormScrollView>
 
       {/* ─── Floating Action Button (FAB) for Note Creation ─── */}
       <TouchableOpacity
@@ -1051,80 +1191,78 @@ export default function AddScreen() {
       </TouchableOpacity>
 
       {/* ─── Add/Change Custom Dynamic Hashtag Modal ─────────────────── */}
-      <Modal
+      <KeyboardModalSheet
+        variant="sheet"
         visible={isAddTagModalVisible}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setAddTagModalVisible(false)}
+        onClose={() => setAddTagModalVisible(false)}
+        onShow={onTagModalShow}
       >
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setAddTagModalVisible(false)}
-        >
-          <TouchableOpacity activeOpacity={1} style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
+        <View style={[styles.modalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+          <View style={styles.modalHandle} />
 
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {isArabic ? 'اختيار أو كتابة وسم #' : 'Select or Create #Tag'}
-              </Text>
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={() => setAddTagModalVisible(false)}
-              >
-                <Ionicons name="close" size={22} color={colors.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Tag input */}
-            <TextInput
-              style={[styles.tagModalInput, isArabic && { textAlign: 'right' }]}
-              placeholder={isArabic ? 'اكتب اسم الوسم... مثال: #مشروع' : 'Enter hashtag... e.g. #Project'}
-              placeholderTextColor="#6B7280"
-              value={newTagInput}
-              onChangeText={setNewTagInput}
-              autoFocus={true}
-              onSubmitEditing={handleAddNewHashtag}
-            />
-
-            {/* Quick suggested chips */}
-            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textMuted, marginTop: 14 }}>
-              {isArabic ? 'الأوسمة الحالية:' : 'Existing Hashtags:'}
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>
+              {isArabic ? 'اختيار أو كتابة وسم #' : 'Select or Create #Tag'}
             </Text>
-            <View style={styles.suggestedTagsRow}>
-              {allAvailableHashtags.map((tag) => (
-                <TouchableOpacity
-                  key={tag}
-                  style={[
-                    styles.suggestedTagChip,
-                    currentHashtag === tag && { borderColor: modeColor('#D4FF00', isDarkMode), backgroundColor: isDarkMode ? 'rgba(212, 255, 0, 0.15)' : 'rgba(84, 118, 0, 0.09)' },
-                  ]}
-                  onPress={() => {
-                    setCurrentHashtag(tag);
-                    setAddTagModalVisible(false);
-                  }}
-                >
-                  <Text style={[styles.suggestedTagText, currentHashtag === tag && { color: modeColor('#D4FF00', isDarkMode), fontWeight: '800' }]}>
-                    {tag}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
             <TouchableOpacity
-              style={[styles.modalActionBtn, !newTagInput.trim() && { opacity: 0.5 }]}
-              activeOpacity={0.88}
-              disabled={!newTagInput.trim()}
-              onPress={handleAddNewHashtag}
+              style={styles.modalCloseBtn}
+              onPress={() => setAddTagModalVisible(false)}
             >
-              <Text style={styles.modalActionBtnText}>
-                {isArabic ? 'تطبيق هذا الوسم' : 'Apply Hashtag'}
-              </Text>
+              <Ionicons name="close" size={22} color={colors.textMuted} />
             </TouchableOpacity>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
+          </View>
+
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <KeyboardBottomInset closedPadding={24} openedPadding={14}>
+              {/* Tag input */}
+              <TextInput
+                ref={tagInputRef}
+                style={[styles.tagModalInput, isArabic && { textAlign: 'right' }]}
+                placeholder={isArabic ? 'اكتب اسم الوسم... مثال: #مشروع' : 'Enter hashtag... e.g. #Project'}
+                placeholderTextColor="#6B7280"
+                value={newTagInput}
+                onChangeText={setNewTagInput}
+                onSubmitEditing={handleAddNewHashtag}
+              />
+
+              {/* Quick suggested chips */}
+              <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textMuted, marginTop: 14 }}>
+                {isArabic ? 'الأوسمة الحالية:' : 'Existing Hashtags:'}
+              </Text>
+              <View style={styles.suggestedTagsRow}>
+                {allAvailableHashtags.map((tag) => (
+                  <TouchableOpacity
+                    key={tag}
+                    style={[
+                      styles.suggestedTagChip,
+                      currentHashtag === tag && { borderColor: modeColor('#D4FF00', isDarkMode), backgroundColor: isDarkMode ? 'rgba(212, 255, 0, 0.15)' : 'rgba(84, 118, 0, 0.09)' },
+                    ]}
+                    onPress={() => {
+                      setCurrentHashtag(tag);
+                      setAddTagModalVisible(false);
+                    }}
+                  >
+                    <Text style={[styles.suggestedTagText, currentHashtag === tag && { color: modeColor('#D4FF00', isDarkMode), fontWeight: '800' }]}>
+                      {tag}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <TouchableOpacity
+                style={[styles.modalActionBtn, !newTagInput.trim() && { opacity: 0.5 }]}
+                activeOpacity={0.88}
+                disabled={!newTagInput.trim()}
+                onPress={handleAddNewHashtag}
+              >
+                <Text style={styles.modalActionBtnText}>
+                  {isArabic ? 'تطبيق هذا الوسم' : 'Apply Hashtag'}
+                </Text>
+              </TouchableOpacity>
+            </KeyboardBottomInset>
+          </ScrollView>
+        </View>
+      </KeyboardModalSheet>
 
       {/* ─── Calendar & Time Reminder Modal ───────────────────────── */}
       <Modal
@@ -1132,6 +1270,9 @@ export default function AddScreen() {
         transparent={true}
         animationType="slide"
         onRequestClose={() => setCalendarModalVisible(false)}
+        statusBarTranslucent
+        navigationBarTranslucent
+        hardwareAccelerated
       >
         <TouchableOpacity
           style={styles.modalOverlay}
@@ -1324,6 +1465,6 @@ export default function AddScreen() {
         onDismiss={dismissGuide}
         isArabic={isArabic}
       />
-    </SafeAreaView>
+    </View>
   );
 }

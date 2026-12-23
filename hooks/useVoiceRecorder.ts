@@ -11,9 +11,9 @@ import {
 
 export const SPEECH_RECORDING_OPTIONS: RecordingOptions = {
   extension: '.m4a',
-  sampleRate: 24000,
-  numberOfChannels: 1, // Mono eliminates room echo and phase cancellation for Whisper
-  bitRate: 64000,
+  sampleRate: 16000, // Whisper's native rate; cuts payload size sharply vs 24kHz
+  numberOfChannels: 1,
+  bitRate: 24000, // Clear mono AAC speech, ~2.7x smaller upload than 64kbps
   isMeteringEnabled: true,
   android: {
     outputFormat: 'mpeg4',
@@ -21,14 +21,14 @@ export const SPEECH_RECORDING_OPTIONS: RecordingOptions = {
   },
   ios: {
     outputFormat: IOSOutputFormat.MPEG4AAC,
-    audioQuality: AudioQuality.HIGH,
+    audioQuality: AudioQuality.MEDIUM,
     linearPCMBitDepth: 16,
     linearPCMIsBigEndian: false,
     linearPCMIsFloat: false,
   },
   web: {
     mimeType: 'audio/webm',
-    bitsPerSecond: 64000,
+    bitsPerSecond: 24000,
   },
 };
 
@@ -57,12 +57,31 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const recorder = useAudioRecorder(SPEECH_RECORDING_OPTIONS);
   const timerRef = useRef<any>(null);
   const durationRef = useRef(0);
+  const isRecordingRef = useRef(false);
+  const busyRef = useRef(false);
+  const hasPermissionRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      if (isRecordingRef.current) {
+        isRecordingRef.current = false;
+        try {
+          recorder.stop();
+        } catch {}
+      }
+    };
+  }, [recorder]);
 
   // Check initial permissions
   useEffect(() => {
     (async () => {
       try {
         const status = await AudioModule.getRecordingPermissionsAsync();
+        hasPermissionRef.current = status.granted;
         setHasPermission(status.granted);
       } catch (err) {
         console.warn('Error checking audio permissions:', err);
@@ -73,6 +92,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const requestPermission = async (): Promise<boolean> => {
     try {
       const status = await AudioModule.requestRecordingPermissionsAsync();
+      hasPermissionRef.current = status.granted;
       setHasPermission(status.granted);
       if (!status.granted) {
         Alert.alert(
@@ -92,14 +112,14 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   };
 
   const startRecording = useCallback(async (): Promise<boolean> => {
+    if (isRecordingRef.current || busyRef.current) return false;
+    busyRef.current = true;
     try {
-      const granted = await requestPermission();
+      const granted = hasPermissionRef.current === true ? true : await requestPermission();
       if (!granted) return false;
 
-      // Haptic confirmation of recording start
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
 
-      // Reset state
       setDuration(0);
       durationRef.current = 0;
       setUri(null);
@@ -107,14 +127,15 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
       await AudioModule.setAudioModeAsync({
         playsInSilentMode: true,
+        allowsRecording: true,
       }).catch(() => {});
 
       await recorder.prepareToRecordAsync();
       recorder.record();
 
+      isRecordingRef.current = true;
       setIsRecording(true);
 
-      // Start duration & smooth 60ms metering level timer for silky waveforms
       if (timerRef.current) clearInterval(timerRef.current);
       let elapsedMs = 0;
       timerRef.current = setInterval(() => {
@@ -124,7 +145,6 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
           setDuration(durationRef.current);
         }
 
-        // Generate dynamic organic audio level variations with natural vocal cadence
         const speechHarmonic = Math.sin(elapsedMs / 180) * 0.35 + Math.cos(elapsedMs / 320) * 0.2;
         const breathVariance = Math.random() * 0.45;
         const level = Math.max(0.18, Math.min(1.25, 0.38 + speechHarmonic + breathVariance));
@@ -134,8 +154,11 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       return true;
     } catch (err) {
       console.error('Error starting recording:', err);
+      isRecordingRef.current = false;
       setIsRecording(false);
       return false;
+    } finally {
+      busyRef.current = false;
     }
   }, [recorder]);
 
@@ -178,6 +201,12 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   }, [recorder, isRecording, isPaused]);
 
   const stopRecording = useCallback(async (): Promise<{ uri: string; duration: number } | null> => {
+    if (!isRecordingRef.current) {
+      setIsRecording(false);
+      setIsPaused(false);
+      return null;
+    }
+    isRecordingRef.current = false;
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       if (timerRef.current) {
@@ -189,9 +218,6 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       await recorder.stop();
 
       const recordingUri = recorder.uri;
-      setIsRecording(false);
-      setIsPaused(false);
-      setAudioLevel(0);
       setUri(recordingUri || null);
 
       if (recordingUri) {
@@ -203,32 +229,39 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       return null;
     } catch (err) {
       console.error('Error stopping recording:', err);
+      return null;
+    } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
       setIsPaused(false);
       setAudioLevel(0);
-      return null;
     }
   }, [recorder]);
 
   const cancelRecording = useCallback(async () => {
+    const wasActive = isRecordingRef.current;
+    isRecordingRef.current = false;
     try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
+      if (wasActive) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
+      }
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
       }
-      await recorder.stop();
+      if (wasActive) {
+        await recorder.stop();
+      }
+    } catch (err) {
+      console.warn('Error cancelling recording:', err);
+    } finally {
+      isRecordingRef.current = false;
       setIsRecording(false);
       setIsPaused(false);
       setAudioLevel(0);
       setDuration(0);
       durationRef.current = 0;
       setUri(null);
-    } catch (err) {
-      console.warn('Error cancelling recording:', err);
-      setIsRecording(false);
-      setIsPaused(false);
-      setAudioLevel(0);
     }
   }, [recorder]);
 

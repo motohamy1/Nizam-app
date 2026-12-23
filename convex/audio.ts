@@ -132,14 +132,210 @@ export const updateTranscriptStatus = mutation({
   },
 });
 
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 8192;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+    chunks.push(String.fromCharCode.apply(null, Array.from(slice)));
+  }
+  return btoa(chunks.join(""));
+}
+
+function resolveAudioFileMeta(mimeType?: string): { blobType: string; filename: string } {
+  const lower = (mimeType || "audio/m4a").toLowerCase();
+  if (lower.includes("webm")) {
+    return { blobType: "audio/webm", filename: "recording.webm" };
+  }
+  if (lower.includes("wav")) {
+    return { blobType: "audio/wav", filename: "recording.wav" };
+  }
+  if (lower.includes("mpeg") || lower.includes("mp3")) {
+    return { blobType: "audio/mpeg", filename: "recording.mp3" };
+  }
+  return { blobType: "audio/mp4", filename: "recording.m4a" };
+}
+
+export async function transcribeBufferWithGroq(
+  audioBuffer: ArrayBuffer,
+  groqApiKey: string,
+  languageHint?: string,
+  mimeType?: string,
+  timeoutMs: number = 6000
+): Promise<{ transcript: string; detectedLanguage: string }> {
+  const whisperModels = ["whisper-large-v3-turbo", "whisper-large-v3"];
+  const { blobType, filename } = resolveAudioFileMeta(mimeType);
+  let detectedLanguage = languageHint || "en";
+
+  for (const modelName of whisperModels) {
+    try {
+      const formData = new FormData();
+      const audioBlob = new Blob([audioBuffer], { type: blobType });
+      formData.append("file", audioBlob, filename);
+      formData.append("model", modelName);
+      formData.append("response_format", "verbose_json");
+      formData.append("temperature", "0");
+      formData.append(
+        "prompt",
+        "Voice dictation in Arabic and English. Transcribe verbatim, seamlessly supporting code-switching, English technical terms, product names, and natural Arabic speech."
+      );
+      if (languageHint === "ar" || languageHint === "en") {
+        formData.append("language", languageHint);
+      }
+
+      const groqRes = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${groqApiKey}`,
+        },
+        body: formData,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (groqRes.ok) {
+        const data = (await groqRes.json()) as any;
+        detectedLanguage = data.language || detectedLanguage;
+        let transcript = "";
+        if (Array.isArray(data.segments) && data.segments.length > 0) {
+          const speechSegments = data.segments.filter((s: any) => {
+            const noSpeech = typeof s.no_speech_prob === "number" ? s.no_speech_prob : 0;
+            const avgLogProb = typeof s.avg_logprob === "number" ? s.avg_logprob : 0;
+            if (noSpeech > 0.85) return false;
+            if (noSpeech > 0.6 && avgLogProb < -0.9) return false;
+            return (s.text || "").trim().length > 0;
+          });
+          transcript = speechSegments.map((s: any) => s.text.trim()).join(" ").trim();
+        } else {
+          transcript = (data.text || "").trim();
+        }
+        if (transcript) {
+          return { transcript, detectedLanguage };
+        }
+      } else {
+        console.warn(`Groq STT model ${modelName} failed, trying next:`, await groqRes.text());
+      }
+    } catch (groqErr) {
+      console.warn(`Groq STT model ${modelName} error:`, groqErr);
+    }
+  }
+
+  return { transcript: "", detectedLanguage };
+}
+
+export async function transcribeBufferWithGemini(
+  audioBuffer: ArrayBuffer,
+  geminiApiKey: string,
+  mimeType?: string,
+  timeoutMs: number = 6500
+): Promise<string> {
+  const geminiAudioModels = [
+    { name: "gemini-3.5-flash-lite", useThinkingLevel: true },
+    { name: "gemini-flash-latest", useThinkingLevel: false },
+  ];
+  const { blobType } = resolveAudioFileMeta(mimeType);
+  const base64Audio = arrayBufferToBase64(audioBuffer);
+  const prompt =
+    "Transcribe this audio recording verbatim in its original spoken words. Seamlessly preserve both Arabic and English words exactly as spoken (including code-switching, technical terms, and English expressions in Arabic speech). Do not translate. Output ONLY the raw spoken transcription without any intro or commentary.";
+
+  for (const { name: modelName, useThinkingLevel } of geminiAudioModels) {
+    try {
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiApiKey}`;
+      const generationConfig: Record<string, any> = {
+        temperature: 0.0,
+      };
+      if (useThinkingLevel) {
+        generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+      }
+
+      const geminiRes = await fetch(geminiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          generationConfig,
+          contents: [
+            {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: blobType,
+                    data: base64Audio,
+                  },
+                },
+                { text: prompt },
+              ],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (geminiRes.ok) {
+        const data = (await geminiRes.json()) as any;
+        const candidate = data.candidates?.[0];
+        const parts = candidate?.content?.parts;
+        let rawText = "";
+        if (Array.isArray(parts)) {
+          rawText = parts
+            .filter((p: any) => !p.thought)
+            .map((p: any) => p.text || "")
+            .join("")
+            .trim();
+        } else if (parts?.[0]?.text) {
+          rawText = parts[0].text.trim();
+        }
+        rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+        if (rawText) {
+          return rawText;
+        }
+      } else {
+        console.warn(`Gemini STT model ${modelName} failed:`, await geminiRes.text());
+      }
+    } catch (geminiErr) {
+      console.warn(`Gemini STT model ${modelName} error:`, geminiErr);
+    }
+  }
+
+  return "";
+}
+
+export async function transcribeRawAudioBuffer(
+  audioBuffer: ArrayBuffer,
+  opts?: { languageHint?: string; mimeType?: string }
+): Promise<{ transcript: string; detectedLanguage: string }> {
+  const groqApiKey = process.env.GROQ_API_KEY;
+  const geminiApiKey = process.env.GEMINI_API_KEY;
+  let transcript = "";
+  let detectedLanguage = opts?.languageHint || "en";
+
+  if (groqApiKey) {
+    const groqResult = await transcribeBufferWithGroq(
+      audioBuffer,
+      groqApiKey,
+      opts?.languageHint,
+      opts?.mimeType
+    );
+    transcript = groqResult.transcript;
+    detectedLanguage = groqResult.detectedLanguage;
+  }
+
+  if (!transcript && geminiApiKey) {
+    transcript = await transcribeBufferWithGemini(audioBuffer, geminiApiKey, opts?.mimeType);
+  }
+
+  return { transcript, detectedLanguage };
+}
+
 /**
- * Transcribes audio via Groq Whisper API (primary) with fallback to Gemini 3.6 Flash audio.
+ * Transcribes audio via Groq Whisper API (primary) with fallback to Gemini 3.5 Flash-Lite.
  */
 export const transcribeAudio = action({
   args: {
     noteId: v.optional(v.union(v.id("todos"), v.string())),
     storageId: v.id("_storage"),
     languageHint: v.optional(v.string()),
+    mimeType: v.optional(v.string()),
+    skipCleanup: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     try {
@@ -148,160 +344,40 @@ export const transcribeAudio = action({
         throw new Error("Could not resolve audio storage URL");
       }
 
-      // Download audio blob from Convex storage
-      const audioResponse = await fetch(fileUrl);
+      const audioResponse = await fetch(fileUrl, {
+        signal: AbortSignal.timeout(8000),
+      });
       if (!audioResponse.ok) {
         throw new Error(`Failed to fetch audio file: ${audioResponse.statusText}`);
       }
       const audioBuffer = await audioResponse.arrayBuffer();
 
-      let transcript = "";
-      let detectedLanguage = args.languageHint || "en";
-
       const groqApiKey = process.env.GROQ_API_KEY;
       const geminiApiKey = process.env.GEMINI_API_KEY;
 
-      // 1. Primary: Groq Whisper STT (whisper-large-v3-turbo, whisper-large-v3)
-      if (groqApiKey) {
-        const whisperModels = ["whisper-large-v3-turbo", "whisper-large-v3"];
-
-        for (const modelName of whisperModels) {
-          if (transcript) break;
-          try {
-            const formData = new FormData();
-            const audioBlob = new Blob([audioBuffer], { type: "audio/m4a" });
-            formData.append("file", audioBlob, "recording.m4a");
-            formData.append("model", modelName);
-            formData.append("response_format", "verbose_json");
-            formData.append("temperature", "0");
-            // Bilingual priming prompt: ensures Whisper transcribes Arabic and English side-by-side without translating
-            formData.append(
-              "prompt",
-              "Voice dictation in Arabic and English. Transcribe verbatim, seamlessly supporting code-switching, English technical terms, product names, and natural Arabic speech."
-            );
-            // Language hint
-            if (args.languageHint === "ar" || args.languageHint === "en") {
-              formData.append("language", args.languageHint);
-            }
-
-            const groqRes = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${groqApiKey}`,
-              },
-              body: formData,
-            });
-
-            if (groqRes.ok) {
-              const data = (await groqRes.json()) as any;
-              detectedLanguage = data.language || detectedLanguage;
-              if (Array.isArray(data.segments) && data.segments.length > 0) {
-                // Filter out background noise, non-speech segments, and hallucinations
-                const speechSegments = data.segments.filter((s: any) => {
-                  const noSpeech = typeof s.no_speech_prob === 'number' ? s.no_speech_prob : 0;
-                  const avgLogProb = typeof s.avg_logprob === 'number' ? s.avg_logprob : 0;
-                  if (noSpeech > 0.65 && avgLogProb < -1.0) return false;
-                  return (s.text || "").trim().length > 0;
-                });
-                if (speechSegments.length > 0) {
-                  transcript = speechSegments.map((s: any) => s.text.trim()).join(" ").trim();
-                } else {
-                  transcript = (data.text || "").trim();
-                }
-              } else {
-                transcript = (data.text || "").trim();
-              }
-            } else {
-              console.warn(`Groq STT model ${modelName} failed, trying next:`, await groqRes.text());
-            }
-          } catch (groqErr) {
-            console.warn(`Groq STT model ${modelName} error:`, groqErr);
-          }
-        }
-      }
-
-      function arrayBufferToBase64(buffer: ArrayBuffer): string {
-        let binary = "";
-        const bytes = new Uint8Array(buffer);
-        const len = bytes.byteLength;
-        for (let i = 0; i < len; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary);
-      }
-
-      // 2. Fallback: Google Gemini Audio Transcription (gemini-2.5-flash, gemini-2.0-flash)
-      if (!transcript && geminiApiKey) {
-        const geminiAudioModels = ["gemini-2.5-flash", "gemini-2.0-flash"];
-        const base64Audio = arrayBufferToBase64(audioBuffer);
-
-        const prompt = "Transcribe this audio recording verbatim in its original spoken words. Seamlessly preserve both Arabic and English words exactly as spoken (including code-switching, technical terms, and English expressions in Arabic speech). Do not translate. Output ONLY the raw spoken transcription without any intro or commentary.";
-
-        for (const modelName of geminiAudioModels) {
-          if (transcript) break;
-          try {
-            const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiApiKey}`;
-
-            const geminiRes = await fetch(geminiUrl, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                generationConfig: {
-                  temperature: 0.0,
-                  thinkingConfig: { thinkingBudget: 0 },
-                },
-                contents: [
-                  {
-                    parts: [
-                      {
-                        inlineData: {
-                          mimeType: "audio/mp4",
-                          data: base64Audio,
-                        },
-                      },
-                      { text: prompt },
-                    ],
-                  },
-                ],
-              }),
-            });
-
-            if (geminiRes.ok) {
-              const data = (await geminiRes.json()) as any;
-              const candidate = data.candidates?.[0];
-              const parts = candidate?.content?.parts;
-              let rawText = "";
-              if (Array.isArray(parts)) {
-                rawText = parts
-                  .filter((p: any) => !p.thought)
-                  .map((p: any) => p.text || "")
-                  .join("")
-                  .trim();
-              } else if (parts?.[0]?.text) {
-                rawText = parts[0].text.trim();
-              }
-              rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-              if (rawText) {
-                transcript = rawText;
-              }
-            } else {
-              console.warn(`Gemini STT model ${modelName} failed:`, await geminiRes.text());
-            }
-          } catch (geminiErr) {
-            console.warn(`Gemini STT model ${modelName} error:`, geminiErr);
-          }
-        }
-      }
+      let { transcript, detectedLanguage } = await transcribeRawAudioBuffer(audioBuffer, {
+        languageHint: args.languageHint,
+        mimeType: args.mimeType,
+      });
 
       if (!transcript) {
-        transcript = "[Audio transcription ready. Add GROQ_API_KEY or GEMINI_API_KEY in Convex dashboard to enable live cloud AI transcription.]";
-      } else if (!transcript.startsWith("[")) {
-        // 3. Post-Transcription AI Cleanup & Organization Pass:
-        // Preserves words as-is, removes filler/unrelated words, organizes into punctuated sentences, handles Arabic/English mix
+        transcript =
+          "[Audio transcription ready. Add GROQ_API_KEY or GEMINI_API_KEY in Convex dashboard to enable live cloud AI transcription.]";
+      } else if (!args.skipCleanup && !transcript.startsWith("[")) {
+        // Optimistic write: let the user see raw transcript immediately while cleanup runs
+        if (args.noteId && transcript.trim().length >= 25) {
+          try {
+            await ctx.runMutation(api.audio.updateTranscriptStatus, {
+              noteId: args.noteId,
+              transcript: transcript.trim(),
+              transcriptLanguage: detectedLanguage,
+              status: "transcribing",
+            });
+          } catch {}
+        }
         transcript = await organizeAndCleanTranscript(transcript, groqApiKey, geminiApiKey);
       }
 
-      // Persist transcript into note if noteId provided
       if (args.noteId) {
         try {
           await ctx.runMutation(api.audio.updateTranscriptStatus, {
@@ -329,9 +405,7 @@ export const transcribeAudio = action({
             status: "failed",
             error: err.message || "Failed to transcribe audio",
           });
-        } catch (e) {
-          // ignore
-        }
+        } catch {}
       }
       return {
         success: false,
@@ -342,13 +416,9 @@ export const transcribeAudio = action({
 });
 
 /**
- * Clean up raw audio transcription:
- * - Retains original words, style, and meaning as-is
- * - Seamlessly handles mixed Arabic and English (code-switching, technical terms)
- * - Removes speech disfluencies, stuttering, and meaningless filler words ("um", "uh", "يعني", "اممم", "آآآ")
- * - Organizes text with proper punctuation and clear sentence structure
+ * Clean up raw audio transcription using fast models with tight timeouts.
  */
-async function organizeAndCleanTranscript(
+export async function organizeAndCleanTranscript(
   rawTranscript: string,
   groqApiKey?: string,
   geminiApiKey?: string
@@ -357,7 +427,6 @@ async function organizeAndCleanTranscript(
     return rawTranscript.trim();
   }
 
-  // If it's the fallback notice, don't clean
   if (rawTranscript.startsWith("[")) {
     return rawTranscript;
   }
@@ -372,9 +441,9 @@ async function organizeAndCleanTranscript(
 
   const userPrompt = `قم بتنظيم وتدقيق هذا التفريغ الصوتي الخام مع الحفاظ على الكلمات كما هي والمزيج العربي والإنجليزي:\n\n${rawTranscript}`;
 
-  // 1. Groq Llama 3.3 70B
+  // 1. Fast Groq models
   if (groqApiKey) {
-    const models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+    const models = ["openai/gpt-oss-20b", "llama-3.1-8b-instant"];
     for (const model of models) {
       try {
         const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -390,8 +459,9 @@ async function organizeAndCleanTranscript(
               { role: "user", content: userPrompt },
             ],
             temperature: 0.1,
-            max_tokens: 2048,
+            max_tokens: 1536,
           }),
+          signal: AbortSignal.timeout(4500),
         });
 
         if (res.ok) {
@@ -411,11 +481,21 @@ async function organizeAndCleanTranscript(
     }
   }
 
-  // 2. Gemini 2.5 Flash / 2.0 Flash
+  // 2. Fast Gemini fallback
   if (geminiApiKey) {
-    const geminiModels = ["gemini-2.5-flash", "gemini-2.0-flash"];
-    for (const model of geminiModels) {
+    const geminiModels = [
+      { name: "gemini-3.5-flash-lite", useThinkingLevel: true },
+      { name: "gemini-flash-latest", useThinkingLevel: false },
+    ];
+    for (const { name: model, useThinkingLevel } of geminiModels) {
       try {
+        const generationConfig: Record<string, any> = {
+          temperature: 0.1,
+          maxOutputTokens: 1536,
+        };
+        if (useThinkingLevel) {
+          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+        }
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
           {
@@ -424,17 +504,19 @@ async function organizeAndCleanTranscript(
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemInstruction }] },
               contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: {
-                temperature: 0.1,
-                maxOutputTokens: 2048,
-              },
+              generationConfig,
             }),
+            signal: AbortSignal.timeout(4500),
           }
         );
 
         if (res.ok) {
           const data = (await res.json()) as any;
-          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          const text = data.candidates?.[0]?.content?.parts
+            ?.filter((p: any) => !p.thought)
+            ?.map((p: any) => p.text || "")
+            ?.join("")
+            ?.trim();
           if (text) {
             const cleaned = text
               .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")

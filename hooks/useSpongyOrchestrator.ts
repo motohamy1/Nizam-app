@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { api } from '@/convex/_generated/api';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { useSpongyOfflineQueue } from '@/hooks/useSpongyOfflineQueue';
+import { getConvexSiteUrl, getVoiceMimeType, postVoiceBinary } from '@/utils/voiceUpload';
 import {
   cancelTaskNotification,
   scheduleReminderNotification,
@@ -288,6 +289,12 @@ export interface SpongyOrchestratorContract {
   sendTextCapture: (text: string) => Promise<any>;
   /** Short-tap mic toggle: starts recording, or stops & dispatches 1-pass audio orchestration. */
   toggleVoiceCapture: () => Promise<any>;
+  /** Explicitly starts voice capture without toggling. */
+  startVoiceCapture: () => Promise<boolean>;
+  /** Stops active recording and dispatches 1-pass audio orchestration. */
+  stopAndSendVoiceCapture: () => Promise<any>;
+  /** Cancels active recording and discards audio. */
+  cancelVoiceCapture: () => Promise<void>;
   /** Soft-deletes a log and exposes `lastDeletedLogId` for `undoLastDelete()`. */
   softDeleteWithUndo: (id: string) => Promise<void>;
   /** Restores the most recently soft-deleted activity log. */
@@ -521,19 +528,23 @@ export function useSpongyOrchestrator(
     [applyClientEffects, language, offlineQueue, orchestrateCaptureAct, selectedDayKey, timeZoneOffsetMins, userId]
   );
 
-  const toggleVoiceCapture = useCallback(async () => {
-    if (!userId) return null;
-    if (!recorder.isRecording) {
-      await recorder.startRecording();
-      return null;
-    }
+  const startVoiceCapture = useCallback(async () => {
+    if (!userId) return false;
+    return await recorder.startRecording();
+  }, [recorder, userId]);
 
+  const cancelVoiceCapture = useCallback(async () => {
+    await recorder.cancelRecording();
+  }, [recorder]);
+
+  const stopAndSendVoiceCapture = useCallback(async () => {
+    if (!userId) return null;
     const recorded = await recorder.stopRecording();
     if (!recorded?.uri) return null;
 
     const recordedAt = Date.now();
     const localId = `spongy_v_${recordedAt}_${Math.random().toString(36).slice(2, 7)}`;
-    const mimeType = 'audio/m4a';
+    const mimeType = getVoiceMimeType(recorded.uri);
 
     if (!offlineQueue.isOnline) {
       await offlineQueue.enqueueCapture({
@@ -556,23 +567,42 @@ export function useSpongyOrchestrator(
 
     setIsProcessing(true);
     try {
-      const storageId = await offlineQueue.uploadAudioFile(recorded.uri, mimeType);
-      const res = await orchestrateCaptureAct({
-        userId,
-        dayKey: selectedDayKey,
-        recordedAt,
-        audioStorageId: storageId,
-        audioMimeType: mimeType,
-        languageHint: language,
-        localId,
-        timeZoneOffsetMins,
-      });
+      let res: any;
+      if (getConvexSiteUrl()) {
+        // Fast path: direct binary stream to Convex HTTP endpoint (skips Storage upload + download round-trips)
+        res = await postVoiceBinary(
+          '/api/voice/orchestrate',
+          recorded.uri,
+          {
+            userId,
+            dayKey: selectedDayKey,
+            recordedAt,
+            languageHint: language,
+            localId,
+            timeZoneOffsetMins,
+            mimeType,
+          },
+          mimeType
+        );
+      } else {
+        const storageId = await offlineQueue.uploadAudioFile(recorded.uri, mimeType);
+        res = await orchestrateCaptureAct({
+          userId,
+          dayKey: selectedDayKey,
+          recordedAt,
+          audioStorageId: storageId,
+          audioMimeType: mimeType,
+          languageHint: language,
+          localId,
+          timeZoneOffsetMins,
+        });
+      }
       if (res && res.success === false) {
         setLastCaptureNotice(
           res.reply ||
             (language === 'ar'
               ? 'لم أسمع الصوت بوضوح — جرّب مرة أخرى أو اكتب في المحادثة.'
-              : "I couldn't hear that clearly — tap Spongy to retry or hold to type in chat.")
+              : "I couldn't hear that clearly — hold Spongy to retry or tap to type in chat.")
         );
         return res;
       }
@@ -600,6 +630,15 @@ export function useSpongyOrchestrator(
       setIsProcessing(false);
     }
   }, [applyClientEffects, language, offlineQueue, orchestrateCaptureAct, recorder, selectedDayKey, timeZoneOffsetMins, userId]);
+
+  const toggleVoiceCapture = useCallback(async () => {
+    if (!userId) return null;
+    if (!recorder.isRecording) {
+      await recorder.startRecording();
+      return null;
+    }
+    return await stopAndSendVoiceCapture();
+  }, [recorder, stopAndSendVoiceCapture, userId]);
 
   const softDeleteWithUndo = useCallback(
     async (id: string) => {
@@ -645,6 +684,9 @@ export function useSpongyOrchestrator(
     timeZoneOffsetMins,
     sendTextCapture,
     toggleVoiceCapture,
+    startVoiceCapture,
+    stopAndSendVoiceCapture,
+    cancelVoiceCapture,
     softDeleteWithUndo,
     undoLastDelete,
     mutations: {
