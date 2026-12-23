@@ -1,17 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Modal,
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   ScrollView,
   Platform,
   Alert,
-  useWindowDimensions,
   type ScrollViewInstance,
 } from 'react-native';
+import { KeyboardBottomInset, KeyboardModalSheet, useModalAutoFocus } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
@@ -19,7 +17,6 @@ import useTheme from '@/hooks/useTheme';
 import { useTranslation } from '@/utils/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { createScrollStackStyles } from '@/assets/styles/scrollStack.styles';
-import { useKeyboard } from '@/hooks/useKeyboard';
 import { Id } from '@/convex/_generated/dataModel';
 
 export type EventData = EventManagementData;
@@ -73,15 +70,11 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
   const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
-  const { height: screenHeight } = useWindowDimensions();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const formScrollRef = useRef<ScrollViewInstance>(null);
 
-  // Scroll the focused input above the keyboard inside the sheet. Android
-  // fires the keyboard event late, hence the longer delay.
   const focusScroll = (input: any) => {
     if (!input || !formScrollRef.current) return;
-    const delay = Platform.OS === 'android' ? 140 : 40;
+    const delay = Platform.OS === 'android' ? 120 : 40;
     setTimeout(() => {
       input.measureLayout(
         formScrollRef.current as any,
@@ -94,6 +87,7 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
   };
 
   const titleInputRef = useRef<any>(null);
+  const onModalShow = useModalAutoFocus(titleInputRef, visible, !eventToEdit);
   const locationInputRef = useRef<any>(null);
   const meetingLinkInputRef = useRef<any>(null);
   const notesInputRef = useRef<any>(null);
@@ -250,26 +244,24 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
   })();
 
   return (
-    <Modal
+    <KeyboardModalSheet
+      variant="sheet"
       visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
+      onClose={onClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0, 0, 0, 0.5)"
     >
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={styles.modalOverlay}>
-          <TouchableWithoutFeedback>
-            <View
-              style={[
-                styles.modalContent,
-                {
-                  maxHeight: isKeyboardVisible
-                    ? Math.max(320, screenHeight - keyboardHeight - (Platform.OS === 'ios' ? 44 : 28))
-                    : '90%',
-                  marginBottom: keyboardHeight,
-                },
-              ]}
-            >
+      <View
+        style={[
+          styles.modalContent,
+          {
+            width: '100%',
+            maxHeight: '100%',
+            flexShrink: 1,
+            paddingBottom: 0,
+          },
+        ]}
+      >
               {/* Drag Handle in Violet */}
               <View style={styles.modalDragHandle} />
 
@@ -287,7 +279,7 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
                 ref={formScrollRef}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{ paddingBottom: isKeyboardVisible ? 140 : 40 }}
+                contentContainerStyle={{ paddingBottom: 24 }}
               >
                 <View style={styles.modalForm}>
                   {/* Type Selector: Reminder / Meeting / Appointment */}
@@ -334,7 +326,6 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
                       onChangeText={setTitle}
                       ref={titleInputRef}
                       onFocus={() => focusScroll(titleInputRef.current)}
-                      autoFocus={!eventToEdit}
                     />
                   </View>
 
@@ -565,12 +556,10 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
                     </TouchableOpacity>
                   </View>
                 </View>
+                <KeyboardBottomInset closedPadding={24} openedPadding={12} />
               </ScrollView>
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 

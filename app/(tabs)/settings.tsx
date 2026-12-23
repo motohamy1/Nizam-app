@@ -1,11 +1,11 @@
 import { StatusBar } from 'expo-status-bar';
 import ScreenBackground from '@/components/ScreenBackground';
 import React from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TouchableWithoutFeedback, Switch, Platform, Modal, TextInput, Alert, Image, ActivityIndicator, KeyboardAvoidingView } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { View, Text, ScrollView, TouchableOpacity, TouchableWithoutFeedback, Switch, Platform, Modal, TextInput, Alert, Image, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import useTheme from '@/hooks/useTheme';
+import { BAR_WIDGET_COLOR, COLOR_DARK_PURPLE } from '@/components/home/HomeTopWidget';
 import { createSettingsStyles } from '@/assets/styles/settings.styles';
 import { api } from '@/convex/_generated/api';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
@@ -20,8 +20,8 @@ import ScreenGuide from '@/components/ScreenGuide';
 import type { GuideTip } from '@/components/ScreenGuide';
 import { getNotificationSound, setNotificationSound, SOUND_META, NotificationSound } from '@/utils/soundPreferences';
 import { updateNotificationSoundPreference } from '@/utils/notifications';
-import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import ScreenTopWidget from '@/components/ScreenTopWidget';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 
 const Settings = () => {
   const { colors, isDarkMode, toggleDarkMode } = useTheme();
@@ -29,7 +29,6 @@ const Settings = () => {
   const { t, isArabic } = useTranslation(language);
   const styles = createSettingsStyles(colors, isArabic);
   const router = useRouter();
-  const { keyboardHeight } = useKeyboard();
   const { showGuide, dismissGuide } = useScreenGuide('settings');
 
   const settingsTips: GuideTip[] = isArabic ? [
@@ -184,20 +183,24 @@ const Settings = () => {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
-      <StatusBar style={colors.statusBarStyle === "light-content" ? "light" : "dark"} />
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={[styles.scrollContent, { paddingTop: 4 }]} showsVerticalScrollIndicator={false}>
-          <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
-            <Animated.View entering={FadeInDown.duration(500)} style={[styles.header, { paddingTop: 4, paddingBottom: 4 }]}>
-              <Text style={[styles.headerTitle, isArabic && { textAlign: 'right' }]}>
+      <StatusBar style="dark" />
+      <View style={styles.safeArea}>
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <ScreenTopWidget
+            backgroundColor={BAR_WIDGET_COLOR}
+            showTexture={false}
+            bottomPadding={18}
+            overscrollFill
+            style={{ marginHorizontal: -16, marginBottom: 24 }}
+          >
+            <Animated.View entering={FadeInDown.duration(500)} style={[styles.header, { paddingTop: 2, paddingBottom: 10 }]}>
+              <Text style={[styles.headerTitle, { color: COLOR_DARK_PURPLE }, isArabic && { textAlign: 'right' }]}>
                 {t.settings}
               </Text>
             </Animated.View>
-          </AnimatedWavyHeader>
 
-          {/* Profile Section */}
-          <Animated.View entering={FadeInUp.duration(600).delay(100)} style={styles.profileOuter}>
-            <View style={styles.profileInner}>
+            {/* Profile Section */}
+            <Animated.View entering={FadeInUp.duration(600).delay(100)} style={{ paddingHorizontal: 20, paddingTop: 4 }}>
               <View style={styles.profileRow}>
                 <TouchableOpacity 
                   style={styles.avatarContainer}
@@ -205,89 +208,123 @@ const Settings = () => {
                   disabled={isUploading}
                 >
                   {isUploading ? (
-                    <ActivityIndicator color={colors.primary} />
+                    <ActivityIndicator color={COLOR_DARK_PURPLE} />
                   ) : userSettings?.profilePictureUrl ? (
-                    <Image source={{ uri: userSettings.profilePictureUrl }} style={styles.avatar} />
+                    <Image
+                      source={{ uri: userSettings.profilePictureUrl }}
+                      style={[styles.avatar, { borderColor: 'rgba(24, 4, 43, 0.22)' }]}
+                    />
                   ) : (
-                    <View style={[styles.avatar, { justifyContent: 'center', alignItems: 'center' }]}>
-                      <Ionicons name="person" size={36} color={colors.primary} />
+                    <View
+                      style={[
+                        styles.avatar,
+                        {
+                          justifyContent: 'center',
+                          alignItems: 'center',
+                          backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                          borderColor: 'rgba(24, 4, 43, 0.14)',
+                        },
+                      ]}
+                    >
+                      <Ionicons name="person" size={36} color={COLOR_DARK_PURPLE} />
                     </View>
                   )}
-                  <View style={styles.avatarEditButton}>
-                    <Ionicons name="camera" size={14} color={colors.primaryText} />
+                  <View
+                    style={[
+                      styles.avatarEditButton,
+                      { backgroundColor: COLOR_DARK_PURPLE, borderColor: BAR_WIDGET_COLOR },
+                    ]}
+                  >
+                    <Ionicons name="camera" size={14} color="#FFFFFF" />
                   </View>
                 </TouchableOpacity>
                 <View style={[styles.profileInfo, isArabic && { alignItems: 'flex-end' }]}>
-                  <Text style={styles.profileName}>
+                  <Text style={[styles.profileName, { color: COLOR_DARK_PURPLE }]}>
                     {isAnonymous ? t.guest : (userSettings?.name || '...')}
                   </Text>
-                  <Text style={styles.profileEmail}>
+                  <Text style={[styles.profileEmail, { color: 'rgba(24, 4, 43, 0.72)' }]}>
                     {isAnonymous ? t.signInToSync : (userSettings?.email || '...')}
                   </Text>
                 </View>
                 {isAnonymous ? (
-                  <TouchableOpacity style={styles.profileEditBtn} onPress={() => router.push('/auth')}>
-                    <Ionicons name={isArabic ? "log-in" : "log-in-outline"} size={24} color={colors.primary} />
+                  <TouchableOpacity
+                    style={[
+                      styles.profileEditBtn,
+                      {
+                        backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                        borderColor: 'rgba(24, 4, 43, 0.14)',
+                      },
+                    ]}
+                    onPress={() => router.push('/auth')}
+                  >
+                    <Ionicons name={isArabic ? "log-in" : "log-in-outline"} size={24} color={COLOR_DARK_PURPLE} />
                   </TouchableOpacity>
                 ) : (
-                  <TouchableOpacity style={styles.profileEditBtn} onPress={() => setIsEditModalVisible(true)}>
-                    <Ionicons name="create-outline" size={20} color={colors.primary} />
+                  <TouchableOpacity
+                    style={[
+                      styles.profileEditBtn,
+                      {
+                        backgroundColor: 'rgba(24, 4, 43, 0.08)',
+                        borderColor: 'rgba(24, 4, 43, 0.14)',
+                      },
+                    ]}
+                    onPress={() => setIsEditModalVisible(true)}
+                  >
+                    <Ionicons name="create-outline" size={20} color={COLOR_DARK_PURPLE} />
                   </TouchableOpacity>
                 )}
               </View>
-            </View>
-          </Animated.View>
+            </Animated.View>
+          </ScreenTopWidget>
 
           {/* Profile Edit Modal */}
-          <Modal visible={isEditModalVisible} transparent animationType="slide" onRequestClose={() => setIsEditModalVisible(false)}>
-            <TouchableWithoutFeedback onPress={() => setIsEditModalVisible(false)}>
-              <View style={styles.modalOverlay}>
-                <View 
-                  style={[
-                    styles.modalContent,
-                    keyboardHeight > 0 && { marginBottom: Math.min(keyboardHeight, 140) }
-                  ]} 
-                  onStartShouldSetResponder={() => true}
-                >
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Edit Profile</Text>
-                  <TouchableOpacity onPress={() => setIsEditModalVisible(false)}>
-                    <Ionicons name="close" size={24} color={colors.text} />
-                  </TouchableOpacity>
-                </View>
-                
-                <View style={styles.modalBody}>
-                  <Text style={styles.inputLabel}>Display Name</Text>
-                  <TextInput 
-                    style={styles.textInput} 
-                    value={editName} 
-                    onChangeText={setEditName}
-                    placeholder="Enter your name"
-                    placeholderTextColor={colors.textMuted}
-                  />
-                  
-                  <Text style={styles.inputLabel}>Email Address</Text>
-                  <TextInput 
-                    style={styles.textInput} 
-                    value={editEmail} 
-                    onChangeText={setEditEmail}
-                    placeholder="Enter your email"
-                    placeholderTextColor={colors.textMuted}
-                    autoCapitalize="none"
-                    keyboardType="email-address"
-                  />
-                  
-                  <TouchableOpacity style={styles.saveButton} onPress={handleUpdateProfile}>
-                    <Text style={styles.saveButtonText}>Save Changes</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.cancelButton} onPress={() => setIsEditModalVisible(false)}>
-                    <Text style={styles.cancelButtonText}>Cancel</Text>
-                  </TouchableOpacity>
-                </View>
-                </View>
+          <KeyboardModalSheet
+            variant="sheet"
+            visible={isEditModalVisible}
+            onClose={() => setIsEditModalVisible(false)}
+          >
+            <View style={[styles.modalContent, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Edit Profile</Text>
+                <TouchableOpacity onPress={() => setIsEditModalVisible(false)}>
+                  <Ionicons name="close" size={24} color={colors.text} />
+                </TouchableOpacity>
               </View>
-            </TouchableWithoutFeedback>
-          </Modal>
+
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <KeyboardBottomInset closedPadding={24} openedPadding={16}>
+                  <View style={styles.modalBody}>
+                    <Text style={styles.inputLabel}>Display Name</Text>
+                    <TextInput 
+                      style={styles.textInput} 
+                      value={editName} 
+                      onChangeText={setEditName}
+                      placeholder="Enter your name"
+                      placeholderTextColor={colors.textMuted}
+                    />
+                    
+                    <Text style={styles.inputLabel}>Email Address</Text>
+                    <TextInput 
+                      style={styles.textInput} 
+                      value={editEmail} 
+                      onChangeText={setEditEmail}
+                      placeholder="Enter your email"
+                      placeholderTextColor={colors.textMuted}
+                      autoCapitalize="none"
+                      keyboardType="email-address"
+                    />
+                    
+                    <TouchableOpacity style={styles.saveButton} onPress={handleUpdateProfile}>
+                      <Text style={styles.saveButtonText}>Save Changes</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.cancelButton} onPress={() => setIsEditModalVisible(false)}>
+                      <Text style={styles.cancelButtonText}>Cancel</Text>
+                    </TouchableOpacity>
+                  </View>
+                </KeyboardBottomInset>
+              </ScrollView>
+            </View>
+          </KeyboardModalSheet>
 
           {/* Sound Selection Modal */}
           <Modal visible={isSoundModalVisible} animationType="slide" transparent onRequestClose={() => setIsSoundModalVisible(false)}>
@@ -435,7 +472,7 @@ const Settings = () => {
 
           <Text style={styles.versionText}>VERSION 1.0.4 (BETA)</Text>
         </ScrollView>
-      </SafeAreaView>
+      </View>
 
       <ScreenGuide visible={showGuide} tips={settingsTips} onDismiss={dismissGuide} isArabic={isArabic} />
     </View>

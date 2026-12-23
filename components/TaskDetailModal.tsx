@@ -13,9 +13,9 @@ import { useSubtaskTimerNotifications } from '@/hooks/useSubtaskTimerNotificatio
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, LayoutAnimation, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, TouchableWithoutFeedback, View, useWindowDimensions, type ScrollViewInstance, type TextInputInstance } from 'react-native';
+import { ActivityIndicator, Alert, LayoutAnimation, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import { KeyboardBottomInset, KeyboardController, KeyboardModalSheet } from '@/components/keyboard';
 import { InlineTimerPicker } from './InlineTimerPicker';
 import UniversalLinkPickerModal, { UniversalLinkSelection } from './UniversalLinkPickerModal';
 import SmartHashtagModal, { MatchedEntity } from './SmartHashtagModal';
@@ -39,8 +39,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
   const { colors, isDarkMode } = useTheme();
   const { userId, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const { height: screenHeight } = useWindowDimensions();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const convex = useConvex();
 
   // --- Task Nesting (Back Stack) ---
@@ -433,14 +431,14 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
     if (currentTodoId) {
       if (!editText.trim()) {
         setEditText(todo?.text || "");
-        Keyboard.dismiss();
+        KeyboardController.dismiss();
         return;
       }
       if (editText !== todo?.text) {
         updateTodo({ id: currentTodoId, text: editText.trim() });
         import('@/utils/notifications').then(n => n.updateTimerNotificationText(currentTodoId, editText.trim(), false, isArabic ? 'ar' : 'en'));
       }
-      Keyboard.dismiss();
+      KeyboardController.dismiss();
     }
   };
 
@@ -703,31 +701,19 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleBack} statusBarTranslucent={true}>
-      <View style={styles.overlay}>
-        <TouchableWithoutFeedback onPress={handleBack}>
-          <View style={StyleSheet.absoluteFill} />
-        </TouchableWithoutFeedback>
-        <View 
-          style={[
-            styles.container, 
-            { 
-              backgroundColor: colors.bg,
-              // Both platforms must lift the sheet above the keyboard. On iOS
-              // the window never resizes; on Android the translucent status
-              // bar (statusBarTranslucent) disables the Modal window's
-              // adjustResize, so the keyboard would otherwise overlay the
-              // sheet and bury the subtasks input at the bottom.
-              marginBottom: keyboardHeight,
-              height: isKeyboardVisible 
-                ? Math.max(300, screenHeight - keyboardHeight - 44) 
-                : '92%',
-              maxHeight: isKeyboardVisible 
-                ? Math.max(300, screenHeight - keyboardHeight - 44) 
-                : '92%',
-            }
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={handleBack}
+      backdropColor="rgba(0, 0, 0, 0.5)"
+      closedTopRatio={0.08}
+    >
+      <View
+        style={[
+          styles.container,
+          { backgroundColor: colors.bg },
+        ]}
+      >
             {/* Header */}
            <View style={[styles.header, { borderBottomColor: colors.border + '40' }]}>
             <TouchableOpacity onPress={handleBack} style={styles.headerIcon}>
@@ -793,7 +779,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                   style={[styles.titleInput, { color: colors.text, textAlign: isArabic ? 'right' : 'left', textAlignVertical: 'top' }]}
                   value={editText}
                   onChangeText={setEditText}
-                  blurOnSubmit={true}
                   onBlur={saveText}
                   multiline
                   scrollEnabled={true}
@@ -1423,11 +1408,16 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                           onChangeText={setNewCheckItem}
                           onSubmitEditing={handleAddCheckItem}
                           autoFocus
-                          onFocus={() => { setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), Platform.OS === 'ios' ? 150 : 400); }}
-                          onBlur={() => { if (!newCheckItem.trim()) setIsAddingCheck(false); }}
+                          onFocus={() => { setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), Platform.OS === 'ios' ? 150 : 250); }}
                         />
                         <TouchableOpacity onPress={handleAddCheckItem}>
                           <Ionicons name="arrow-up-circle" size={26} color={newCheckItem.trim() ? projectColor : colors.textMuted} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => { setNewCheckItem(''); setIsAddingCheck(false); }}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <Ionicons name="close-outline" size={22} color={colors.textMuted} />
                         </TouchableOpacity>
                       </View>
                     ) : (
@@ -1528,11 +1518,10 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                         style={[styles.addSubtaskInput, { color: colors.text, minHeight: 40, paddingVertical: Platform.OS === 'ios' ? 8 : 4 }, isArabic && { textAlign: 'right' }]}
                         placeholder={isArabic ? "إضافة مهمة فرعية..." : "Add a subtask..."}
                         placeholderTextColor={isDarkMode ? colors.surfaceText + '40' : colors.text + '40'}
-                        multiline={true}
-                        blurOnSubmit={true}
-                        scrollEnabled={false}
+                        returnKeyType="done"
+                        submitBehavior="submit"
                         ref={subtaskInputRef}
-                      value={newSubtaskText}
+                        value={newSubtaskText}
                         onChangeText={setNewSubtaskText}
                         onFocus={() => { setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), Platform.OS === 'ios' ? 150 : 400); }}
                         onSubmitEditing={() => {
@@ -1601,7 +1590,11 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
           )}
 
           {/* Bottom Action */}
-          <View style={[styles.footer, { borderTopColor: colors.border + '40', backgroundColor: colors.bg }]}>
+          <KeyboardBottomInset
+            closedPadding={14}
+            openedPadding={10}
+            style={[styles.footer, { borderTopColor: colors.border + '40', backgroundColor: colors.bg }]}
+          >
             <TouchableOpacity 
               style={[
                 styles.doneButton, 
@@ -1619,7 +1612,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
             >
               <Text style={[styles.doneButtonText, { color: doneButtonTextColor, fontWeight: '800' }]}>{isArabic ? "تم" : "Done"}</Text>
             </TouchableOpacity>
-          </View>
+          </KeyboardBottomInset>
 
           <UniversalLinkPickerModal
             visible={isProjectModalVisible}
@@ -1662,18 +1655,15 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
             }}
           />
         </View>
-      </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'flex-end',
-  },
   container: {
+    flex: 1,
+    width: '100%',
+    maxHeight: '100%',
     borderTopLeftRadius: 32,
     borderTopRightRadius: 32,
     overflow: 'hidden',

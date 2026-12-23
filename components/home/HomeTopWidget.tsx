@@ -66,7 +66,7 @@ export const HomeTopWidget: React.FC<HomeTopWidgetProps> = ({
         style={[
           styles.container,
           {
-            paddingTop: insets.top > 0 ? insets.top + 2 : 4,
+            paddingTop: insets.top > 0 ? insets.top + 4 : 8,
           },
         ]}
       >
@@ -90,7 +90,7 @@ export const HomeTopWidget: React.FC<HomeTopWidgetProps> = ({
         </View>
 
         <View style={styles.innerContent}>
-          {/* Top Row aligned with the pinned LiquidNotchHeader centered in the middle */}
+          {/* Top Row aligned with the centered FuzzyBotTabSwitcher */}
           <View style={[styles.topRow, isArabic && styles.rowRtl]}>
             <TouchableOpacity
               activeOpacity={0.82}
@@ -172,11 +172,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
   },
   topRow: {
-    height: 40,
+    height: 46,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
-    marginBottom: 8,
+    marginBottom: 10,
   },
   rowRtl: {
     flexDirection: "row-reverse",

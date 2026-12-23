@@ -1,20 +1,18 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Modal,
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  Pressable,
   StyleSheet,
   Platform,
   ScrollView,
-  LayoutAnimation,
-  UIManager,
-  Keyboard,
-  KeyboardEvent,
-  Animated,
 } from 'react-native';
+import {
+  KeyboardController,
+  KeyboardModalSheet,
+  useModalAutoFocus,
+} from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -25,10 +23,6 @@ import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useTranslation } from '@/utils/i18n';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 type ActiveOptionType = 'date' | 'timer' | 'priority' | 'project' | 'goal' | 'subtasks' | null;
 
@@ -58,77 +52,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
   const { t } = useTranslation(language);
   const inputRef = useRef<any>(null);
   const subtaskInputRef = useRef<any>(null);
-  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Dedicated keyboard event listeners for rock-solid keyboard avoidance on iOS & Android
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const keyboardHeightAnim = useRef(new Animated.Value(0)).current;
-
-  const focusMainInput = () => {
-    if (focusTimerRef.current) {
-      clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = null;
-    }
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    focusTimerRef.current = setTimeout(() => {
-      if (!inputRef.current?.isFocused?.()) {
-        inputRef.current?.focus();
-      }
-    }, 120);
-  };
-
-  useEffect(() => {
-    const handleKeyboardShow = (event: KeyboardEvent) => {
-      const height = event?.endCoordinates?.height ?? 0;
-      if (height > 0) {
-        setKeyboardHeight(height);
-        if (Platform.OS === 'ios' && event.duration && event.duration > 0) {
-          Animated.timing(keyboardHeightAnim, {
-            toValue: height,
-            duration: event.duration,
-            useNativeDriver: false,
-          }).start();
-        } else {
-          keyboardHeightAnim.setValue(height);
-        }
-      }
-    };
-
-    const handleKeyboardHide = (event?: KeyboardEvent) => {
-      setKeyboardHeight(0);
-      if (Platform.OS === 'ios' && event?.duration && event.duration > 0) {
-        Animated.timing(keyboardHeightAnim, {
-          toValue: 0,
-          duration: event.duration,
-          useNativeDriver: false,
-        }).start();
-      } else {
-        keyboardHeightAnim.setValue(0);
-      }
-    };
-
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-
-    const subscriptions = [
-      Keyboard.addListener(showEvent, handleKeyboardShow),
-      Keyboard.addListener(hideEvent, handleKeyboardHide),
-    ];
-
-    if (Platform.OS === 'ios') {
-      subscriptions.push(
-        Keyboard.addListener('keyboardDidShow', handleKeyboardShow),
-        Keyboard.addListener('keyboardDidHide', handleKeyboardHide),
-        Keyboard.addListener('keyboardWillChangeFrame', handleKeyboardShow)
-      );
-    }
-
-    return () => {
-      subscriptions.forEach((sub) => sub.remove());
-    };
-  }, []);
+  const onModalShow = useModalAutoFocus(inputRef, visible);
 
   // Mutations
   const addTodoMutation = useOfflineMutation(api.todos.addTodo, 'todos:addTodo');
@@ -228,17 +152,6 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
       setNewSubtaskText('');
       setActiveOption(null);
       setIsSubmitting(false);
-
-      focusMainInput();
-      return () => {
-        if (focusTimerRef.current) {
-          clearTimeout(focusTimerRef.current);
-          focusTimerRef.current = null;
-        }
-      };
-    } else {
-      setKeyboardHeight(0);
-      keyboardHeightAnim.setValue(0);
     }
   }, [visible, initialDate, defaultProjectId]);
 
@@ -287,7 +200,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
     const trimmedTitle = title.trim();
     if (!trimmedTitle || !userId || isSubmitting) return;
 
-    Keyboard.dismiss();
+    KeyboardController.dismiss();
 
     try {
       setIsSubmitting(true);
@@ -330,7 +243,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
   };
 
   const handleClose = () => {
-    Keyboard.dismiss();
+    KeyboardController.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setActiveOption(null);
     onClose();
@@ -389,43 +302,25 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
     selectedCategoryId || selectedSubCategoryId || selectedProjectId
   );
 
-  const baseBottomMargin = Math.max(insets.bottom, 16);
-  const extraOffset = Platform.OS === 'ios' ? 8 : 12;
-
-  const animatedBottomMargin = keyboardHeightAnim.interpolate({
-    inputRange: [0, 50, 1000],
-    outputRange: [baseBottomMargin, 50 + extraOffset, 1000 + extraOffset],
-    extrapolate: 'clamp',
-  });
-
   if (!visible) return null;
 
   return (
-    <Modal
+    <KeyboardModalSheet
+      variant="floating"
       visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={handleClose}
-      onShow={focusMainInput}
-      statusBarTranslucent={true}
+      onClose={handleClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0, 0, 0, 0.45)"
+      floatingGap={10}
+      horizontalPadding={16}
     >
-      <View style={styles.overlay}>
-        {/* Backdrop tap to dismiss */}
-        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
-
-        {/* Floating Card Stack: Sits right on top of keyboard via Animated.View */}
-        <Animated.View
-          style={[
-            styles.floatingContainer,
-            { marginBottom: animatedBottomMargin },
-          ]}
-        >
-          <View>
-          {/* ======================================================== */}
-          {/* OPTION POP-UP: Animated panel above the main capsule */}
-          {/* ======================================================== */}
-          {activeOption && (
-            <View style={styles.popupCard}>
+      {/* Floating Card Stack: Sits right on top of keyboard via UI-thread padding */}
+      <View style={styles.floatingContainer}>
+        {/* ======================================================== */}
+        {/* OPTION POP-UP: Panel above the main capsule              */}
+        {/* ======================================================== */}
+        {activeOption && (
+          <View style={styles.popupCard}>
               {/* Pop-up Header */}
               <View style={[styles.popupHeader, isArabic && styles.rowRtl]}>
                 <View style={[styles.popupHeaderLeft, isArabic && styles.rowRtl]}>
@@ -470,7 +365,11 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
               </View>
 
               {/* Pop-up Body Content */}
-              <View style={styles.popupBody}>
+              <ScrollView
+                style={styles.popupBody}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
                 {/* 1. DATE PICKER OPTION */}
                 {activeOption === 'date' && (
                   <View style={[styles.chipsWrap, isArabic && styles.rowRtl]}>
@@ -1174,7 +1073,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                     </View>
                   </View>
                 )}
-              </View>
+              </ScrollView>
             </View>
           )}
 
@@ -1185,7 +1084,6 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
             {/* Top: Task Title Text Input */}
             <TextInput
               ref={inputRef}
-              autoFocus={visible}
               value={title}
               onChangeText={setTitle}
               placeholder={isArabic ? 'ما الذي تريد إنجازه؟' : 'What needs doing?'}
@@ -1351,40 +1249,35 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
               </TouchableOpacity>
             </View>
           </View>
-          </View>
-        </Animated.View>
-
-        {/* Custom Date Picker Modal */}
-        {showDatePicker && (
-          <DateTimePicker
-            value={new Date(selectedDate)}
-            mode="date"
-            display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-            onChange={(event, date) => {
-              setShowDatePicker(Platform.OS === 'ios');
-              if (date && (Platform.OS === 'ios' || event.type === 'set')) {
-                setSelectedDate(startOfDay(date.getTime()));
-                toggleOption(null);
-              }
-            }}
-          />
-        )}
       </View>
-    </Modal>
+
+      {/* Custom Date Picker Modal */}
+      {showDatePicker && (
+        <DateTimePicker
+          value={new Date(selectedDate)}
+          mode="date"
+          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+          onChange={(event, date) => {
+            setShowDatePicker(Platform.OS === 'ios');
+            if (date && (Platform.OS === 'ios' || event.type === 'set')) {
+              setSelectedDate(startOfDay(date.getTime()));
+              toggleOption(null);
+            }
+          }}
+        />
+      )}
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-  },
   floatingContainer: {
-    marginHorizontal: 16,
-    width: undefined,
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
   },
   popupCard: {
+    flexShrink: 1,
     backgroundColor: '#1E1F25',
     borderRadius: 20,
     borderWidth: 1,
@@ -1422,6 +1315,7 @@ const styles = StyleSheet.create({
   },
   popupBody: {
     width: '100%',
+    flexShrink: 1,
   },
   chipsWrap: {
     flexDirection: 'row',
@@ -1630,7 +1524,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#FFFFFF',
     minHeight: 38,
-    maxHeight: 90,
+    maxHeight: 140,
     textAlignVertical: 'top',
     padding: 0,
     marginBottom: 10,

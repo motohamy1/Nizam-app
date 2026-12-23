@@ -1,20 +1,17 @@
 import React, { useState } from 'react';
 import {
-  Modal,
   View,
   Text,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   StyleSheet,
   TextInput,
   Platform,
   ScrollView,
-  useWindowDimensions,
 } from 'react-native';
 import useTheme from '@/hooks/useTheme';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import { KeyboardModalSheet } from '@/components/keyboard';
 
 interface TimerModalProps {
   visible: boolean;
@@ -30,9 +27,7 @@ const MODAL_PURPLE_LINE = 'rgba(142, 44, 172, 0.35)';
 const MODAL_CORAL_ACCENT = '#AFE607';
 
 const TimerModal: React.FC<TimerModalProps> = ({ visible, onClose, onSave, initialDate }) => {
-  const { colors, isDarkMode } = useTheme();
-  const { height: screenHeight } = useWindowDimensions();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
+  const { isDarkMode } = useTheme();
   const [hours, setHours] = useState('0');
   const [minutes, setMinutes] = useState('0');
   const [dueDate, setDueDate] = useState<Date | null>(null);
@@ -60,29 +55,30 @@ const TimerModal: React.FC<TimerModalProps> = ({ visible, onClose, onSave, initi
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={[styles.overlay, { backgroundColor: 'rgba(0, 0, 0, 0.65)' }]}>
-          <TouchableWithoutFeedback>
-            <View
-              style={[
-                styles.modalContainer,
-                {
-                  backgroundColor: MODAL_PURPLE_BG,
-                  borderWidth: 2,
-                  borderColor: MODAL_PURPLE_BORDER,
-                  shadowColor: '#8E2CAC',
-                  marginBottom: keyboardHeight > 0 ? Math.min(keyboardHeight, 180) : 0,
-                  maxHeight: isKeyboardVisible ? Math.max(300, screenHeight - keyboardHeight - 40) : '85%',
-                },
-              ]}
-            >
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{ alignItems: 'center', paddingBottom: isKeyboardVisible ? 20 : 0 }}
-                style={{ width: '100%' }}
-              >
+    <KeyboardModalSheet
+      variant="dialog"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0, 0, 0, 0.65)"
+      horizontalPadding={24}
+    >
+      <View
+        style={[
+          styles.modalContainer,
+          {
+            backgroundColor: MODAL_PURPLE_BG,
+            borderWidth: 2,
+            borderColor: MODAL_PURPLE_BORDER,
+            shadowColor: '#8E2CAC',
+          },
+        ]}
+      >
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ alignItems: 'center' }}
+          style={{ width: '100%' }}
+        >
                 <Text style={[styles.title, { color: '#FFFFFF' }]}>Set timer & deadline</Text>
                 
                 <Text style={[styles.sectionTitle, { color: 'rgba(255, 255, 255, 0.70)' }]}>Duration</Text>
@@ -198,24 +194,17 @@ const TimerModal: React.FC<TimerModalProps> = ({ visible, onClose, onSave, initi
                     <Text style={[styles.buttonText, { color: '#14081E' }]}>Save settings</Text>
                   </TouchableOpacity>
                 </View>
-              </ScrollView>
-            </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+        </ScrollView>
+      </View>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
   modalContainer: {
     width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
     borderRadius: 24,
     padding: 24,
     shadowOffset: { width: 0, height: 10 },

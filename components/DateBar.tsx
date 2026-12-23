@@ -5,13 +5,10 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, LayoutAnimation, NativeScrollEvent, NativeSyntheticEvent, Platform, StyleSheet, Text, UIManager, View } from 'react-native';
+import { FlatList, LayoutAnimation, NativeScrollEvent, NativeSyntheticEvent, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, FadeInDown } from 'react-native-reanimated';
 import LivePress from './LivePress';
 
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 interface DateBarProps {
   selectedDate: number;

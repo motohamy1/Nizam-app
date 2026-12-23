@@ -180,13 +180,7 @@ const TodoInput: React.FC<TodoInputProps> = ({ initialDate, projectId, onFocus }
             onChangeText={setNewTodo}
             onSubmitEditing={handleAddTodo}
             onFocus={onFocus}
-            onBlur={() => {
-              if (!newTodo.trim() && !timerDuration && pendingSubtasks.length === 0) setIsAdding(false);
-            }}
             placeholderTextColor={colors.surfaceText + '70'}
-            multiline={true}
-            blurOnSubmit={true}
-            scrollEnabled={false}
             autoFocus
             returnKeyType="done"
           />
@@ -280,9 +274,7 @@ const TodoInput: React.FC<TodoInputProps> = ({ initialDate, projectId, onFocus }
             style={[homeStyles.addInput, { flex: 1, paddingVertical: Platform.OS === 'ios' ? 8 : 4, minHeight: 40, fontSize: 16, fontWeight: '500' }, isArabic && { textAlign: 'right' }]}
             placeholder={isArabic ? "...إضافة مهمة فرعية" : "Add a sub-task..."}
             placeholderTextColor={colors.surfaceText + '70'}
-            multiline={true}
-            blurOnSubmit={true}
-            scrollEnabled={false}
+            returnKeyType="done"
             value={newSubtaskText}
             onChangeText={setNewSubtaskText}
             onFocus={onFocus}

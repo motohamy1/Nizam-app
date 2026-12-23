@@ -7,16 +7,15 @@ import { View,
   StyleSheet,
   Modal,
   TextInput,
-  KeyboardAvoidingView,
   Platform,
   Dimensions,
   useWindowDimensions,
   Alert,
   PanResponder, type ScrollViewInstance } from 'react-native';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Id } from '@/convex/_generated/dataModel';
 import useTheme from '@/hooks/useTheme';
-import { useKeyboard } from '@/hooks/useKeyboard';
 import LivePress from '@/components/LivePress';
 import Reanimated, { FadeInDown, FadeIn, FadeOut } from 'react-native-reanimated';
 import { BentoTimeline, BentoItem } from '@/components/timeline/BentoTimeline';
@@ -131,13 +130,7 @@ const KIND_CONFIG: Record<string, { labelEn: string; labelAr: string; icon: stri
   drift: { labelEn: 'Drift', labelAr: 'تشتت', icon: 'hourglass-outline', defaultColor: '#FB7185' },
 };
 
-type ZoomLevel = 'compact' | 'standard' | 'detailed';
-
-const ZOOM_CONFIG: Record<ZoomLevel, { hourHeight: number; labelEn: string; labelAr: string }> = {
-  compact: { hourHeight: 52, labelEn: 'Compact', labelAr: 'مضغوط' },
-  standard: { hourHeight: 80, labelEn: 'Standard', labelAr: 'قياسي' },
-  detailed: { hourHeight: 120, labelEn: 'Detailed', labelAr: 'تفصيلي' },
-};
+const DETAILED_HOUR_HEIGHT = 120;
 
 const DURATION_PRESETS = [15, 30, 45, 60, 90, 120];
 
@@ -180,7 +173,6 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   const totalMinutes = win.lengthMinutes;
   const totalHours = Math.ceil(totalMinutes / 60);
   const isView = mode === 'view';
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const { height: screenHeight } = useWindowDimensions();
   const timelineScrollRef = useRef<ScrollViewInstance>(null);
 
@@ -207,9 +199,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     };
   }, [year, month, day, locationConfig, showPrayers]);
 
-  // Zoom state
-  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>('standard');
-  const hourHeight = ZOOM_CONFIG[zoomLevel].hourHeight;
+  const hourHeight = DETAILED_HOUR_HEIGHT;
   const minuteHeight = hourHeight / 60;
   const totalTimelineHeight = totalHours * hourHeight;
 
@@ -820,37 +810,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         ) : null}
       </View>
 
-      {/* ─── Timeline Controls Bar (Row 2: Zoom Switcher & Hint) ─── */}
       <View style={[styles.headerControlsRow, isArabic && { flexDirection: 'row-reverse' }]}>
-        {/* Zoom Level Switcher */}
-        <View style={[styles.zoomControlBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          {(['compact', 'standard', 'detailed'] as const).map((lvl) => {
-            const active = zoomLevel === lvl;
-            return (
-              <TouchableOpacity
-                key={lvl}
-                style={[
-                  styles.zoomTab,
-                  active && { backgroundColor: colors.primary + '20', borderColor: colors.primary },
-                ]}
-                onPress={() => setZoomLevel(lvl)}
-                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-              >
-                <Text
-                  style={[
-                    styles.zoomTabText,
-                    { color: active ? colors.primary : colors.textMuted },
-                  ]}
-                >
-                  {isArabic ? ZOOM_CONFIG[lvl].labelAr : ZOOM_CONFIG[lvl].labelEn}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* Tap Hint */}
-        <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+        <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 5, flexShrink: 1 }}>
           <Ionicons name="finger-print-outline" size={12} color={colors.primary} />
           <Text style={[styles.hintText, { color: colors.textMuted }]} numberOfLines={1}>
             {isView
@@ -1211,8 +1172,9 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
 
               const colWidthPercent = 100 / item.totalCols;
               const offsetPercent = item.colIndex * colWidthPercent;
-              const gap = item.totalCols > 1 ? 1.5 : 0;
+              const gap = item.totalCols > 1 ? 2 : 0;
               const isCompactCol = item.totalCols >= 2;
+              const isTallBlock = item.height >= 54;
 
               const isLog = item.source === 'activityLog';
               const isHighlighted = Boolean(highlightedItemId && item.id === highlightedItemId);
@@ -1240,8 +1202,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                       borderLeftWidth: isArabic ? (isHighlighted ? 2 : 1) : (isCompactCol ? 3 : 4),
                       borderRightWidth: isArabic ? (isCompactCol ? 3 : 4) : (isHighlighted ? 2 : 1),
                       borderRightColor: isArabic ? nodeColor : (isHighlighted ? '#A78BFA' : nodeColor + '65'),
-                      paddingHorizontal: isCompactCol ? 5 : 8,
-                      paddingVertical: isCompactCol ? 2 : 4,
+                      paddingHorizontal: isCompactCol ? 6 : 8,
+                      paddingVertical: isTallBlock ? 6 : (isCompactCol ? 3 : 4),
                     },
                     isArabic
                       ? {
@@ -1258,7 +1220,10 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                     <TaskBlockParticles task={item.rawItem} />
                   ) : null}
                   <LivePress
-                    style={styles.eventCardContent}
+                    style={[
+                      styles.eventCardContent,
+                      isTallBlock && { justifyContent: 'flex-start' },
+                    ]}
                     onPress={() => {
                       if (item.source === 'activityLog' && item.rawItem && onPressActivityLog) {
                         Haptics.selectionAsync();
@@ -1299,74 +1264,126 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                     }}
                     pressScale={0.98}
                   >
-                    <View style={[styles.eventHeaderRow, isArabic && { flexDirection: 'row-reverse' }]}>
-                      <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: isCompactCol ? 3 : 5, flex: 1 }}>
-                        <View style={[styles.kindDot, { backgroundColor: nodeColor, width: isCompactCol ? 5 : 6, height: isCompactCol ? 5 : 6 }]} />
+                    <View style={[styles.eventHeaderRow, isArabic && { flexDirection: 'row-reverse' }, isCompactCol && { alignItems: 'flex-start' }]}>
+                      <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: isTallBlock ? 'flex-start' : 'center', gap: isCompactCol ? 4 : 5, flex: 1, minWidth: 0 }}>
+                        <View style={[styles.kindDot, { backgroundColor: nodeColor, width: isCompactCol ? 5 : 6, height: isCompactCol ? 5 : 6, marginTop: isTallBlock ? 5 : 0, flexShrink: 0 }]} />
                         <Text
                           style={[
                             styles.eventTitleText,
                             {
                               color: isDone ? colors.textMuted : colors.text,
-                              fontSize: isCompactCol ? (item.totalCols >= 3 ? 10 : 11) : 12,
+                              fontSize: isCompactCol ? (item.totalCols >= 3 ? 11 : 11.5) : 12.5,
+                              lineHeight: isCompactCol ? 15 : 16,
                             },
                             isDone && styles.strikeText,
                             isArabic && { textAlign: 'right' },
                           ]}
-                          numberOfLines={item.height < 44 ? 1 : 2}
+                          numberOfLines={item.height < 46 ? 1 : item.height < 80 ? 2 : 3}
                         >
                           {item.title}
                         </Text>
                       </View>
 
-                      {/* Time & Check Circle */}
-                      <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: isCompactCol ? 3 : 6 }}>
-                        {!isCompactCol || item.totalCols <= 2 ? (
-                          <Text style={[styles.eventTimeBadgeText, { color: colors.textMuted, fontSize: isCompactCol ? 8.5 : 9.5 }]}>
+                      {!isCompactCol ? (
+                        <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <Text style={[styles.eventTimeBadgeText, { color: colors.textMuted, fontSize: 9.5 }]}>
                             {formatTime12(item.timeHour, item.timeMinute)}
-                            {item.totalCols === 1 ? ` (${item.durationMinutes}m)` : ''}
+                            {` (${item.durationMinutes}m)`}
+                          </Text>
+                          {item.source === 'todo' && item.kind === 'task' && !isDone && item.rawItem && onRunTask && onPauseTask ? (
+                            <TaskBlockTimer
+                              task={item.rawItem}
+                              color={nodeColor}
+                              compact={false}
+                              onRun={() => onRunTask(item.rawItem)}
+                              onPause={() => onPauseTask(item.rawItem)}
+                            />
+                          ) : null}
+                          {isLog ? (
+                            <View style={[styles.miniBadge, { backgroundColor: nodeColor + '28' }]}>
+                              <Text style={{ fontSize: 8.5, fontWeight: '800', color: isDarkMode ? nodeColor : '#1E1B35' }}>
+                                {item.bucketLabel}
+                              </Text>
+                            </View>
+                          ) : (
+                            <TouchableOpacity
+                              style={[
+                                styles.eventCheckCircle,
+                                {
+                                  borderColor: isDone ? '#10B981' : colors.border,
+                                  backgroundColor: isDone ? '#10B981' : 'transparent',
+                                  width: 16,
+                                  height: 16,
+                                  borderRadius: 8,
+                                },
+                              ]}
+                              onPress={() => {
+                                if (item.source === 'todo' && item.rawItem) {
+                                  onToggleTodo(item.rawItem._id, item.rawItem.status);
+                                } else if (item.source === 'plannerItem' && item.rawItem) {
+                                  onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
+                                }
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                              {isDone && <Ionicons name="checkmark" size={10} color="#FFFFFF" />}
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      ) : !isLog ? (
+                        <TouchableOpacity
+                          style={[
+                            styles.eventCheckCircle,
+                            {
+                              borderColor: isDone ? '#10B981' : colors.border,
+                              backgroundColor: isDone ? '#10B981' : 'transparent',
+                              width: 15,
+                              height: 15,
+                              borderRadius: 7.5,
+                              flexShrink: 0,
+                              marginLeft: isArabic ? 0 : 4,
+                              marginRight: isArabic ? 4 : 0,
+                            },
+                          ]}
+                          onPress={() => {
+                            if (item.source === 'todo' && item.rawItem) {
+                              onToggleTodo(item.rawItem._id, item.rawItem.status);
+                            } else if (item.source === 'plannerItem' && item.rawItem) {
+                              onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
+                            }
+                          }}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          {isDone && <Ionicons name="checkmark" size={9} color="#FFFFFF" />}
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+
+                    {isCompactCol && item.height >= 44 ? (
+                      <View style={[styles.eventMetaRow, { flexWrap: 'wrap', marginTop: 4 }, isArabic && { flexDirection: 'row-reverse' }]}>
+                        {isLog && item.bucketLabel ? (
+                          <View style={[styles.miniBadge, { backgroundColor: nodeColor + '28' }]}>
+                            <Text style={{ fontSize: 8.5, fontWeight: '800', color: isDarkMode ? nodeColor : '#1E1B35' }} numberOfLines={1}>
+                              {item.bucketLabel}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {item.totalCols <= 2 ? (
+                          <Text style={[styles.eventTimeBadgeText, { color: colors.textMuted, fontSize: 8.5 }]} numberOfLines={1}>
+                            {formatTime12(item.timeHour, item.timeMinute)}
                           </Text>
                         ) : null}
                         {item.source === 'todo' && item.kind === 'task' && !isDone && item.rawItem && onRunTask && onPauseTask ? (
                           <TaskBlockTimer
                             task={item.rawItem}
                             color={nodeColor}
-                            compact={isCompactCol}
+                            compact={true}
                             onRun={() => onRunTask(item.rawItem)}
                             onPause={() => onPauseTask(item.rawItem)}
                           />
                         ) : null}
-                        {isLog ? (
-                          <View style={[styles.miniBadge, { backgroundColor: nodeColor + '28' }]}>
-                            <Text style={{ fontSize: 8.5, fontWeight: '800', color: isDarkMode ? nodeColor : '#1E1B35' }}>
-                              {item.bucketLabel}
-                            </Text>
-                          </View>
-                        ) : (
-                          <TouchableOpacity
-                            style={[
-                              styles.eventCheckCircle,
-                              {
-                                borderColor: isDone ? '#10B981' : colors.border,
-                                backgroundColor: isDone ? '#10B981' : 'transparent',
-                                width: isCompactCol ? 14 : 16,
-                                height: isCompactCol ? 14 : 16,
-                                borderRadius: isCompactCol ? 7 : 8,
-                              },
-                            ]}
-                            onPress={() => {
-                              if (item.source === 'todo' && item.rawItem) {
-                                onToggleTodo(item.rawItem._id, item.rawItem.status);
-                              } else if (item.source === 'plannerItem' && item.rawItem) {
-                                onTogglePlannerItem(item.rawItem._id, item.rawItem.isCompleted);
-                              }
-                            }}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                          >
-                            {isDone && <Ionicons name="checkmark" size={isCompactCol ? 8 : 10} color="#FFFFFF" />}
-                          </TouchableOpacity>
-                        )}
                       </View>
-                    </View>
+                    ) : null}
 
                     {/* Subtitle / Links if height allows */}
                     {!isCompactCol && item.height >= 48 && (item.subtitle || item.location || item.meetingLink) ? (
@@ -1486,31 +1503,30 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       </Modal>
 
       {/* ─── Polished Add to Schedule Modal ─── */}
-      <Modal visible={modalVisible} transparent animationType="fade" onRequestClose={() => setModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => setModalVisible(false)}
-          />
-          <View
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor: isDarkMode ? '#1B1E28' : '#FFFFFF',
-                borderColor: colors.border,
-                marginBottom: keyboardHeight > 0 ? Math.min(keyboardHeight, 180) : 0,
-                maxHeight: isKeyboardVisible
-                  ? Math.max(300, screenHeight - keyboardHeight - 40)
-                  : '85%',
-              },
-            ]}
+      <KeyboardModalSheet
+        variant="dialog"
+        visible={modalVisible}
+        onClose={() => setModalVisible(false)}
+        backdropColor="rgba(0, 0, 0, 0.65)"
+        horizontalPadding={20}
+      >
+        <View
+          style={[
+            styles.modalCard,
+            {
+              backgroundColor: isDarkMode ? '#1B1E28' : '#FFFFFF',
+              borderColor: colors.border,
+              width: '100%',
+              maxHeight: '100%',
+              flexShrink: 1,
+            },
+          ]}
+        >
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: 10 }}
           >
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ paddingBottom: isKeyboardVisible ? 60 : 10 }}
-            >
               {/* Header */}
               <View style={[styles.modalHeader, isArabic && { flexDirection: 'row-reverse' }]}>
                 <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
@@ -1793,9 +1809,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                 </LivePress>
               </View>
             </ScrollView>
-          </View>
         </View>
-      </Modal>
+      </KeyboardModalSheet>
     </View>
   );
 };

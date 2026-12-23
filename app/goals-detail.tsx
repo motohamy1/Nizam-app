@@ -7,10 +7,10 @@ import {
   ScrollView,
   StyleSheet,
   Alert,
-  KeyboardAvoidingView,
   Platform,
   BackHandler,
 } from 'react-native';
+import { KeyboardAwareFormScrollView } from '@/components/keyboard';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -330,10 +330,7 @@ export default function GoalsDetailScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <SafeAreaView style={{ flex: 1 }}>
         {/* ─── Animated Header ────────────────────────────────────────────── */}
         <AnimatedWavyHeader
@@ -387,7 +384,7 @@ export default function GoalsDetailScreen() {
         </AnimatedWavyHeader>
 
         {/* ─── Main Scrollable Content ────────────────────────────────────── */}
-        <ScrollView
+        <KeyboardAwareFormScrollView
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
@@ -920,7 +917,7 @@ export default function GoalsDetailScreen() {
 
           {/* Bottom spacing for FAB */}
           <View style={{ height: 100 }} />
-        </ScrollView>
+        </KeyboardAwareFormScrollView>
 
         {/* ─── Floating Action Button (FAB) for Manual Creation ─────────── */}
         <View
@@ -962,7 +959,7 @@ export default function GoalsDetailScreen() {
           todoId={selectedTaskDetailId}
         />
       </SafeAreaView>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

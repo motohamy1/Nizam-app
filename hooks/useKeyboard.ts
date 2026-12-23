@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Keyboard, KeyboardEvent, LayoutAnimation, Platform } from 'react-native';
+import { useCallback } from 'react';
+import { Keyboard, Platform } from 'react-native';
+import {
+  KeyboardController,
+  useKeyboardState,
+} from 'react-native-keyboard-controller';
 
 export interface KeyboardState {
   keyboardHeight: number;
@@ -7,53 +11,24 @@ export interface KeyboardState {
   dismiss: () => void;
 }
 
-export function useKeyboard(): KeyboardState {
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+function useKeyboardNative(): KeyboardState {
+  const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardHeight = useKeyboardState((state) =>
+    state.isVisible ? Math.max(0, state.height) : 0
+  );
 
-  useEffect(() => {
-    const handleKeyboardShow = (e: KeyboardEvent) => {
-      const height = e?.endCoordinates?.height ?? 0;
-      try {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      } catch {
-        // Safe fallback if LayoutAnimation is unavailable
-      }
-      setKeyboardHeight(height);
-      setIsKeyboardVisible(height > 0);
-    };
-
-    const handleKeyboardHide = () => {
-      try {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      } catch {
-        // Safe fallback if LayoutAnimation is unavailable
-      }
-      setKeyboardHeight(0);
-      setIsKeyboardVisible(false);
-    };
-
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-
-    const showSubscription = Keyboard.addListener(showEvent, handleKeyboardShow);
-    const hideSubscription = Keyboard.addListener(hideEvent, handleKeyboardHide);
-
-    const extraSubscriptions: any[] = [];
-    if (Platform.OS === 'ios') {
-      extraSubscriptions.push(
-        Keyboard.addListener('keyboardWillChangeFrame', handleKeyboardShow)
-      );
-    }
-
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-      extraSubscriptions.forEach((sub) => sub.remove());
-    };
+  const dismiss = useCallback(() => {
+    KeyboardController.dismiss();
   }, []);
 
-  return { keyboardHeight, isKeyboardVisible, dismiss: Keyboard.dismiss };
+  return { keyboardHeight, isKeyboardVisible, dismiss };
 }
+
+function useKeyboardWeb(): KeyboardState {
+  return { keyboardHeight: 0, isKeyboardVisible: false, dismiss: Keyboard.dismiss };
+}
+
+export const useKeyboard: () => KeyboardState =
+  Platform.OS === 'web' ? useKeyboardWeb : useKeyboardNative;
 
 export default useKeyboard;

@@ -11,12 +11,12 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  Modal,
   TextInput,
   ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import useTheme from '@/hooks/useTheme';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import { getAiTheme } from '@/utils/aiGoalTheme';
 import { AIGoalDraft, AIGoalPresentation } from '@/types/aiGoals';
 import { GoalPresentationRenderer } from './GoalPresentationRenderer';
@@ -151,14 +151,15 @@ export const AIGoalPreview: React.FC<AIGoalPreviewProps> = ({
       />
 
       {/* Inline Goal Title & Description Edit Modal */}
-      <Modal
+      <KeyboardModalSheet
+        variant="dialog"
         visible={isEditModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setIsEditModalOpen(false)}
+        onClose={() => setIsEditModalOpen(false)}
+        backdropColor="rgba(0, 0, 0, 0.5)"
+        horizontalPadding={20}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <View style={styles.modalCard}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[styles.modalTitle, isArabic && styles.textRtl]}>
               {isArabic ? 'تعديل عنوان وتفاصيل الهدف' : 'Edit Goal Details'}
             </Text>
@@ -201,24 +202,25 @@ export const AIGoalPreview: React.FC<AIGoalPreviewProps> = ({
                 <Text style={styles.confirmBtnText}>{isArabic ? 'تحديث' : 'Update'}</Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </ScrollView>
         </View>
-      </Modal>
+      </KeyboardModalSheet>
 
       {/* Category Picker Modal */}
-      <Modal
+      <KeyboardModalSheet
+        variant="dialog"
         visible={isCatModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setIsCatModalOpen(false)}
+        onClose={() => setIsCatModalOpen(false)}
+        backdropColor="rgba(0, 0, 0, 0.5)"
+        horizontalPadding={20}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <View style={styles.modalCard}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[styles.modalTitle, isArabic && styles.textRtl]}>
               {isArabic ? 'اختيار أو إنشاء تصنيف' : 'Select or Create Category'}
             </Text>
 
-            <ScrollView style={styles.catScroll} contentContainerStyle={styles.catList}>
+            <ScrollView style={styles.catScroll} contentContainerStyle={styles.catList} keyboardShouldPersistTaps="handled">
               {existingCategories.map((cat, idx) => {
                 const isSelected = draft.category.selectedName === cat;
                 return (
@@ -267,9 +269,9 @@ export const AIGoalPreview: React.FC<AIGoalPreviewProps> = ({
             >
               <Text style={styles.cancelBtnText}>{isArabic ? 'إغلاق' : 'Close'}</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
-      </Modal>
+      </KeyboardModalSheet>
     </View>
   );
 };
@@ -339,16 +341,11 @@ const createStyles = (T: any) => StyleSheet.create({
     color: T.textSecondary,
     fontWeight: '600',
   },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 20,
-  },
   modalCard: {
     width: '100%',
     maxWidth: 380,
+    maxHeight: '100%',
+    flexShrink: 1,
     backgroundColor: T.card,
     borderRadius: 16,
     padding: 18,

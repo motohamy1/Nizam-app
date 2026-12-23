@@ -7,9 +7,8 @@ import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useDayWindow } from '@/hooks/useDayWindow';
 import DayTimelineSchedule from '@/components/DayTimelineSchedule';
-import { formatDayKey, type SpongyActivityLog, type SpongyCatchUpItem, type SpongyCatchUpSummary } from '@/hooks/useSpongyOrchestrator';
+import { formatDayKey, type SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
 import { ActivityLogEditModal } from '@/components/spongy/ActivityLogEditModal';
-import { CatchUpRail } from '@/components/spongy/CatchUpRail';
 
 export const PURPLE_ACCENT = '#A084E8';
 export const SECTION_VIOLET = '#C084FC';
@@ -52,55 +51,6 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
 
   const updateActivityLog = useMutation((api as any).spongy?.updateActivityLog);
   const softDeleteActivityLog = useMutation((api as any).spongy?.softDeleteActivityLog);
-  const logActivityMut = useMutation((api as any).spongy?.logActivity);
-  const updateTodoMut = useMutation(api.todos.updateTodo);
-  const reconcileOvertimeMut = useMutation((api as any).spongy?.reconcileOvertimeBridge);
-
-  const yesterdayDayKey = useMemo(() => {
-    const dt = new Date(selectedDate);
-    dt.setDate(dt.getDate() - 1);
-    return formatDayKey(dt.getTime());
-  }, [selectedDate]);
-  const nowBucketMs = useMemo(() => Math.floor(Date.now() / 60000) * 60000, [selectedDayKey]);
-  const catchUpSummary = useQuery(
-    (api as any).spongy?.getCatchUpItems,
-    userId && isToday
-      ? { userId, dayKey: selectedDayKey, nowMs: nowBucketMs, yesterdayDayKey }
-      : 'skip'
-  ) as SpongyCatchUpSummary | undefined;
-
-  const handleCatchUpLogDone = async (item: SpongyCatchUpItem, durationMinutes: number) => {
-    if (!userId) return;
-    const durMs = durationMinutes * 60000;
-    const endMs = item.dueDate ? Math.min(Date.now(), item.dueDate + durMs) : Date.now();
-    const startMs = item.dueDate && item.dueDate < endMs ? item.dueDate : endMs - durMs;
-    await logActivityMut({
-      userId,
-      dayKey: selectedDayKey,
-      title: item.text,
-      bucket: 'planned_focus',
-      actor: 'spongy',
-      startTime: startMs,
-      endTime: endMs,
-      durationMs: durMs,
-      isFuzzyDuration: false,
-      source: 'manual',
-      linkedTodoId: item._id,
-      markTodoDone: true,
-    });
-  };
-
-  const handleCatchUpMoveLater = async (item: SpongyCatchUpItem) => {
-    const nextDue = Date.now() + 2 * 3600000;
-    await updateTodoMut({ id: item._id as any, dueDate: nextDue, date: nextDue });
-  };
-
-  const handleCatchUpMoveTomorrow = async (item: SpongyCatchUpItem) => {
-    const base = item.dueDate ? new Date(item.dueDate) : new Date();
-    const tomorrow = new Date(Date.now() + 86400000);
-    tomorrow.setHours(base.getHours() || 10, base.getMinutes() || 0, 0, 0);
-    await updateTodoMut({ id: item._id as any, dueDate: tomorrow.getTime(), date: tomorrow.getTime() });
-  };
 
   const d = new Date(selectedDate);
   const checklistItems = useOfflineQuery<any[]>(
@@ -135,19 +85,6 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
         wrapperY.current = e.nativeEvent.layout.y;
       }}
     >
-      {isToday && (
-        <CatchUpRail
-          summary={catchUpSummary}
-          isArabic={isArabic}
-          collapsible
-          onLogDone={handleCatchUpLogDone}
-          onMoveLater={handleCatchUpMoveLater}
-          onMoveTomorrow={handleCatchUpMoveTomorrow}
-          onStillWorking={(todoId) =>
-            reconcileOvertimeMut({ userId, dayKey: selectedDayKey, todoId, nowMs: Date.now() })
-          }
-        />
-      )}
       <DayTimelineSchedule
         mode="view"
         variant="bento"

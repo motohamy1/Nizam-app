@@ -1,9 +1,10 @@
 import { StatusBar } from 'expo-status-bar';
 import ScreenBackground from '@/components/ScreenBackground';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, Animated, StyleSheet, BackHandler, KeyboardAvoidingView, Platform, FlatList, Share, TextInput, Dimensions, LayoutAnimation, PanResponder, useWindowDimensions, Modal, type ScrollViewInstance } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Animated, StyleSheet, BackHandler, Platform, FlatList, Share, TextInput, Dimensions, LayoutAnimation, PanResponder, useWindowDimensions, Modal, type ScrollViewInstance } from 'react-native';
+import { KeyboardAwareFormScrollView } from '@/components/keyboard';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
@@ -35,7 +36,7 @@ import LivePress from '@/components/LivePress';
 import DayTimelineSchedule from '@/components/DayTimelineSchedule';
 import { useDayWindow } from '@/hooks/useDayWindow';
 import TaskDetailModal from '@/components/TaskDetailModal';
-import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
+import ScreenTopWidget from '@/components/ScreenTopWidget';
 import { getEffectiveTaskDay, resolveSleepCutoffHour } from '@/utils/taskDateUtils';
 import PlannerDateBar from '@/components/PlannerDateBar';
 import { GoalFormModal, GoalFormData } from '@/components/GoalFormModal';
@@ -1406,8 +1407,8 @@ const Planner = () => {
     const noteTasks = tasks.filter(t => t.type === 'note');
 
     return (
-      <ScrollView 
-        ref={scrollViewRef} 
+      <KeyboardAwareFormScrollView 
+        ref={scrollViewRef as any} 
         contentContainerStyle={{ paddingBottom: 100, paddingTop: 10 }} 
         showsVerticalScrollIndicator={false} 
         keyboardShouldPersistTaps="handled"
@@ -2018,16 +2019,12 @@ const Planner = () => {
             }
           ]}
         />
-      </ScrollView>
+      </KeyboardAwareFormScrollView>
     );
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.container, { backgroundColor: colors.bg }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-    >
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
 
       <StatusBar style={selectedMonth === null ? "dark" : (colors.statusBarStyle === "light-content" ? "light" : "dark")} />
 
@@ -2036,9 +2033,9 @@ const Planner = () => {
           {renderMonthGrid()}
         </View>
       ) : (
-        <SafeAreaView style={styles.safeArea}>
-          <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
-            <View style={[styles.header, { paddingBottom: 4 }, isArabic && { flexDirection: 'row-reverse' }]}>
+        <View style={styles.safeArea}>
+          <ScreenTopWidget bottomPadding={10}>
+            <View style={[styles.header, { paddingTop: 0, paddingBottom: 2 }, isArabic && { flexDirection: 'row-reverse' }]}>
               {selectedDay === null ? (
                 <>
                   <LivePress
@@ -2091,14 +2088,14 @@ const Planner = () => {
                 </>
               )}
             </View>
-          </AnimatedWavyHeader>
+          </ScreenTopWidget>
           
           <View style={{ flex: 1 }} {...dayViewPanResponder.panHandlers}>
             {selectedDay === null
               ? renderDayGrid(selectedMonth)
               : renderSpecificDayView(selectedDay, selectedMonth, activeYear)}
           </View>
-        </SafeAreaView>
+        </View>
       )}
 
       <ScreenGuide visible={showGuide} tips={plannerTips} onDismiss={dismissGuide} isArabic={isArabic} />
@@ -2117,7 +2114,7 @@ const Planner = () => {
         onDelete={handleDeleteGoalFromModal}
       />
 
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 

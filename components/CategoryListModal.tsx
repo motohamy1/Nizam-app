@@ -4,21 +4,17 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
-  Modal,
   TextInput,
-  KeyboardAvoidingView,
-  TouchableWithoutFeedback,
   StyleSheet,
   Platform,
-  useWindowDimensions,
 } from 'react-native';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { LIST_TYPE_COLORS } from '@/utils/magicColors';
-import { useKeyboard } from '@/hooks/useKeyboard';
 
 const LIST_TYPE_CONFIG: Record<string, { label: string; icon: string; color: string }> = {
   checklist: { label: 'Checklist', icon: 'checkbox-outline', color: LIST_TYPE_COLORS.checklist },
@@ -68,8 +64,6 @@ export default function CategoryListModal({
   const deleteItem = useOfflineMutation(api.projects.deleteCategoryItem, 'projects:deleteCategoryItem');
 
   // Local state
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-  const { height: screenHeight } = useWindowDimensions();
   const [newText, setNewText] = useState('');
   const [newContent, setNewContent] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -147,28 +141,16 @@ export default function CategoryListModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1 }}>
-        <TouchableWithoutFeedback onPress={onClose}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }]} />
-        </TouchableWithoutFeedback>
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View style={{ flex: 1, justifyContent: 'flex-end', marginBottom: keyboardHeight }}>
-            <ScrollView
-              style={{
-                maxHeight: isKeyboardVisible 
-                  ? Math.max(280, screenHeight - keyboardHeight - 40)
-                  : '90%',
-              }}
-              contentContainerStyle={{ 
-                justifyContent: 'flex-end', 
-                flexGrow: 1,
-                paddingBottom: isKeyboardVisible ? 100 : 20,
-              }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.listModalSheet}>
-                <View style={styles.modalHandle} />
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.6)"
+    >
+      <View style={[styles.listModalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+        <View style={styles.modalHandle} />
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <KeyboardBottomInset closedPadding={20} openedPadding={14}>
                 <Text style={styles.listModalTitle}>{config.label}</Text>
                 <Text style={styles.listModalSubtitle}>
                   {items.length} item{items.length !== 1 ? 's' : ''}
@@ -331,11 +313,9 @@ export default function CategoryListModal({
                     <Text style={styles.modalSecondaryBtnText}>Close</Text>
                   </TouchableOpacity>
                 )}
-              </View>
-            </ScrollView>
-          </View>
-        </View>
+          </KeyboardBottomInset>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 }

@@ -4,8 +4,6 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  Platform,
-  UIManager,
   LayoutAnimation,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,10 +14,6 @@ import { useActiveTask } from './ActiveTaskContext';
 import type { TaskItem } from './ActiveTaskContext';
 
 export type { TaskItem } from './ActiveTaskContext';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 interface StackedTaskModalsProps {
   tasks: TaskItem[];

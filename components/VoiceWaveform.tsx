@@ -14,11 +14,13 @@ const AnimatedPath = Animated.createAnimatedComponent(Path);
 interface VoiceWaveformProps {
   isListening: boolean;
   audioLevel?: number; // 0 to 1
+  height?: number;
 }
 
 export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
   isListening = false,
   audioLevel = 0.5,
+  height = 90,
 }) => {
   const phase1 = useSharedValue(0);
   const phase2 = useSharedValue(0);
@@ -115,7 +117,7 @@ export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
   });
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { height }]}>
       <Svg width="100%" height={90} viewBox="0 0 360 90">
         <Defs>
           {/* Brand Neon Lime to Mint & Royal Violet */}
@@ -195,6 +197,7 @@ const styles = StyleSheet.create({
   container: {
     width: '100%',
     height: 90,
+    overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
   },

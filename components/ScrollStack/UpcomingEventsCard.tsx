@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, PanResponder, LayoutAnimation, Platform, UIManager } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, PanResponder, LayoutAnimation } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
@@ -12,10 +12,6 @@ import {
   MonthPalette 
 } from '@/assets/styles/scrollStack.styles';
 import { Id } from '@/convex/_generated/dataModel';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 export interface UpcomingEventDisplay {
   _id: Id<"todos">;

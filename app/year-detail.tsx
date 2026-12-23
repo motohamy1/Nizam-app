@@ -7,8 +7,7 @@ import { useTranslation } from '@/utils/i18n';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView,
-  Platform,
+import { Platform,
   ScrollView,
   Text,
   TextInput,
@@ -16,7 +15,7 @@ import { KeyboardAvoidingView,
   View, type TextInputInstance } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import { KeyboardBottomInset, KeyboardScreenContainer } from '@/components/keyboard';
 
 // ─── Block System ─────────────────────────────────────────────────────────
 interface Block {
@@ -256,7 +255,6 @@ export default function YearDetailScreen() {
   const { userId, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
   const insets = useSafeAreaInsets();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
 
   const [activeTab, setActiveTab] = useState<'goals' | 'achievements'>('goals');
 
@@ -539,17 +537,7 @@ export default function YearDetailScreen() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['top', 'left', 'right']}>
-      <KeyboardAvoidingView
-        style={{
-          flex: 1,
-          // Android 15/16 edge-to-edge: OS resize for the keyboard is
-          // unreliable, so lift the screen (incl. the toolbar) via the
-          // useKeyboard() event-listener height, like TaskDetailModal.
-          marginBottom: Platform.OS === 'android' ? keyboardHeight : 0,
-        }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={0}
-      >
+      <KeyboardScreenContainer style={{ flex: 1 }}>
         <View style={{ flex: 1 }}>
           {/* Header */}
           <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
@@ -756,17 +744,20 @@ export default function YearDetailScreen() {
           </ScrollView>
 
           {/* Toolbar */}
-          <View style={{
-            backgroundColor: colors.surface,
-            borderTopWidth: 1,
-            borderColor: colors.border + '30',
-            paddingVertical: 10,
-            paddingHorizontal: 16,
-            paddingBottom: Math.max(insets.bottom, 10) + 10,
-            flexDirection: isArabic ? 'row-reverse' : 'row',
-            alignItems: 'center',
-            justifyContent: 'space-around',
-          }}>
+          <KeyboardBottomInset
+            closedPadding={Math.max(insets.bottom, 10) + 6}
+            openedPadding={8}
+            style={{
+              backgroundColor: colors.surface,
+              borderTopWidth: 1,
+              borderColor: colors.border + '30',
+              paddingTop: 10,
+              paddingHorizontal: 16,
+              flexDirection: isArabic ? 'row-reverse' : 'row',
+              alignItems: 'center',
+              justifyContent: 'space-around',
+            }}
+          >
             <TouchableOpacity onPress={() => toggleFormat('h1')}>
               <Text style={{ fontSize: 18, fontWeight: '800', color: colors.text }}>H1</Text>
             </TouchableOpacity>
@@ -782,9 +773,9 @@ export default function YearDetailScreen() {
             <TouchableOpacity onPress={() => toggleFormat('bullet')}>
               <Ionicons name="list-outline" size={22} color={colors.text} />
             </TouchableOpacity>
-          </View>
+          </KeyboardBottomInset>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardScreenContainer>
     </SafeAreaView>
   );
 }

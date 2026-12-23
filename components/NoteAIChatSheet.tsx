@@ -1,17 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { View,
   Text,
-  Modal,
   TextInput,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Clipboard,
   Alert,
-  useWindowDimensions, type ScrollViewInstance } from 'react-native';
+  type ScrollViewInstance } from 'react-native';
+import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
@@ -318,7 +317,6 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
   const { colors, isDarkMode } = useTheme();
   const isDark = isDarkMode;
   const { t } = useTranslation(isArabic ? 'ar' : 'en');
-  const { height: screenHeight } = useWindowDimensions();
   const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const [inputMessage, setInputMessage] = useState('');
   const scrollViewRef = useRef<ScrollViewInstance>(null);
@@ -378,27 +376,22 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent={true}>
-      <View style={styles.overlay}>
-        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
-
-        <View
-          style={[
-            styles.sheetContainer,
-            {
-              backgroundColor: isDark ? '#0B0812' : '#FFFFFF',
-              borderColor: isDark ? 'rgba(139, 92, 246, 0.35)' : 'rgba(0, 0, 0, 0.08)',
-              // Lift the sheet on BOTH platforms using useKeyboard() height
-              marginBottom: keyboardHeight,
-              height: isKeyboardVisible
-                ? Math.max(300, screenHeight - keyboardHeight - 44)
-                : '78%',
-              maxHeight: isKeyboardVisible
-                ? Math.max(300, screenHeight - keyboardHeight - 44)
-                : '78%',
-            },
-          ]}
-        >
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0, 0, 0, 0.45)"
+      closedTopRatio={0.22}
+    >
+      <View
+        style={[
+          styles.sheetContainer,
+          {
+            backgroundColor: isDark ? '#0B0812' : '#FFFFFF',
+            borderColor: isDark ? 'rgba(139, 92, 246, 0.35)' : 'rgba(0, 0, 0, 0.08)',
+          },
+        ]}
+      >
           {/* Handle bar */}
           <View style={styles.handleBar} />
 
@@ -459,6 +452,8 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
             style={styles.messagesContainer}
             contentContainerStyle={{ paddingVertical: 12 }}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
           >
             {chatHistory.length === 0 && !isLoading && (
               <View style={styles.emptyPrompt}>
@@ -654,7 +649,9 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
           </View>
 
           {/* Bottom Input Area */}
-          <View
+          <KeyboardBottomInset
+            closedPadding={12}
+            openedPadding={8}
             style={[
               styles.inputRow,
               {
@@ -678,8 +675,8 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
               placeholderTextColor={colors.textMuted}
               value={inputMessage}
               onChangeText={setInputMessage}
-              onSubmitEditing={handleSend}
-              returnKeyType="send"
+              multiline
+              textAlignVertical="center"
             />
 
             <TouchableOpacity
@@ -701,28 +698,17 @@ export const NoteAIChatSheet: React.FC<NoteAIChatSheetProps> = ({
                 color={inputMessage.trim() ? (isDark ? '#0B0812' : '#FFFFFF') : colors.textMuted}
               />
             </TouchableOpacity>
-          </View>
-        </View>
+          </KeyboardBottomInset>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-  },
   sheetContainer: {
-    height: '75%',
+    flex: 1,
+    width: '100%',
+    maxHeight: '100%',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     borderTopWidth: 1,
@@ -830,17 +816,19 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   textInput: {
     flex: 1,
-    height: 42,
+    minHeight: 42,
+    maxHeight: 120,
     borderRadius: 21,
     paddingHorizontal: 16,
+    paddingVertical: 10,
     fontSize: 14,
   },
   sendBtn: {

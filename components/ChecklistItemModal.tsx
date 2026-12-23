@@ -1,17 +1,16 @@
 import React, { useMemo, useState, useRef } from 'react';
 import { ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
   LayoutAnimation,
-  Modal,
   Platform,
   ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   View,
-  useWindowDimensions, type ScrollViewInstance } from 'react-native';
+  type ScrollViewInstance,
+  type TextInputInstance } from 'react-native';
+import { KeyboardBottomInset, KeyboardModalSheet, useModalAutoFocus } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
@@ -22,7 +21,6 @@ import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useTranslation } from '@/utils/i18n';
 import { createScrollStackStyles, CARD_ACCENTS, createCardFrame } from '@/assets/styles/scrollStack.styles';
 import ProjectPickerModal from '@/components/ProjectPickerModal';
-import { useKeyboard } from '@/hooks/useKeyboard';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 
@@ -66,7 +64,8 @@ const ChecklistItemForm: React.FC<{
   candidateTasks: CandidateTask[];
   onOpenTask?: (id: Id<'todos'>) => void;
   onDone: () => void;
-}> = ({ item, initialChildren, initialDate, candidateTasks, onOpenTask, onDone }) => {
+  titleInputRef?: React.RefObject<TextInputInstance | null>;
+}> = ({ item, initialChildren, initialDate, candidateTasks, onOpenTask, onDone, titleInputRef }) => {
   const theme = useTheme();
   const colors = {
     ...theme.colors,
@@ -84,8 +83,6 @@ const ChecklistItemForm: React.FC<{
   const { t, isArabic } = useTranslation(language);
   const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
   const frame = createCardFrame({ pastel: 'rgba(175, 230, 7, 0.20)', ink: '#AFE607' }, true, '#AFE607');
-  const { height: screenHeight } = useWindowDimensions();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const scrollViewRef = useRef<ScrollViewInstance>(null);
 
   const isEditing = item !== null;
@@ -255,11 +252,11 @@ const ChecklistItemForm: React.FC<{
       style={[
         styles.modalContent,
         {
-          marginBottom: keyboardHeight,
-          maxHeight: isKeyboardVisible 
-            ? Math.max(300, screenHeight - keyboardHeight - 44) 
-            : '90%',
-        }
+          width: '100%',
+          maxHeight: '100%',
+          flexShrink: 1,
+          paddingBottom: 0,
+        },
       ]}
     >
       <View style={styles.modalDragHandle} />
@@ -280,19 +277,19 @@ const ChecklistItemForm: React.FC<{
         ref={scrollViewRef} 
         showsVerticalScrollIndicator={false} 
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: isKeyboardVisible ? 120 : 30 }}
+        contentContainerStyle={{ paddingBottom: 24 }}
       >
         <View style={styles.modalForm}>
           {/* Title */}
           <View style={styles.modalInputGroup}>
             <Text style={styles.modalInputLabel}>{isArabic ? 'العنوان' : 'Title'}</Text>
             <TextInput
+              ref={titleInputRef}
               style={styles.modalTextInput}
               placeholder={isArabic ? 'ماذا تريد أن تنجز؟...' : 'What needs doing?...'}
               placeholderTextColor="rgba(216, 180, 254, 0.65)"
               value={title}
               onChangeText={setTitle}
-              autoFocus={!isEditing}
               textAlign={isArabic ? 'right' : 'left'}
             />
           </View>
@@ -510,6 +507,7 @@ const ChecklistItemForm: React.FC<{
             </TouchableOpacity>
           </View>
         </View>
+        <KeyboardBottomInset closedPadding={24} openedPadding={10} />
       </ScrollView>
 
       <ProjectPickerModal
@@ -566,36 +564,35 @@ const ChecklistItemModal: React.FC<ChecklistItemModalProps> = ({
   // session key from the parent covers fast reopens before dismissal ends.
   const isLoading = itemId !== null && (item === undefined || children === undefined);
 
+  const titleInputRef = useRef<TextInputInstance>(null);
+  const onModalShow = useModalAutoFocus(titleInputRef, visible, itemId === null);
+
   return (
-    <Modal
+    <KeyboardModalSheet
+      variant="sheet"
       visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
+      onClose={onClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0, 0, 0, 0.5)"
     >
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={styles.modalOverlay}>
-          <TouchableWithoutFeedback>
-            {!isLoading ? (
-              <ChecklistItemForm
-                key={`${String(itemId ?? 'new')}:${session}`}
-                item={itemId ? item : null}
-                initialChildren={itemId ? (children || []) : []}
-                initialDate={initialDate}
-                candidateTasks={candidateTasks}
-                onOpenTask={onOpenTask}
-                onDone={onClose}
-              />
-            ) : (
-              <View style={[styles.modalContent, { alignItems: 'center', justifyContent: 'center', minHeight: 220 }]}>
-                <View style={styles.modalDragHandle} />
-                <ActivityIndicator size="large" color="#C084FC" />
-              </View>
-            )}
-          </TouchableWithoutFeedback>
+      {!isLoading ? (
+        <ChecklistItemForm
+          key={`${String(itemId ?? 'new')}:${session}`}
+          item={itemId ? item : null}
+          initialChildren={itemId ? (children || []) : []}
+          initialDate={initialDate}
+          candidateTasks={candidateTasks}
+          onOpenTask={onOpenTask}
+          onDone={onClose}
+          titleInputRef={titleInputRef}
+        />
+      ) : (
+        <View style={[styles.modalContent, { width: '100%', alignItems: 'center', justifyContent: 'center', minHeight: 220 }]}>
+          <View style={styles.modalDragHandle} />
+          <ActivityIndicator size="large" color="#C084FC" />
         </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+      )}
+    </KeyboardModalSheet>
   );
 };
 

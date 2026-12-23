@@ -67,7 +67,13 @@ interface BentoTimelineProps {
 type Variant = 'xs' | 's' | 'm' | 'l';
 
 const variantFor = (height: number, lanes: number): Variant => {
-  if (height < 52 || (lanes >= 3 && height < 110)) return 'xs';
+  if (lanes >= 3) return height < 76 ? 'xs' : 's';
+  if (lanes === 2) {
+    if (height < 52) return 'xs';
+    if (height < 110) return 's';
+    return 'm';
+  }
+  if (height < 52) return 'xs';
   if (height < 88) return 's';
   if (height < 150) return 'm';
   return 'l';
@@ -104,12 +110,15 @@ const BentoCard: React.FC<CardProps> = ({
   const done = item.isCompleted;
   const startAbs = item.timeHour * 60 + item.timeMinute;
   const range = `${formatTimeOfDay(startAbs, isArabic)} – ${formatTimeOfDay(startAbs + item.durationMinutes, isArabic)}`;
+  const isNarrowLane = node.lanes >= 2;
+  const isVeryNarrowLane = node.lanes >= 3;
   const pct = 100 / node.lanes;
+  const laneGapPct = node.lanes > 1 ? 2 : 0;
   const font = (w: 'black' | 'bold') => getAppFont(w, isArabic);
   const rowDir = isArabic ? 'row-reverse' : 'row';
   const textAlign = isArabic ? 'right' : 'left';
   const isRunnableTask = item.source === 'todo' && item.kind === 'task' && !done && !!onRunTask && !!onPauseTask;
-  const compact = variant === 'xs' || variant === 's';
+  const compact = variant === 'xs' || variant === 's' || isNarrowLane;
   const meta = item.location || (item.meetingLink ? (isArabic ? 'رابط اجتماع' : 'Meeting link') : item.subtitle);
 
   const check = (
@@ -151,8 +160,8 @@ const BentoCard: React.FC<CardProps> = ({
           height: node.height,
           backgroundColor: swatch.fill,
           opacity: done ? 0.55 : 1,
-          width: `${pct - 1.5}%`,
-          borderRadius: variant === 'xs' ? 14 : 22,
+          width: `${pct - laneGapPct}%`,
+          borderRadius: variant === 'xs' || isVeryNarrowLane ? 14 : isNarrowLane ? 18 : 22,
         },
         isArabic ? { right: `${node.lane * pct}%` } : { left: `${node.lane * pct}%` },
       ]}
@@ -161,7 +170,7 @@ const BentoCard: React.FC<CardProps> = ({
         <TaskBlockParticles task={item.rawItem} />
       ) : null}
 
-      {variant === 'l' ? (
+      {variant === 'l' && !isNarrowLane ? (
         <Ionicons
           name={kind.icon as any}
           size={Math.min(110, node.height * 0.7)}
@@ -171,48 +180,97 @@ const BentoCard: React.FC<CardProps> = ({
       ) : null}
 
       <Pressable
-        style={[styles.cardBody, variant === 'xs' ? styles.padXs : styles.pad]}
+        style={[
+          styles.cardBody,
+          variant === 'xs'
+            ? styles.padXs
+            : isNarrowLane
+            ? styles.padNarrow
+            : styles.pad,
+        ]}
         onPress={() => onOpen(item)}
         onLongPress={() => onLongPress(item)}
         delayLongPress={LONG_PRESS_MS}
       >
         {variant === 'xs' ? (
-          <View style={[styles.rowCenter, { flexDirection: rowDir }]}>
+          <View style={[styles.rowCenter, { flexDirection: rowDir, gap: isVeryNarrowLane ? 4 : 6 }]}>
             <Text
               numberOfLines={1}
-              style={[styles.titleXs, { color: swatch.ink, textAlign, fontFamily: font('black'), flex: 1 }]}
+              style={[
+                styles.titleXs,
+                {
+                  color: swatch.ink,
+                  textAlign,
+                  fontFamily: font('black'),
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: isVeryNarrowLane ? 11 : 12.5,
+                },
+              ]}
             >
               {item.title}
             </Text>
-            {timer}
-            {check}
+            {!isVeryNarrowLane ? timer : null}
+            <View style={{ flexShrink: 0 }}>{check}</View>
           </View>
         ) : variant === 's' ? (
           <>
-            <View style={[styles.rowCenter, { flexDirection: rowDir }]}>
+            <View style={[styles.rowCenter, { flexDirection: rowDir, gap: isNarrowLane ? 5 : 8, alignItems: 'flex-start' }]}>
               <Text
-                numberOfLines={1}
-                style={[styles.titleS, { color: swatch.ink, textAlign, fontFamily: font('black'), flex: 1 }]}
+                numberOfLines={isNarrowLane ? 2 : 1}
+                style={[
+                  styles.titleS,
+                  {
+                    color: swatch.ink,
+                    textAlign,
+                    fontFamily: font('black'),
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: isVeryNarrowLane ? 11.5 : isNarrowLane ? 13 : 14.5,
+                    lineHeight: isVeryNarrowLane ? 15 : isNarrowLane ? 17 : 19,
+                  },
+                ]}
               >
                 {item.title}
               </Text>
-              {timer}
-              {check}
+              <View style={{ flexShrink: 0 }}>{check}</View>
             </View>
-            <Text numberOfLines={1} style={[styles.time, { color: swatch.inkSoft, textAlign, fontFamily: font('bold') }]}>
-              {range}
-            </Text>
+            <View style={{ flex: 1 }} />
+            <View style={[styles.rowCenter, { flexDirection: rowDir, justifyContent: 'space-between', gap: 4 }]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.time,
+                  {
+                    color: swatch.inkSoft,
+                    textAlign,
+                    fontFamily: font('bold'),
+                    fontSize: isNarrowLane ? 10 : 11.5,
+                    flexShrink: 1,
+                  },
+                ]}
+              >
+                {isVeryNarrowLane ? formatTimeOfDay(startAbs, isArabic) : range}
+              </Text>
+              {!isVeryNarrowLane ? timer : null}
+            </View>
           </>
         ) : (
           <>
             <View style={[styles.rowCenter, { flexDirection: rowDir, justifyContent: 'space-between' }]}>
-              <View style={[styles.tag, { backgroundColor: swatch.ink + '1F', flexDirection: rowDir }]}>
-                <Ionicons name={kind.icon as any} size={11} color={swatch.ink} />
-                <Text style={[styles.tagText, { color: swatch.ink, fontFamily: font('bold') }]}>
-                  {isArabic ? kind.labelAr : kind.labelEn}
-                </Text>
-              </View>
-              <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 8 }]}>
+              {!isNarrowLane ? (
+                <View style={[styles.tag, { backgroundColor: swatch.ink + '1F', flexDirection: rowDir }]}>
+                  <Ionicons name={kind.icon as any} size={11} color={swatch.ink} />
+                  <Text style={[styles.tagText, { color: swatch.ink, fontFamily: font('bold') }]}>
+                    {isArabic ? kind.labelAr : kind.labelEn}
+                  </Text>
+                </View>
+              ) : (
+                <View style={[styles.tag, { backgroundColor: swatch.ink + '1F', paddingHorizontal: 6, paddingVertical: 3 }]}>
+                  <Ionicons name={kind.icon as any} size={11} color={swatch.ink} />
+                </View>
+              )}
+              <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 6, flexShrink: 0 }]}>
                 {timer}
                 {check}
               </View>
@@ -222,7 +280,12 @@ const BentoCard: React.FC<CardProps> = ({
               numberOfLines={variant === 'l' ? 3 : 2}
               style={[
                 variant === 'l' ? styles.titleL : styles.titleM,
-                { color: swatch.ink, textAlign, fontFamily: font('black') },
+                {
+                  color: swatch.ink,
+                  textAlign,
+                  fontFamily: font('black'),
+                  ...(isNarrowLane ? { fontSize: 14.5, lineHeight: 19 } : {}),
+                },
               ]}
             >
               {item.title}
@@ -236,7 +299,18 @@ const BentoCard: React.FC<CardProps> = ({
               </Text>
             ) : null}
             <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 8 }]}>
-              <Text numberOfLines={1} style={[styles.time, { color: swatch.inkSoft, fontFamily: font('bold') }]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.time,
+                  {
+                    color: swatch.inkSoft,
+                    fontFamily: font('bold'),
+                    fontSize: isNarrowLane ? 10.5 : 11.5,
+                    flexShrink: 1,
+                  },
+                ]}
+              >
                 {range}
               </Text>
               {variant === 'l' ? (
@@ -510,7 +584,8 @@ const styles = StyleSheet.create({
   watermark: { position: 'absolute', bottom: -14, opacity: 0.13 },
   cardBody: { flex: 1 },
   pad: { padding: 13, gap: 6 },
-  padXs: { paddingHorizontal: 11, justifyContent: 'center' },
+  padNarrow: { padding: 9, gap: 4 },
+  padXs: { paddingHorizontal: 10, justifyContent: 'center' },
   rowCenter: { alignItems: 'center', gap: 8 },
   tag: { alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 12 },
   tagText: { fontSize: 10.5, fontWeight: '800' },

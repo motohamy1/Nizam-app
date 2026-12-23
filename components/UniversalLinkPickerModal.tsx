@@ -1,16 +1,15 @@
 import React, { useState, useMemo } from 'react';
 import {
-  Modal,
   View,
   Text,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   StyleSheet,
   FlatList,
   ScrollView,
   TextInput,
   Platform,
 } from 'react-native';
+import { KeyboardModalSheet } from '@/components/keyboard';
 import useTheme from '@/hooks/useTheme';
 import { modeColor } from '@/utils/colorUtils';
 import { Ionicons } from '@expo/vector-icons';
@@ -166,13 +165,14 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose} statusBarTranslucent={true}>
-      <View style={styles.overlay}>
-        <TouchableWithoutFeedback onPress={handleClose}>
-          <View style={StyleSheet.absoluteFill} />
-        </TouchableWithoutFeedback>
-
-        <View style={[styles.container, { backgroundColor: colors.surface }]}>
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={handleClose}
+      backdropColor="rgba(0,0,0,0.5)"
+      closedTopRatio={0.14}
+    >
+      <View style={[styles.container, { backgroundColor: colors.surface }]}>
           {/* Handle */}
           <View style={[styles.handle, { backgroundColor: colors.border }]} />
 
@@ -341,6 +341,7 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
                   data={filteredCategories}
                   keyExtractor={(item) => item._id}
                   showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
                   renderItem={({ item }) => {
                     const isSelected = currentCategoryId === item._id;
                     return (
@@ -405,7 +406,7 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
                 />
               ) : currentLevel === 'categoryDetail' ? (
                 // Category Detail (Subcategories & Direct Projects)
-                <ScrollView showsVerticalScrollIndicator={false}>
+                <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                   {/* Category Link Row */}
                   <TouchableOpacity
                     style={[styles.selectedHeaderRow, { backgroundColor: colors.primary + '15' }]}
@@ -510,7 +511,7 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
                 </ScrollView>
               ) : (
                 // SubCategory Projects View
-                <ScrollView showsVerticalScrollIndicator={false}>
+                <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                   {/* Link Subcategory Entirely Header */}
                   <TouchableOpacity
                     style={[styles.selectedHeaderRow, { backgroundColor: colors.primary + '15' }]}
@@ -578,6 +579,7 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
                 data={filteredGoals}
                 keyExtractor={(item) => item._id}
                 showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
                 renderItem={({ item }) => {
                   const isSelected = currentGoalId === item._id;
                   const itemColor = item.color || colors.primary;
@@ -651,19 +653,15 @@ export const UniversalLinkPickerModal: React.FC<UniversalLinkPickerModalProps> =
             )}
           </View>
         </View>
-      </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
-  },
   container: {
-    height: '88%',
+    flex: 1,
+    width: '100%',
+    maxHeight: '100%',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     overflow: 'hidden',

@@ -12,18 +12,23 @@ import {
   Alert,
   Linking,
   BackHandler,
-  KeyboardAvoidingView,
   Platform,
   Share,
   TouchableWithoutFeedback,
   StyleSheet,
   useWindowDimensions,
+  type TextInputInstance,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import useTheme from '@/hooks/useTheme';
-import { useKeyboard } from '@/hooks/useKeyboard';
+import { BAR_WIDGET_COLOR, COLOR_DARK_PURPLE } from '@/components/home/HomeTopWidget';
+import {
+  KeyboardAwareFormScrollView,
+  KeyboardBottomInset,
+  KeyboardModalSheet,
+  useModalAutoFocus,
+} from '@/components/keyboard';
 import { useAuth } from '@/hooks/useAuth';
 import { useTranslation } from '@/utils/i18n';
 import { createProjectsStyles } from '@/assets/styles/projects.styles';
@@ -46,7 +51,7 @@ import { isDarkScheme, modeColor, textOn } from '@/utils/colorUtils';
 import Reanimated, { FadeInDown } from 'react-native-reanimated';
 import CategoryCard from '@/components/CategoryCard';
 import ProjectFolderCard, { AddProjectFolderCard } from '@/components/ProjectFolderCard';
-import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
+import ScreenTopWidget from '@/components/ScreenTopWidget';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import * as WebBrowser from 'expo-web-browser';
@@ -117,8 +122,8 @@ const AddSubCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialD
   onAdd: (name: string, icon: string, color: string) => void;
   initialData?: { name: string; icon: string; color: string; id: Id<'projectSubCategories'> };
 }) => {
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-  const { height: screenHeight } = useWindowDimensions();
+  const nameInputRef = useRef<TextInputInstance>(null);
+  const onModalShow = useModalAutoFocus(nameInputRef, visible);
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(SUB_CATEGORY_ICONS[0]);
   const [color, setColor] = useState(() => projectColorsFor(isDarkScheme(colors))[2]);
@@ -137,31 +142,20 @@ const AddSubCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialD
 
   const handleAdd = () => { if (!name.trim()) return; onAdd(name.trim(), icon, color); setName(''); onClose(); };
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1 }}>
-        <TouchableWithoutFeedback onPress={onClose}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }]} />
-        </TouchableWithoutFeedback>
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View style={{ flex: 1, justifyContent: 'flex-end', marginBottom: keyboardHeight }}>
-            <ScrollView
-              style={{
-                maxHeight: isKeyboardVisible 
-                  ? Math.max(280, screenHeight - keyboardHeight - 40)
-                  : '90%',
-              }}
-              contentContainerStyle={{
-                justifyContent: 'flex-end',
-                flexGrow: 1,
-                paddingBottom: isKeyboardVisible ? 100 : 20,
-              }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0,0,0,0.6)"
+    >
+      <View style={[styles.modalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+        <View style={styles.modalHandle} />
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <KeyboardBottomInset closedPadding={20} openedPadding={14}>
             <Text style={styles.modalTitle}>{initialData ? 'Edit Sub-Category' : 'New Sub-Category'}</Text>
             <Text style={styles.modalLabel}>Name</Text>
-            <TextInput style={[styles.modalInput, { minHeight: 40, paddingVertical: Platform.OS === 'ios' ? 8 : 4 }]} placeholder="e.g. Frontend, Cardiology, Sci-Fi..." placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} autoFocus multiline={true} blurOnSubmit={true} scrollEnabled={false} />
+            <TextInput ref={nameInputRef} style={[styles.modalInput, { minHeight: 44 }]} placeholder="e.g. Frontend, Cardiology, Sci-Fi..." placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} returnKeyType="done" onSubmitEditing={handleAdd} />
             <Text style={styles.modalLabel}>Icon</Text>
             <View style={styles.iconPicker}>
               {SUB_CATEGORY_ICONS.map(ic => (
@@ -171,19 +165,17 @@ const AddSubCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialD
               ))}
             </View>
             <Text style={styles.modalLabel}>Color</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker} keyboardShouldPersistTaps="handled">
               {projectColorsFor(isDarkScheme(colors)).map(c => (
                 <TouchableOpacity key={c} style={[styles.colorSwatch, { backgroundColor: c }, (color === c || modeColor(color, false) === c) && styles.colorSwatchSelected]} onPress={() => setColor(c)} />
               ))}
             </ScrollView>
             <TouchableOpacity style={styles.modalPrimaryBtn} onPress={handleAdd}><Text style={styles.modalPrimaryBtnText}>{initialData ? 'Save Changes' : 'Create Sub-Category'}</Text></TouchableOpacity>
             <TouchableOpacity style={styles.modalSecondaryBtn} onPress={onClose}><Text style={styles.modalSecondaryBtnText}>Cancel</Text></TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
+          </KeyboardBottomInset>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
@@ -192,8 +184,8 @@ const AddCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialData
   onAdd: (name: string, icon: string, color: string, tag: string) => void;
   initialData?: { name: string; icon: string; color: string; tag?: string; id: Id<'projectCategories'> };
 }) => {
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-  const { height: screenHeight } = useWindowDimensions();
+  const nameInputRef = useRef<TextInputInstance>(null);
+  const onModalShow = useModalAutoFocus(nameInputRef, visible);
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(CATEGORY_ICONS[0]);
   const [color, setColor] = useState(() => projectColorsFor(isDarkScheme(colors))[0]);
@@ -215,33 +207,22 @@ const AddCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialData
 
   const handleAdd = () => { if (!name.trim()) return; onAdd(name.trim(), icon, color, tag.trim()); setName(''); setTag(''); onClose(); };
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1 }}>
-        <TouchableWithoutFeedback onPress={onClose}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }]} />
-        </TouchableWithoutFeedback>
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View style={{ flex: 1, justifyContent: 'flex-end', marginBottom: keyboardHeight }}>
-            <ScrollView
-              style={{
-                maxHeight: isKeyboardVisible 
-                  ? Math.max(280, screenHeight - keyboardHeight - 40)
-                  : '90%',
-              }}
-              contentContainerStyle={{
-                justifyContent: 'flex-end',
-                flexGrow: 1,
-                paddingBottom: isKeyboardVisible ? 100 : 20,
-              }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0,0,0,0.6)"
+    >
+      <View style={[styles.modalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+        <View style={styles.modalHandle} />
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <KeyboardBottomInset closedPadding={20} openedPadding={14}>
             <Text style={styles.modalTitle}>{initialData ? 'Edit Category' : 'New Category'}</Text>
             <Text style={styles.modalLabel}>Name</Text>
-            <TextInput style={[styles.modalInput, { minHeight: 40, paddingVertical: Platform.OS === 'ios' ? 8 : 4 }]} placeholder="e.g. Programming, Medicine…" placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} autoFocus multiline={true} blurOnSubmit={true} scrollEnabled={false} />
+            <TextInput ref={nameInputRef} style={[styles.modalInput, { minHeight: 44 }]} placeholder="e.g. Programming, Medicine…" placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} returnKeyType="next" />
             <Text style={styles.modalLabel}>Tag / Type (optional)</Text>
-            <TextInput style={[styles.modalInput, { minHeight: 40, paddingVertical: Platform.OS === 'ios' ? 8 : 4 }]} placeholder="e.g. #programming, Medicine, Design…" placeholderTextColor={colors.textMuted} value={tag} onChangeText={setTag} multiline={true} blurOnSubmit={true} scrollEnabled={false} />
+            <TextInput style={[styles.modalInput, { minHeight: 44 }]} placeholder="e.g. #programming, Medicine, Design…" placeholderTextColor={colors.textMuted} value={tag} onChangeText={setTag} returnKeyType="done" />
             <Text style={styles.modalLabel}>Icon</Text>
             <View style={styles.iconPicker}>
               {CATEGORY_ICONS.map(ic => (
@@ -251,19 +232,17 @@ const AddCategoryModal = ({ visible, onClose, colors, styles, onAdd, initialData
               ))}
             </View>
             <Text style={styles.modalLabel}>Color</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker} keyboardShouldPersistTaps="handled">
               {projectColorsFor(isDarkScheme(colors)).map(c => (
                 <TouchableOpacity key={c} style={[styles.colorSwatch, { backgroundColor: c }, (color === c || modeColor(color, false) === c) && styles.colorSwatchSelected]} onPress={() => setColor(c)} />
               ))}
             </ScrollView>
             <TouchableOpacity style={styles.modalPrimaryBtn} onPress={handleAdd}><Text style={styles.modalPrimaryBtnText}>{initialData ? 'Save Changes' : 'Create Category'}</Text></TouchableOpacity>
             <TouchableOpacity style={styles.modalSecondaryBtn} onPress={onClose}><Text style={styles.modalSecondaryBtnText}>Cancel</Text></TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
+          </KeyboardBottomInset>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
@@ -272,8 +251,8 @@ const AddProjectModal = ({ visible, onClose, colors, styles, onAdd, initialData 
   onAdd: (name: string, desc: string, icon: string, color: string) => void;
   initialData?: { name: string; description?: string; icon: string; color: string; id: Id<'projects'> };
 }) => {
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-  const { height: screenHeight } = useWindowDimensions();
+  const nameInputRef = useRef<TextInputInstance>(null);
+  const onModalShow = useModalAutoFocus(nameInputRef, visible);
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [icon, setIcon] = useState(PROJECT_ICONS[0]);
@@ -295,47 +274,34 @@ const AddProjectModal = ({ visible, onClose, colors, styles, onAdd, initialData 
 
   const handleAdd = () => { if (!name.trim()) return; onAdd(name.trim(), desc.trim(), icon, color); setName(''); setDesc(''); onClose(); };
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1 }}>
-        <TouchableWithoutFeedback onPress={onClose}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }]} />
-        </TouchableWithoutFeedback>
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View style={{ flex: 1, justifyContent: 'flex-end', marginBottom: keyboardHeight }}>
-            <ScrollView
-              style={{
-                maxHeight: isKeyboardVisible 
-                  ? Math.max(280, screenHeight - keyboardHeight - 40)
-                  : '90%',
-              }}
-              contentContainerStyle={{
-                justifyContent: 'flex-end',
-                flexGrow: 1,
-                paddingBottom: isKeyboardVisible ? 100 : 20,
-              }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      onShow={onModalShow}
+      backdropColor="rgba(0,0,0,0.6)"
+    >
+      <View style={[styles.modalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+        <View style={styles.modalHandle} />
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <KeyboardBottomInset closedPadding={20} openedPadding={14}>
             <Text style={styles.modalTitle}>{initialData ? 'Edit Project' : 'New Project'}</Text>
             <Text style={styles.modalLabel}>Project Name</Text>
-            <TextInput style={[styles.modalInput, { minHeight: 40, paddingVertical: Platform.OS === 'ios' ? 8 : 4 }]} placeholder="e.g. Todo App, Research Paper…" placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} autoFocus multiline={true} blurOnSubmit={true} scrollEnabled={false} />
+            <TextInput ref={nameInputRef} style={[styles.modalInput, { minHeight: 44 }]} placeholder="e.g. Todo App, Research Paper…" placeholderTextColor={colors.textMuted} value={name} onChangeText={setName} returnKeyType="next" />
             <Text style={styles.modalLabel}>Short Description (optional)</Text>
             <TextInput style={[styles.modalInput, { minHeight: 60, textAlignVertical: 'top' }]} placeholder="What is this project about?" placeholderTextColor={colors.textMuted} value={desc} onChangeText={setDesc} multiline />
             <Text style={styles.modalLabel}>Color</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorPicker} keyboardShouldPersistTaps="handled">
               {projectColorsFor(isDarkScheme(colors)).map(c => (
                 <TouchableOpacity key={c} style={[styles.colorSwatch, { backgroundColor: c }, (color === c || modeColor(color, false) === c) && styles.colorSwatchSelected]} onPress={() => setColor(c)} />
               ))}
             </ScrollView>
             <TouchableOpacity style={[styles.modalPrimaryBtn, { backgroundColor: color }]} onPress={handleAdd}><Text style={styles.modalPrimaryBtnText}>{initialData ? 'Save Changes' : 'Create Project'}</Text></TouchableOpacity>
             <TouchableOpacity style={styles.modalSecondaryBtn} onPress={onClose}><Text style={styles.modalSecondaryBtnText}>Cancel</Text></TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
+          </KeyboardBottomInset>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
@@ -343,8 +309,6 @@ const AddResourceModal = ({ visible, onClose, colors, styles, onAdd }: {
   visible: boolean; onClose: () => void; colors: any; styles: any;
   onAdd: (type: string, title: string, url?: string, note?: string) => void;
 }) => {
-  const { keyboardHeight, isKeyboardVisible } = useKeyboard();
-  const { height: screenHeight } = useWindowDimensions();
   const [resType, setResType] = useState('file');
   const [title, setTitle] = useState('');
   const [url, setUrl] = useState('');
@@ -425,28 +389,16 @@ const AddResourceModal = ({ visible, onClose, colors, styles, onAdd }: {
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1 }}>
-        <TouchableWithoutFeedback onPress={onClose}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }]} />
-        </TouchableWithoutFeedback>
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View style={{ flex: 1, justifyContent: 'flex-end', marginBottom: keyboardHeight }}>
-            <ScrollView
-              style={{
-                maxHeight: isKeyboardVisible 
-                  ? Math.max(280, screenHeight - keyboardHeight - 40)
-                  : '90%',
-              }}
-              contentContainerStyle={{
-                justifyContent: 'flex-end',
-                flexGrow: 1,
-                paddingBottom: isKeyboardVisible ? 100 : 20,
-              }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.modalSheet}>
-                <View style={styles.modalHandle} />
+    <KeyboardModalSheet
+      variant="sheet"
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.6)"
+    >
+      <View style={[styles.modalSheet, { maxHeight: '100%', width: '100%', flexShrink: 1, paddingBottom: 0 }]}>
+        <View style={styles.modalHandle} />
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <KeyboardBottomInset closedPadding={20} openedPadding={14}>
                 <Text style={styles.modalTitle}>Add Resource</Text>
                 
                 {/* Resource Type Selector */}
@@ -588,12 +540,10 @@ const AddResourceModal = ({ visible, onClose, colors, styles, onAdd }: {
                 <TouchableOpacity style={styles.modalSecondaryBtn} onPress={onClose}>
                   <Text style={styles.modalSecondaryBtnText}>Cancel</Text>
                 </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
+          </KeyboardBottomInset>
+        </ScrollView>
       </View>
-    </Modal>
+    </KeyboardModalSheet>
   );
 };
 
@@ -871,7 +821,7 @@ const CategoryDetailView = ({
   const totalChecklist = checklistItems.length;
 
   return (
-    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 120, paddingTop: 6 }}>
+    <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 120, paddingTop: 6 }}>
       {header}
       {/* ─── Goal Cross-Link Banner ─── */}
       <View style={{ paddingHorizontal: 20, marginBottom: 14 }}>
@@ -1435,7 +1385,7 @@ const CategoryDetailView = ({
         onClose={() => setSelectedTaskForDetail(null)}
         todoId={selectedTaskForDetail}
       />
-    </ScrollView>
+    </KeyboardAwareFormScrollView>
   );
 };
 
@@ -1472,7 +1422,7 @@ const SubCategoryProjectsView = ({
   }
 
   return (
-    <ScrollView contentContainerStyle={{ paddingBottom: 120 }} showsVerticalScrollIndicator={false}>
+    <KeyboardAwareFormScrollView contentContainerStyle={{ paddingBottom: 120 }} showsVerticalScrollIndicator={false}>
       {header}
       <View style={{ width: '100%', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: 12, marginTop: 4 }}>
         <Text style={[styles.sectionLabel, { paddingHorizontal: 0, marginBottom: 0 }]}>Projects in {subCategoryName}</Text>
@@ -1567,7 +1517,7 @@ const SubCategoryProjectsView = ({
           <AddProjectFolderCard onPress={onAddProject} />
         </Reanimated.View>
       </View>
-    </ScrollView>
+    </KeyboardAwareFormScrollView>
   );
 };
 
@@ -1707,7 +1657,7 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
 
   return (
     <>
-      <ScrollView contentContainerStyle={styles.detailScroll} showsVerticalScrollIndicator={false}>
+      <KeyboardAwareFormScrollView contentContainerStyle={styles.detailScroll} showsVerticalScrollIndicator={false}>
         {header}
         <View style={[styles.detailHero, { backgroundColor: colors.surface, shadowColor: project.color }]}>
           <View style={styles.detailHeroTop}>
@@ -1870,12 +1820,15 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
                       onChangeText={setNewCheckItem}
                       onSubmitEditing={handleAddCheckItem}
                       autoFocus
-                      onBlur={() => {
-                        if (!newCheckItem.trim()) setIsAddingCheck(false);
-                      }}
                     />
                     <TouchableOpacity onPress={handleAddCheckItem}>
                         <Ionicons name="arrow-up-circle" size={28} color={newCheckItem.trim() ? colors.primary : colors.textMuted} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => { setNewCheckItem(''); setIsAddingCheck(false); }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                        <Ionicons name="close-outline" size={22} color={colors.textMuted} />
                     </TouchableOpacity>
                   </View>
                 ) : (
@@ -1979,12 +1932,15 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
                       onChangeText={setNewTaskText}
                       onSubmitEditing={handleAddTask}
                       autoFocus
-                      onBlur={() => {
-                        if (!newTaskText.trim()) setIsAddingTask(false);
-                      }}
                     />
                     <TouchableOpacity onPress={handleAddTask}>
                       <Ionicons name="arrow-up-circle" size={28} color={newTaskText.trim() ? colors.primary : colors.textMuted} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => { setNewTaskText(''); setIsAddingTask(false); }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Ionicons name="close-outline" size={22} color={colors.textMuted} />
                     </TouchableOpacity>
                   </View>
                 ) : (
@@ -2123,7 +2079,7 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
             })
           )}
         </View>
-      </ScrollView>
+      </KeyboardAwareFormScrollView>
       <AddResourceModal visible={showAddResource} onClose={() => setShowAddResource(false)} colors={colors} styles={styles} onAdd={(type, title, url, note) => userId && addResource({ userId, projectId: project._id, type, title, url, note })} />
       
       <TimerModal 
@@ -2309,33 +2265,50 @@ const Projects: React.FC = () => {
     setEditingProject(null);
   };
 
+  const headerBtnStyle = [
+    styles.headerBtn,
+    {
+      backgroundColor: 'rgba(24, 4, 43, 0.09)',
+      borderColor: 'rgba(24, 4, 43, 0.16)',
+      elevation: 0,
+      shadowOpacity: 0,
+      shadowRadius: 0,
+    },
+  ];
+
   const renderHeader = () => (
-    <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
+    <ScreenTopWidget
+      backgroundColor={BAR_WIDGET_COLOR}
+      showTexture={false}
+      bottomPadding={12}
+    >
       {layer === 'categories' ? (
-        <View style={[styles.header, { paddingBottom: 6 }]}>
+        <View style={[styles.header, { paddingTop: 0, paddingBottom: 4 }]}>
           <View style={styles.headerLeft}>
-            <Text style={styles.headerTitle} numberOfLines={1}>{getTitle()}</Text>
-            <Text style={styles.headerSubtitle}>{isArabic ? 'إدارة مساحات العمل' : 'Manage your workspaces'}</Text>
+            <Text style={[styles.headerTitle, { color: COLOR_DARK_PURPLE }]} numberOfLines={1}>{getTitle()}</Text>
+            <Text style={[styles.headerSubtitle, { color: 'rgba(24, 4, 43, 0.72)' }]}>
+              {isArabic ? 'إدارة مساحات العمل' : 'Manage your workspaces'}
+            </Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.headerBtn} onPress={() => setIsAddingCategory(true)}>
-              <Ionicons name="add" size={24} color={colors.primary} />
+            <TouchableOpacity style={headerBtnStyle} onPress={() => setIsAddingCategory(true)}>
+              <Ionicons name="add" size={24} color={COLOR_DARK_PURPLE} />
             </TouchableOpacity>
           </View>
         </View>
       ) : (
-        <View style={[styles.header, { paddingBottom: 6, flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
-          <TouchableOpacity onPress={handleBack} style={styles.headerBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Ionicons name={isArabic ? "arrow-forward" : "arrow-back"} size={22} color={colors.primary} />
+        <View style={[styles.header, { paddingTop: 0, paddingBottom: 2, flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+          <TouchableOpacity onPress={handleBack} style={headerBtnStyle} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+            <Ionicons name={isArabic ? "arrow-forward" : "arrow-back"} size={22} color={COLOR_DARK_PURPLE} />
           </TouchableOpacity>
 
-          <Text style={[styles.headerTitle, { textAlign: 'center', flex: 1, fontSize: 20, marginHorizontal: 8 }]} numberOfLines={1}>
+          <Text style={[styles.headerTitle, { color: COLOR_DARK_PURPLE, textAlign: 'center', flex: 1, fontSize: 20, marginHorizontal: 8 }]} numberOfLines={1}>
             {getTitle()}
           </Text>
 
           {layer === 'categoryDetail' && selectedCatId ? (
             <TouchableOpacity
-              style={styles.headerBtn}
+              style={headerBtnStyle}
               onPress={() => {
                 setActionConfig({
                   title: selectedCatName,
@@ -2370,28 +2343,25 @@ const Projects: React.FC = () => {
                 setActionModalVisible(true);
               }}
             >
-              <Ionicons name="ellipsis-vertical" size={20} color={colors.textMuted} />
+              <Ionicons name="ellipsis-vertical" size={20} color={COLOR_DARK_PURPLE} />
             </TouchableOpacity>
           ) : (
             <View style={{ width: 42, height: 42 }} />
           )}
         </View>
       )}
-    </AnimatedWavyHeader>
+    </ScreenTopWidget>
   );
 
   return (
-    <KeyboardAvoidingView 
-      style={[styles.container, { backgroundColor: colors.bg }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-    >
-      <StatusBar style={colors.statusBarStyle === "light-content" ? "light" : "dark"} />
-      <SafeAreaView style={styles.safeArea}>
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      <StatusBar style="dark" />
+      <View style={styles.safeArea}>
+        {renderHeader()}
         {layer === 'categories' && (
           <CategoriesView 
             styles={styles} colors={colors} userId={userId} isArabic={isArabic}
-            header={renderHeader()}
+            header={null}
             onAddCategory={() => setIsAddingCategory(true)} 
             onEditCategory={(cat) => { setEditingCategory({ id: cat._id, name: cat.name, icon: cat.icon, color: cat.color, tag: cat.tag }); setIsAddingCategory(true); }}
             onSelectCategory={(id, name) => { setSelectedCatId(id); setSelectedCatName(name); setLayer('categoryDetail'); }} 
@@ -2402,7 +2372,7 @@ const Projects: React.FC = () => {
         {layer === 'categoryDetail' && selectedCatId && (
           <CategoryDetailView 
             styles={styles} colors={colors} categoryId={selectedCatId} categoryName={selectedCatName} userId={userId} isArabic={isArabic}
-            header={renderHeader()}
+            header={null}
             onSelectProject={(id, name) => { setSelectedProjId(id); setSelectedProjName(name || ''); setLayer('detail'); }}
             onAddProject={() => setIsAddingProject(true)}
             onEditCategory={(cat) => { setEditingCategory({ id: cat._id, name: cat.name, icon: cat.icon, color: cat.color, tag: cat.tag }); setIsAddingCategory(true); }}
@@ -2422,7 +2392,7 @@ const Projects: React.FC = () => {
         {layer === 'subCategoryProjects' && selectedSubId && (
           <SubCategoryProjectsView 
             styles={styles} colors={colors} subCategoryId={selectedSubId} subCategoryName={selectedSubName} userId={userId}
-            header={renderHeader()}
+            header={null}
             onSelectProject={(id, name) => { setSelectedProjId(id); setSelectedProjName(name || ''); setLayer('detail'); }}
             onAddProject={() => setIsAddingProject(true)}
             onEditSubCategory={(sub) => { setEditingSubCategory({ id: sub._id, name: sub.name, icon: sub.icon, color: sub.color }); setIsAddingSubCategory(true); }}
@@ -2442,7 +2412,7 @@ const Projects: React.FC = () => {
         {layer === 'detail' && selectedProjId && (
           <ProjectDetailView 
             styles={styles} colors={colors} projectId={selectedProjId} userId={userId}
-            header={renderHeader()}
+            header={null}
             onEditProject={(proj) => { setEditingProject({ id: proj._id, name: proj.name, description: proj.description, icon: proj.icon, color: proj.color }); setIsAddingProject(true); }}
             onDeleteProject={(id) => {
                deleteProject({ id });
@@ -2452,7 +2422,7 @@ const Projects: React.FC = () => {
           />
         )}
 
-      </SafeAreaView>
+      </View>
 
       <AddCategoryModal 
         visible={isAddingCategory} 
@@ -2489,7 +2459,7 @@ const Projects: React.FC = () => {
       />
 
       <ScreenGuide visible={showGuide} tips={projectsTips} onDismiss={dismissGuide} isArabic={isArabic} />
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 

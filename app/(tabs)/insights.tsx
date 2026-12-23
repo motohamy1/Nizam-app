@@ -1,7 +1,7 @@
+import { StatusBar } from 'expo-status-bar';
 import ScreenBackground from '@/components/ScreenBackground';
 import React, { useMemo, useState } from 'react';
 import { View, Text, ScrollView, RefreshControl, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from 'convex/react';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
@@ -16,7 +16,7 @@ import { ConcernRadar } from '@/components/ConcernRadar';
 import { RoadmapView } from '@/components/RoadmapView';
 import { GoalAlignmentCard } from '@/components/GoalAlignmentCard';
 import { ProductivityTrends } from '@/components/ProductivityTrends';
-import AnimatedWavyHeader from '@/components/AnimatedWavyHeader';
+import ScreenTopWidget from '@/components/ScreenTopWidget';
 
 export default function InsightsScreen() {
   const { userId, language } = useAuth();
@@ -52,10 +52,11 @@ export default function InsightsScreen() {
   const isDark = isDarkMode;
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      <StatusBar style={colors.statusBarStyle === 'light-content' ? 'light' : 'dark'} />
       {/* Header */}
-      <AnimatedWavyHeader backgroundColor={isDarkMode ? 'transparent' : colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
-        <View style={[styles.header, { paddingVertical: 8 }]}>
+      <ScreenTopWidget bottomPadding={10}>
+        <View style={[styles.header, { paddingVertical: 4 }]}>
           <View style={styles.headerLeft}>
             <Ionicons name="analytics" size={26} color={colors.primary} />
             <Text style={[styles.headerTitle, { color: colors.text }]}>Insights</Text>
@@ -66,7 +67,7 @@ export default function InsightsScreen() {
             </Text>
           </View>
         </View>
-      </AnimatedWavyHeader>
+      </ScreenTopWidget>
 
       <ScrollView
         refreshControl={
@@ -170,7 +171,7 @@ export default function InsightsScreen() {
           </Text>
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 

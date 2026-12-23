@@ -4,9 +4,7 @@ import { useQuery } from 'convex/react';
 import {
   ActivityIndicator,
   Dimensions,
-  KeyboardAvoidingView,
   Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -17,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated';
 
 import { createHomeStyles } from "@/assets/styles/home.styles";
 import { useOfflineMutation } from "@/hooks/useOfflineMutation";
@@ -39,15 +38,13 @@ import {
   HomeFeatureKey,
   LIME_ACCENT,
   BAR_WIDGET_COLOR,
-  SECTION_VIOLET,
 } from "@/components/home";
 
 import { CardSwapItem } from "@/components/CardSwap";
 import FeatureBounceCards from "@/components/home/FeatureBounceCards";
 import {
+  FuzzyBotTabSwitcher,
   HomeMode,
-  HomeModeSwitch,
-  LiquidNotchHeader,
   LiquidTabPager,
   SpongyHomeView,
 } from "@/components/spongy";
@@ -63,8 +60,6 @@ import { startUpdate, pauseUpdate } from '@/utils/timerActions';
 import {
   ChecklistCard,
   UpcomingEventsCard,
-  MonthlyOverviewCard,
-  InsightsCard,
   EventManagementModal,
   EventData,
   UpcomingEventDisplay,
@@ -75,16 +70,6 @@ import { Id } from '../../convex/_generated/dataModel';
 import { getEffectiveTaskDay, resolveSleepCutoffHour, startOfDay } from '@/utils/taskDateUtils';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
-const months_en = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
-];
-
-const months_ar = [
-  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
-  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
-];
 
 const Index = () => {
   const router = useRouter();
@@ -103,23 +88,6 @@ const Index = () => {
   const updateTodoMutation = useOfflineMutation(api.todos.updateTodo, "todos:updateTodo");
   const setTimerMutation = useOfflineMutation(api.todos.setTimer, "todos:setTimer");
   const setTimerRunState = useOfflineMutation(api.todos.setTimerRunState, "todos:setTimerRunState");
-
-  // Yearly goals for monthly card
-  const currentYear = new Date().getFullYear();
-  const currentMonthIdx = new Date().getMonth();
-  const currentMonthName = isArabic ? months_ar[currentMonthIdx] : months_en[currentMonthIdx];
-  const yearlyGoals = useOfflineQuery<any[]>(
-    'yearlyGoals.getGoals',
-    api.yearlyGoals.getGoals,
-    userId ? { userId, year: currentYear } : 'skip'
-  ) || [];
-
-  // Daily insights for focus topics and wellbeing
-  const dailyInsights = useOfflineQuery(
-    'insights.daily',
-    api.insights.getLatestInsights,
-    userId ? { userId, period: "day" } : 'skip'
-  );
 
   // Local State
   const [isGlobalActionModalVisible, setGlobalActionModalVisible] = useState(false);
@@ -143,6 +111,14 @@ const Index = () => {
       ? requestedHomeMode
       : homeMode;
   const [activeFeatureCardId, setActiveFeatureCardId] = useState<string>('checklist');
+  const tabSwipeProgress = useSharedValue<number>(effectiveHomeMode === 'spongy' ? 0 : 1);
+  const normalScrollY = useSharedValue<number>(0);
+
+  const normalScrollHandler = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      normalScrollY.value = e.contentOffset.y;
+    },
+  });
 
   useEffect(() => {
     let active = true;
@@ -171,6 +147,7 @@ const Index = () => {
     router.setParams({ homeMode: next });
     await AsyncStorage.setItem('nizam_home_mode_v1', next).catch(() => {});
     if (next === 'normal') {
+      normalScrollY.value = 0;
       requestAnimationFrame(() => {
         scrollViewRef.current?.scrollTo({ y: 0, animated: false });
       });
@@ -282,31 +259,6 @@ const Index = () => {
       })
       .sort((a, b) => (a.startTime || a.date || 0) - (b.startTime || b.date || 0));
   }, [todos, todayStart]);
-
-  // Monthly Overview Stats
-  const { monthDoneCount, monthTotalCount, activeMonthlyGoals } = useMemo(() => {
-    const monthStart = new Date(currentYear, currentMonthIdx, 1).getTime();
-    const nextMonthStart = new Date(currentYear, currentMonthIdx + 1, 1).getTime();
-
-    let done = 0;
-    let total = 0;
-
-    normalizedTodos.forEach(t => {
-      const effectiveDay = getEffectiveTaskDay(t, todayStart, sleepCutoffHour);
-      if (effectiveDay >= monthStart && effectiveDay < nextMonthStart) {
-        total++;
-        if (t.status === 'done') done++;
-      }
-    });
-
-    const activeGoals = yearlyGoals.filter(g => !g.isCompleted).length;
-
-    return {
-      monthDoneCount: done,
-      monthTotalCount: Math.max(total, done),
-      activeMonthlyGoals: activeGoals,
-    };
-  }, [normalizedTodos, yearlyGoals, currentYear, currentMonthIdx, todayStart, sleepCutoffHour]);
 
   // Productivity & Streak Stats
   const { streakCount } = useMemo(() => {
@@ -619,38 +571,7 @@ const Index = () => {
       subtextColor: 'rgba(46, 16, 101, 0.72)',
       wireframe: false,
     },
-    {
-      id: 'monthly',
-      title: isArabic ? 'نظرة عامة على الشهر' : 'Monthly Overview',
-      subtitle: isArabic ? `${monthDoneCount} من ${monthTotalCount} مهام مكتملة` : `${monthDoneCount} of ${monthTotalCount} tasks done`,
-      icon: 'calendar-outline',
-      badge: activeMonthlyGoals > 0 ? `${activeMonthlyGoals} ${isArabic ? 'أهداف' : 'goals'}` : undefined,
-      accentColor: '#AFE607',
-      backgroundColor: '#FAF7EE',
-      gradientColors: ['#FAF7EE', '#F5F1E4', '#FAF7EE'] as const,
-      textureSource: require('@/assets/images/grain.png'),
-      borderColor: 'rgba(109, 40, 217, 0.16)',
-      iconColor: '#6D28D9',
-      textColor: '#2E1065',
-      subtextColor: 'rgba(46, 16, 101, 0.72)',
-      wireframe: false,
-    },
-    {
-      id: 'insights',
-      title: isArabic ? 'تحليلات ورؤى ذكية' : 'AI Insights & Wellbeing',
-      subtitle: isArabic ? 'رؤى مخصصة لتحسين إنتاجيتك' : 'Personalized productivity insights',
-      icon: 'sparkles-outline',
-      accentColor: '#AFE607',
-      backgroundColor: '#FAF7EE',
-      gradientColors: ['#FAF7EE', '#F5F1E4', '#FAF7EE'] as const,
-      textureSource: require('@/assets/images/grain.png'),
-      borderColor: 'rgba(109, 40, 217, 0.16)',
-      iconColor: '#6D28D9',
-      textColor: '#2E1065',
-      subtextColor: 'rgba(46, 16, 101, 0.72)',
-      wireframe: false,
-    },
-  ], [isArabic, checklistTotalCount, checklistDoneCount, upcomingEvents.length, monthDoneCount, monthTotalCount, activeMonthlyGoals]);
+  ], [isArabic, checklistTotalCount, checklistDoneCount, upcomingEvents.length]);
 
   const activeFeatureCardIndex = useMemo(() => {
     const idx = swapFeaturesList.findIndex((item) => item.id === activeFeatureCardId);
@@ -676,41 +597,18 @@ const Index = () => {
     }
   };
 
-  const featureSheetTitle = useMemo(() => {
-    switch (activeFeature) {
-      case 'checklist':
-        return isArabic ? 'قائمة المهام اليومية' : "Today's Checklist";
-      case 'reminders':
-        return isArabic ? 'المواعيد والتذكيرات' : 'Upcoming Reminders & Events';
-      case 'monthly':
-        return isArabic ? 'نظرة عامة على الشهر' : 'Monthly Overview';
-      case 'insights':
-        return isArabic ? 'تحليلات ورؤى ذكية' : 'AI Insights & Wellbeing';
-      default:
-        return '';
-    }
-  }, [activeFeature, isArabic]);
-
   return (
-    <KeyboardAvoidingView 
-      style={[styles.container, { backgroundColor: colors.bg }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
       <StatusBar style={effectiveHomeMode === 'spongy' ? (isDarkMode ? 'light' : 'dark') : 'dark'} />
 
-      <LiquidNotchHeader
+      <FuzzyBotTabSwitcher
         mode={effectiveHomeMode}
+        onChangeMode={handleChangeHomeMode}
         isDarkMode={isDarkMode}
         isArabic={isArabic}
-      >
-        <HomeModeSwitch
-          mode={effectiveHomeMode}
-          onChangeMode={handleChangeHomeMode}
-          isArabic={isArabic}
-          variant="notch"
-        />
-      </LiquidNotchHeader>
+        swipeProgress={tabSwipeProgress}
+        scrollOffsetY={normalScrollY}
+      />
 
       {/* Loading state before userId is resolved */}
       {!userId ? (
@@ -723,6 +621,7 @@ const Index = () => {
           onIndexChange={(idx) => {
             handleChangeHomeMode(idx === 0 ? 'spongy' : 'normal');
           }}
+          progressValue={tabSwipeProgress}
           isArabic={isArabic}
           backgroundColor={colors.bg}
           veilColor={isDarkMode ? 'rgba(14, 15, 20, 0.28)' : 'rgba(30, 27, 53, 0.12)'}
@@ -741,28 +640,15 @@ const Index = () => {
           }
           secondPage={
             <View style={[styles.container, { backgroundColor: colors.bg }]}>
-              {/* Top Safe Area / Status Bar backdrop matching #8b53fe */}
-              <View
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: insets.top,
-                  backgroundColor: BAR_WIDGET_COLOR,
-                  zIndex: 10,
-                  pointerEvents: 'none',
-                }}
-              />
-
               {todos === undefined ? (
                 <View style={styles.loadingContainer}>
                   <ActivityIndicator size="large" color={colors.secondary} />
                 </View>
               ) : (
                 <>
-                  <ScrollView
+                  <Animated.ScrollView
                     ref={scrollViewRef}
+                    onScroll={normalScrollHandler}
                     contentContainerStyle={[
                       styles.scrollContent,
                       { paddingBottom: insets.bottom + 120 },
@@ -795,20 +681,8 @@ const Index = () => {
                       taskCounts={dayTaskCounts}
                     />
 
-                    {/* 2. FEATURES & TOOLS: BounceCards pile (cream, violet & lime) */}
+                    {/* 2. FEATURES & TOOLS: BounceCards pile (title removed, spacing preserved) */}
                     <View style={styles.cardSwapSection}>
-                      <View style={[styles.sectionHeader, isArabic && styles.rowRtl]}>
-                        <View style={[styles.sectionTitleGroup, isArabic && styles.rowRtl]}>
-                          <Ionicons name="apps-outline" size={17} color={isDarkMode ? SECTION_VIOLET : '#8B53FE'} />
-                          <Text style={[styles.sectionTitle, { color: isDarkMode ? SECTION_VIOLET : '#8B53FE' }]}>
-                            {isArabic ? 'الميزات والأدوات' : 'Features & Tools'}
-                          </Text>
-                        </View>
-                        <Text style={[styles.sectionHint, { color: isDarkMode ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.45)' }]}>
-                          {isArabic ? 'اسحب للتنقل • اضغط للفتح' : 'Swipe to browse • Tap to open'}
-                        </Text>
-                      </View>
-
                       <FeatureBounceCards
                         items={swapFeaturesList}
                         isArabic={isArabic}
@@ -849,7 +723,7 @@ const Index = () => {
                       onPauseTask={handlePauseTask}
                       onOpenTaskDetails={(id) => handleEditTask(id)}
                     />
-                  </ScrollView>
+                  </Animated.ScrollView>
 
                   {/* Floating Call-To-Action Button — Fully Circular with Icon Only */}
                   <TouchableOpacity
@@ -873,7 +747,7 @@ const Index = () => {
         />
       )}
 
-      {/* Feature Sheet Modal for Checklist, Reminders, Monthly, Insights */}
+      {/* Feature Sheet Modal for Checklist & Reminders */}
       <FeatureSheet
         visible={activeFeature !== null}
         onClose={() => setActiveFeature(null)}
@@ -906,30 +780,6 @@ const Index = () => {
             events={upcomingEvents}
             onOpenEventModal={handleOpenEventModal}
             onToggleDone={handleToggleEventDone}
-          />
-        )}
-
-        {activeFeature === 'monthly' && (
-          <MonthlyOverviewCard
-            monthName={currentMonthName}
-            year={currentYear}
-            completedTasks={monthDoneCount}
-            totalTasks={monthTotalCount}
-            activeGoalsCount={activeMonthlyGoals}
-            onPress={() => {
-              setActiveFeature(null);
-              router.push('/(tabs)/planner');
-            }}
-          />
-        )}
-
-        {activeFeature === 'insights' && (
-          <InsightsCard
-            insights={dailyInsights}
-            onPress={() => {
-              setActiveFeature(null);
-              router.push('/(tabs)/insights');
-            }}
           />
         )}
       </FeatureSheet>
@@ -987,7 +837,7 @@ const Index = () => {
         onDismiss={dismissGuide}
         isArabic={isArabic}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 
@@ -1004,35 +854,10 @@ const styles = StyleSheet.create({
     flexGrow: 1,
   },
   cardSwapSection: {
-    marginTop: 14,
+    marginTop: 39,
     marginBottom: 16,
     alignItems: 'center',
     width: '100%',
-  },
-  sectionHeader: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 22,
-    marginBottom: 6,
-  },
-  sectionTitleGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  sectionTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    letterSpacing: -0.2,
-  },
-  sectionHint: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  rowRtl: {
-    flexDirection: 'row-reverse',
   },
   pinnedSection: {
     paddingHorizontal: 16,

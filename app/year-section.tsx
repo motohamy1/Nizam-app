@@ -3,7 +3,6 @@ import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-nati
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { KeyboardAvoidingView, Platform } from 'react-native';
 import useTheme from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { useTranslation } from '@/utils/i18n';
@@ -33,10 +32,7 @@ const YearSection = () => {
     : (isArabic ? 'الإنجازات' : 'Achievements');
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <SafeAreaView style={{ flex: 1 }}>
         <AnimatedWavyHeader backgroundColor={colors.bg} waveHeight={10} contentStyle={{ paddingBottom: 2 }}>
           <View style={[styles.headerRow, isArabic && styles.rowReverse]}>
@@ -98,7 +94,7 @@ const YearSection = () => {
           </LivePress>
         </ScrollView>
       </SafeAreaView>
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 

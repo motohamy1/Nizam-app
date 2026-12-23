@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StatusBar, Alert } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar, Alert } from 'react-native';
+import { KeyboardAwareFormScrollView } from '@/components/keyboard';
 import { useMutation } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import useTheme from '@/hooks/useTheme';
@@ -72,16 +73,11 @@ const AuthScreen = () => {
              <Ionicons name="close" size={24} color={colors.textMuted} />
           </TouchableOpacity>
         </View>
-        <KeyboardAvoidingView 
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={{ flex: 1 }}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}
+        <KeyboardAwareFormScrollView 
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: 40 }]} 
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <ScrollView 
-            contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]} 
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
             <View style={styles.header}>
               <View style={[styles.logoContainer, { backgroundColor: colors.primary, shadowColor: colors.text }]}>
                 <Ionicons name="checkbox" size={40} color={colors.primaryText} />
@@ -101,8 +97,8 @@ const AuthScreen = () => {
                   <View style={[styles.inputWrapper, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: isArabic ? 'row-reverse' : 'row', shadowColor: colors.text }]}>
                     <Ionicons name="person-outline" size={20} color={colors.surfaceText + '60'} />
                     <TextInput
-                      style={[styles.input, { color: colors.surfaceText, minHeight: 50, paddingVertical: Platform.OS === 'ios' ? 12 : 8 }, isArabic && { textAlign: 'right' }]}
-                      multiline={true} blurOnSubmit={true} scrollEnabled={false}
+                      style={[styles.input, { color: colors.surfaceText }, isArabic && { textAlign: 'right' }]}
+                      returnKeyType="next"
                       placeholder={isArabic ? "جون دو" : "John Doe"}
                       placeholderTextColor={colors.surfaceText + '40'}
                       value={name}
@@ -169,8 +165,7 @@ const AuthScreen = () => {
                 </TouchableOpacity>
               </View>
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </KeyboardAwareFormScrollView>
       </SafeAreaView>
     </View>
   );

@@ -40,6 +40,7 @@ import { useTranslation } from "@/utils/i18n";
 import { NOTIFICATION_CATEGORIES, Notifications, TIMER_ACTIONS } from "@/utils/notifications";
 import { useEffect } from "react";
 import { Platform } from "react-native";
+import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { useSpongyCompanion } from "@/hooks/useSpongyCompanion";
@@ -136,15 +137,17 @@ function RootLayoutContent() {
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <ThemeProvider>
-        <KeyboardProvider>
-          <ConvexProvider client={convex}>
-            <AuthProvider>
-              <RootLayoutContent />
-            </AuthProvider>
-          </ConvexProvider>
-        </KeyboardProvider>
-      </ThemeProvider>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <ThemeProvider>
+          <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
+            <ConvexProvider client={convex}>
+              <AuthProvider>
+                <RootLayoutContent />
+              </AuthProvider>
+            </ConvexProvider>
+          </KeyboardProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
     </GestureHandlerRootView>
   );
 }
