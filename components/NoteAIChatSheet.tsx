@@ -8,8 +8,8 @@ import { View,
   ActivityIndicator,
   Platform,
   Clipboard,
-  Alert,
   type ScrollViewInstance } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';

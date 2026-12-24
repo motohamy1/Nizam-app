@@ -318,6 +318,15 @@ export const createNotesStyles = (colors: ColorScheme, isArabic: boolean = false
       flexDirection: 'row',
       gap: 8,
     },
+    noteTopArea: {
+      position: 'relative',
+      paddingBottom: 10,
+    },
+    noteWheelWrap: {
+      position: 'absolute',
+      top: 0,
+      zIndex: 5,
+    },
     inlineReminderHeader: {
       flexDirection: 'column',
       alignItems: 'stretch',

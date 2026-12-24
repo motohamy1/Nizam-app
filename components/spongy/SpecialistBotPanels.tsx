@@ -127,63 +127,24 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
     }
   };
 
-  return (
-    <View style={styles.container}>
-      {/* Bot Switcher Strip */}
-      {!hideTabStrip && (
-        <LiquidModePill<BotTab>
-          options={BOTS.map((b) => ({
-            key: b.key,
-            label: isArabic ? b.ar : b.en,
-            icon: b.icon,
-            activeColor:
-              b.key === 'goals'
-                ? palette.cream
-                : b.key === 'spaces'
-                ? palette.mint
-                : b.key === 'streak'
-                ? palette.lime
-                : palette.lavender,
-            activeTextColor:
-              b.key === 'goals'
-                ? palette.onCream
-                : b.key === 'spaces'
-                ? palette.onMint
-                : b.key === 'streak'
-                ? palette.onLime
-                : palette.onLavender,
-          }))}
-          value={activeBot}
-          onChange={onSelectBot}
-          rtl={isArabic}
-          height={34}
-          fontSize={10.5}
-          variant="ripple"
-          shellBg={palette.surface}
-          shellBorder={palette.border}
-          thumbBg={palette.lavender}
-          activeTextColor={palette.onLavender}
-          idleTextColor={palette.inkMuted}
-          lockPageId="specialist-bot-pill"
-        />
-      )}
-
-      <LiquidSwipePanel
-        activeKey={activeBot}
-        order={['spongy', 'goals', 'spaces', 'streak']}
-        variant="droplet"
-        rtl={isArabic}
-        onSwipeIndex={(next) => onSelectBot(next as BotTab)}
-        lockPageId="specialist-bot-swipe"
-      >
-
+  const panelContent = (
+    <>
       {/* Goals Bot Panel */}
       {activeBot === 'goals' && (
-        <View style={[styles.panel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View
+          style={[
+            hideTabStrip ? styles.standalonePanel : styles.panel,
+            !hideTabStrip && { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <View style={[styles.panelHeader, isArabic && styles.rowRtl]}>
-            <Text style={[styles.panelTitle, { color: palette.ink }]}>
-              {isArabic ? 'بوت الأهداف' : 'Goals Bot'}
-            </Text>
+            {!hideTabStrip ? (
+              <Text style={[styles.panelTitle, { color: palette.ink }]}>
+                {isArabic ? 'بوت الأهداف' : 'Goals Bot'}
+              </Text>
+            ) : (
+              <View />
+            )}
             <TouchableOpacity
               onPress={() => {
                 onCloseModal?.();
@@ -263,11 +224,20 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
 
       {/* Spaces Bot Panel */}
       {activeBot === 'spaces' && (
-        <View style={[styles.panel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View
+          style={[
+            hideTabStrip ? styles.standalonePanel : styles.panel,
+            !hideTabStrip && { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <View style={[styles.panelHeader, isArabic && styles.rowRtl]}>
-            <Text style={[styles.panelTitle, { color: palette.ink }]}>
-              {isArabic ? 'بوت المساحات والمشاريع' : 'Spaces Bot'}
-            </Text>
+            {!hideTabStrip ? (
+              <Text style={[styles.panelTitle, { color: palette.ink }]}>
+                {isArabic ? 'بوت المساحات والمشاريع' : 'Spaces Bot'}
+              </Text>
+            ) : (
+              <View />
+            )}
             <TouchableOpacity
               onPress={() => {
                 onCloseModal?.();
@@ -352,7 +322,12 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
 
       {/* Streak Bot Panel */}
       {activeBot === 'streak' && (
-        <View style={[styles.panel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View
+          style={[
+            hideTabStrip ? styles.standalonePanel : styles.panel,
+            !hideTabStrip && { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <View style={[styles.panelHeader, isArabic && styles.rowRtl]}>
             <View style={[styles.streakTitleRow, isArabic && styles.rowRtl]}>
               <Ionicons name="flame" size={20} color={palette.lime} />
@@ -448,14 +423,71 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
           </TouchableOpacity>
         </View>
       )}
-      </LiquidSwipePanel>
+    </>
+  );
+
+  return (
+    <View style={styles.container}>
+      {/* Bot Switcher Strip */}
+      {!hideTabStrip && (
+        <LiquidModePill<BotTab>
+          options={BOTS.map((b) => ({
+            key: b.key,
+            label: isArabic ? b.ar : b.en,
+            icon: b.icon,
+            activeColor:
+              b.key === 'goals'
+                ? palette.cream
+                : b.key === 'spaces'
+                ? palette.mint
+                : b.key === 'streak'
+                ? palette.lime
+                : palette.lavender,
+            activeTextColor:
+              b.key === 'goals'
+                ? palette.onCream
+                : b.key === 'spaces'
+                ? palette.onMint
+                : b.key === 'streak'
+                ? palette.onLime
+                : palette.onLavender,
+          }))}
+          value={activeBot}
+          onChange={onSelectBot}
+          rtl={isArabic}
+          height={34}
+          fontSize={10.5}
+          variant="ripple"
+          shellBg={palette.surface}
+          shellBorder={palette.border}
+          thumbBg={palette.lavender}
+          activeTextColor={palette.onLavender}
+          idleTextColor={palette.inkMuted}
+          lockPageId="specialist-bot-pill"
+        />
+      )}
+
+      {hideTabStrip ? (
+        panelContent
+      ) : (
+        <LiquidSwipePanel
+          activeKey={activeBot}
+          order={['spongy', 'goals', 'spaces', 'streak']}
+          variant="droplet"
+          rtl={isArabic}
+          onSwipeIndex={(next) => onSelectBot(next as BotTab)}
+          lockPageId="specialist-bot-swipe"
+        >
+          {panelContent}
+        </LiquidSwipePanel>
+      )}
 
       {/* Existing AI Goal Generator Modal — now hosted exclusively inside Goals Bot */}
       <AIGoalGeneratorModal
         visible={aiGoalVisible}
         onClose={() => setAiGoalVisible(false)}
         year={currentYear}
-        month={new Date().getMonth() + 1}
+        month={new Date().getMonth()}
         userId={userId}
         isArabic={isArabic}
       />
@@ -543,6 +575,9 @@ export const SpecialistBotPanels: React.FC<SpecialistBotPanelsProps> = ({
 
 const styles = StyleSheet.create({
   container: {
+    gap: 12,
+  },
+  standalonePanel: {
     gap: 12,
   },
   strip: {

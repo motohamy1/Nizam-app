@@ -7,13 +7,14 @@ import useTheme from '@/hooks/useTheme';
 import { isLightColor, modeColor } from '@/utils/colorUtils';
 import { useTranslation } from '@/utils/i18n';
 import { getServerNow } from '@/utils/offlineStorage';
-import { buildParentStartUpdates, buildPauseUpdates, buildSubtaskPauseUpdates, buildSubtaskStartUpdates, rollupSubTimers } from '@/utils/timerActions';
-import { scheduleReminderNotification, showTaskCompletedNotification } from '@/utils/notifications';
+import { buildParentStartUpdates, buildPauseUpdates, buildSubtaskPauseUpdates, buildSubtaskStartUpdates, computeActualDurationMs, rollupSubTimers } from '@/utils/timerActions';
+import { scheduleReminderNotification, scheduleTimerCompletion, showTaskCompletedNotification } from '@/utils/notifications';
 import { useSubtaskTimerNotifications } from '@/hooks/useSubtaskTimerNotifications';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, LayoutAnimation, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
+import { ActivityIndicator, LayoutAnimation, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
 import { KeyboardBottomInset, KeyboardController, KeyboardModalSheet } from '@/components/keyboard';
 import { InlineTimerPicker } from './InlineTimerPicker';
@@ -92,6 +93,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<string>("Medium");
   const [status, setStatus] = useState<string>("not_started");
+  const [startImmediately, setStartImmediately] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [newSubtaskText, setNewSubtaskText] = useState("");
   const [hashtags, setHashtags] = useState<string[]>([]);
@@ -110,9 +112,9 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
     if (todo?.status === 'in_progress' && todo?.timerStartTime) {
       const tick = () => {
         const elapsed = Math.max(0, getServerNow() - todo.timerStartTime!);
-        if (todo.timerDirection === 'up') {
+        if (todo.timerDirection === 'up' || !todo.timerDuration) {
           setTimeLeft(elapsed);
-        } else if (todo.timerDuration) {
+        } else {
           setTimeLeft(Math.max(0, todo.timerDuration - elapsed));
         }
       };
@@ -193,6 +195,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
       setMinutes("0");
       setDueDate(undefined);
       setStatus("not_started");
+      setStartImmediately(false);
       setNewSubtaskText("");
       setIsEditingTimer(false);
       setTimerDirection('down');
@@ -238,7 +241,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
     }
   }, [visible]);
 
-  const handleClose = () => {
+  const handleClose = (forceStartNow: boolean = false) => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
 
@@ -251,23 +254,46 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
       const h = parseInt(hours) || 0;
       const m = parseInt(minutes) || 0;
       const ms = (h * 3600 + m * 60) * 1000;
+      const shouldStartNow = forceStartNow || startImmediately || status === 'in_progress';
+      const nowTs = getServerNow();
+      const effectiveDueDate = dueDate ?? (shouldStartNow ? nowTs : undefined);
+      const effectiveTitle = editText.trim();
+      const resolvedTimerDir =
+        timerDirection === 'up'
+          ? 'up'
+          : ms > 0
+          ? 'down'
+          : shouldStartNow
+          ? 'up'
+          : undefined;
       
       addTodo({
         userId,
-        text: editText.trim(),
+        text: effectiveTitle,
         description: description.trim(),
         priority: priority,
-        date: initialDate || Date.now(),
-        dueDate: dueDate,
-        status: status,
+        date: initialDate || nowTs,
+        dueDate: effectiveDueDate,
+        status: shouldStartNow ? 'in_progress' : status,
+        ...(shouldStartNow ? { timerStartTime: nowTs } : {}),
         ...(draftLink?.categoryId ? { categoryId: draftLink.categoryId as any } : {}),
         ...(draftLink?.subCategoryId ? { subCategoryId: draftLink.subCategoryId as any } : {}),
         ...(draftLink?.projectId ? { projectId: draftLink.projectId } : projectId ? { projectId } : {}),
         ...(draftLink?.goalId ? { goalId: draftLink.goalId as any } : {}),
         ...(hashtags.length > 0 ? { hashtags } : {}),
-        ...(timerDirection === 'up' ? { timerDirection: 'up' } : ms > 0 ? { timerDuration: ms, timerDirection: 'down' } : {}),
+        ...(ms > 0 ? { timerDuration: ms } : {}),
+        ...(resolvedTimerDir ? { timerDirection: resolvedTimerDir } : {}),
       }).then((parentIdResult: any) => {
         const parentId = typeof parentIdResult === 'string' ? parentIdResult : parentIdResult?._id;
+        if (shouldStartNow && parentId && ms > 0 && resolvedTimerDir !== 'up') {
+          scheduleTimerCompletion(
+            String(parentId),
+            effectiveTitle,
+            ms,
+            false,
+            isArabic ? 'ar' : 'en'
+          ).catch(() => {});
+        }
         for (const sub of pendingSubtasks) {
           const subLink = sub.link && sub.link.type !== 'none' ? {
             ...(sub.link.categoryId ? { categoryId: sub.link.categoryId as any } : {}),
@@ -304,6 +330,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
     setMinutes("0");
     setDueDate(undefined);
     setStatus("not_started");
+    setStartImmediately(false);
     setNewSubtaskText("");
     setIsEditingTimer(false);
     setTimerDirection('down');
@@ -787,6 +814,59 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                 />
               </View>
 
+              {/* Quick Start Controls for brand-new drafts */}
+              {!currentTodoId && (
+                <View style={[styles.section]}>
+                  <View
+                    style={{
+                      flexDirection: isArabic ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: colors.surface,
+                      borderColor: startImmediately ? '#C8F135' : colors.border,
+                      borderWidth: 1,
+                      borderRadius: 16,
+                      padding: 12,
+                      gap: 10,
+                    }}
+                  >
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}
+                      onPress={() => setStartImmediately((prev) => !prev)}
+                      activeOpacity={0.82}
+                    >
+                      <Ionicons
+                        name={startImmediately ? 'play-circle' : 'play-circle-outline'}
+                        size={20}
+                        color={startImmediately ? (isDarkMode ? '#C8F135' : '#4D6B00') : colors.textMuted}
+                      />
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text, textAlign: isArabic ? 'right' : 'left' }}>
+                        {isArabic ? 'ابدأ المهمة فوراً' : 'Start right away'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={!editText.trim()}
+                      onPress={() => handleClose(true)}
+                      style={{
+                        flexDirection: isArabic ? 'row-reverse' : 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: editText.trim() ? '#C8F135' : colors.surfaceHigh,
+                        paddingHorizontal: 12,
+                        paddingVertical: 9,
+                        borderRadius: 12,
+                        opacity: editText.trim() ? 1 : 0.5,
+                      }}
+                    >
+                      <Ionicons name="play" size={14} color={editText.trim() ? '#16270E' : colors.textMuted} />
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: editText.trim() ? '#16270E' : colors.textMuted }}>
+                        {isArabic ? 'حفظ وبدء' : 'Create & Start'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+
               {/* Timer Section Selection */}
               {(!todo?.timerDuration && effectiveTimerDirection !== 'up') && !isEditingTimer && (
                 <View style={[styles.section]}>
@@ -1042,7 +1122,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                       style={[styles.mainControlButton, { backgroundColor: projectColor }]}
                       onPress={() => {
                         if (!currentTodoId) {
-                          handleClose();
+                          handleClose(true);
                         } else if (todo?.status === 'in_progress') {
                           const updates = buildPauseUpdates(todo as any, (subtasks || []) as any[]);
                           if (updates.length > 0) setTimerRunState({ updates });
@@ -1067,14 +1147,20 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                       <Ionicons name="refresh" size={20} color={projectColor} />
                     </TouchableOpacity>
 
-                    {isCountUp && (
+                    {currentTodoId && todo?.status !== 'done' && (
                       <TouchableOpacity 
                         style={[styles.secondaryButton, { borderColor: colors.success + '40', backgroundColor: isDarkMode ? colors.success + '26' : colors.success + '1A' }]}
                         onPress={() => {
-                          if (currentTodoId) {
-                            updateStatus({ id: currentTodoId, status: 'done' });
-                            showTaskCompletedNotification(todo?.text || editText, isArabic ? 'ar' : 'en');
-                          }
+                          const actualDurationMs = todo ? computeActualDurationMs(todo) : undefined;
+                          import('@/utils/notifications')
+                            .then((n) => n.cancelTaskNotification(String(currentTodoId)))
+                            .catch(() => {});
+                          updateStatus({
+                            id: currentTodoId,
+                            status: 'done',
+                            ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
+                          });
+                          showTaskCompletedNotification(todo?.text || editText, isArabic ? 'ar' : 'en');
                         }}
                       >
                         <Ionicons name="checkmark-circle" size={20} color={colors.success} />
@@ -1135,21 +1221,44 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                     style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: status === 'in_progress' ? colors.warning : 'transparent', backgroundColor: status === 'in_progress' ? colors.warning : 'transparent' }}
                   >
                     <Ionicons name="play" size={14} color={status === 'in_progress' ? '#000' : colors.textMuted} />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: status === 'in_progress' ? '#000' : colors.textMuted }}>{t.inProgress}</Text>
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: status === 'in_progress' ? '#000' : colors.textMuted }}>{t.inProgress}</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      setStatus('paused');
+                      if (currentTodoId && todo) {
+                        const updates = buildPauseUpdates(todo as any, (subtasks || []) as any[]);
+                        if (updates.length > 0) setTimerRunState({ updates });
+                        else updateStatus({ id: currentTodoId, status: 'paused' });
+                      }
+                    }}
+                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: status === 'paused' ? colors.primary : 'transparent', backgroundColor: status === 'paused' ? colors.primary : 'transparent' }}
+                  >
+                    <Ionicons name="pause" size={14} color={status === 'paused' ? colors.primaryText : colors.textMuted} />
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: status === 'paused' ? colors.primaryText : colors.textMuted }}>{isArabic ? 'متوقف' : 'Paused'}</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     onPress={() => {
                       setStatus('done');
                       if (currentTodoId) {
-                        updateStatus({ id: currentTodoId, status: 'done' });
+                        const actualDurationMs = todo ? computeActualDurationMs(todo) : undefined;
+                        import('@/utils/notifications')
+                          .then((n) => n.cancelTaskNotification(String(currentTodoId)))
+                          .catch(() => {});
+                        updateStatus({
+                          id: currentTodoId,
+                          status: 'done',
+                          ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
+                        });
                         showTaskCompletedNotification(todo?.text || editText, isArabic ? 'ar' : 'en');
                       }
                     }}
                     style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: status === 'done' ? colors.success : 'transparent', backgroundColor: status === 'done' ? colors.success : 'transparent' }}
                   >
                     <Ionicons name="checkmark-circle" size={14} color={status === 'done' ? '#000' : colors.textMuted} />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: status === 'done' ? '#000' : colors.textMuted }}>{t.done}</Text>
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: status === 'done' ? '#000' : colors.textMuted }}>{t.done}</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -1160,7 +1269,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                     style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: status === 'not_done' ? colors.danger : 'transparent', backgroundColor: status === 'not_done' ? colors.danger : 'transparent' }}
                   >
                     <Ionicons name="close-circle" size={14} color={status === 'not_done' ? '#000' : colors.textMuted} />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: status === 'not_done' ? '#000' : colors.textMuted }}>{t.notDone}</Text>
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: status === 'not_done' ? '#000' : colors.textMuted }}>{t.notDone}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1607,7 +1716,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                   elevation: 4,
                 }
               ]} 
-              onPress={handleClose}
+              onPress={() => handleClose(false)}
               activeOpacity={0.88}
             >
               <Text style={[styles.doneButtonText, { color: doneButtonTextColor, fontWeight: '800' }]}>{isArabic ? "تم" : "Done"}</Text>

@@ -15,8 +15,8 @@ import {
   StyleSheet,
   ActivityIndicator,
   Platform,
-  Alert,
 } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import useTheme from '@/hooks/useTheme';
@@ -267,6 +267,14 @@ export const AIGoalGeneratorModal: React.FC<AIGoalGeneratorModalProps> = ({
           {/* STATE 1: INITIAL PROMPT INPUT (Before Draft Created) */}
           {!session.draft && !isAnalyzing && (
             <View style={styles.initialScreen}>
+              {Boolean(session.errorMessage) && (
+                <View style={[styles.errorBanner, isArabic && styles.rowRtl]}>
+                  <Ionicons name="alert-circle-outline" size={18} color={T.danger} />
+                  <Text style={[styles.errorBannerText, isArabic && styles.textRtl]}>
+                    {session.errorMessage}
+                  </Text>
+                </View>
+              )}
               {session.stagedGoals.length > 0 && (
                 <View style={styles.stagedBanner}>
                   <View style={[styles.stagedBannerHeader, isArabic && styles.rowRtl]}>
@@ -521,6 +529,24 @@ const createStyles = (T: any, isDarkMode?: boolean) => StyleSheet.create({
     borderColor: isDarkMode ? '#34264F' : '#D0F0C0',
     padding: 12,
     marginBottom: 4,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: isDarkMode ? '#2A1620' : '#FEF2F2',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: isDarkMode ? '#5A2333' : '#FECACA',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: isDarkMode ? '#FCA5A5' : '#B91C1C',
+    lineHeight: 18,
   },
   stagedBannerHeader: {
     flexDirection: 'row',

@@ -189,7 +189,7 @@ export default function AddScreen() {
     isRecording,
     isPaused,
     duration: recordingDuration,
-    audioLevel,
+    audioLevelShared,
     startRecording,
     pauseRecording,
     resumeRecording,
@@ -692,7 +692,7 @@ export default function AddScreen() {
               >
                 <VoiceWaveform
                   isListening={isRecording && !isPaused}
-                  audioLevel={audioLevel}
+                  audioLevelShared={audioLevelShared}
                   height={104}
                 />
               </TouchableOpacity>

@@ -55,7 +55,7 @@ import ScreenGuide, { GuideTip } from "@/components/ScreenGuide";
 import TaskDetailModal from "@/components/TaskDetailModal";
 import { QuickAddTaskModal } from "@/components/QuickAddTaskModal";
 import TimerModal from "@/components/TimerModal";
-import { startUpdate, pauseUpdate } from '@/utils/timerActions';
+import { buildParentStartUpdates, buildPauseUpdates, computeActualDurationMs } from '@/utils/timerActions';
 
 import {
   ChecklistCard,
@@ -369,26 +369,44 @@ const Index = () => {
   };
 
   // Task Actions
-  const handleRunTask = (task: any) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (task.timerDuration || task.timerDirection === 'up') {
-      setTimerRunState({ updates: [startUpdate(task)] });
-    } else {
-      updateStatus({ id: task._id, status: 'in_progress' });
-    }
-  };
+  const getTaskSubtasks = useCallback((taskId: string) => {
+    return (linkedChildren || [])
+      .filter((c: any) => c.parentId === taskId)
+      .map((c: any) => ({ ...c, _id: c._id || c.id }));
+  }, [linkedChildren]);
 
-  const handlePauseTask = (task: any) => {
+  const handleRunTask = useCallback((task: any) => {
+    if (!task?._id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const taskSubtasks = getTaskSubtasks(String(task._id));
+    setTimerRunState({ updates: buildParentStartUpdates(task, taskSubtasks) });
+  }, [getTaskSubtasks, setTimerRunState]);
+
+  const handlePauseTask = useCallback((task: any) => {
+    if (!task?._id) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (task.timerDuration || task.timerDirection === 'up') {
-      const update = pauseUpdate(task);
-      if (update) {
-        setTimerRunState({ updates: [update] });
-        return;
-      }
+    const taskSubtasks = getTaskSubtasks(String(task._id));
+    const updates = buildPauseUpdates(task, taskSubtasks);
+    if (updates.length > 0) {
+      setTimerRunState({ updates });
+      return;
     }
     updateStatus({ id: task._id, status: 'paused' });
-  };
+  }, [getTaskSubtasks, setTimerRunState, updateStatus]);
+
+  const handleCompleteTask = useCallback((task: any) => {
+    if (!task?._id) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    import('@/utils/notifications')
+      .then((n) => n.cancelTaskNotification(String(task._id)))
+      .catch(() => {});
+    const actualDurationMs = computeActualDurationMs(task);
+    updateStatus({
+      id: task._id,
+      status: 'done',
+      ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
+    });
+  }, [updateStatus]);
 
   // Open Day Planner in tabs
   const handleOpenDayPlanner = (dayTimestamp: number) => {
@@ -635,6 +653,11 @@ const Index = () => {
                 isArabic={isArabic}
                 language={language}
                 todos={todos}
+                sleepCutoffHour={sleepCutoffHour}
+                onRunTask={handleRunTask}
+                onPauseTask={handlePauseTask}
+                onCompleteTask={handleCompleteTask}
+                onOpenTaskDetails={(id) => handleEditTask(id)}
               />
             </View>
           }

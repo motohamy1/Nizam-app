@@ -136,13 +136,19 @@ export const addTodo = mutation({
       finalStatus = "not_started";
     }
 
+    const isStartingNow = finalStatus === "in_progress";
+    const startTs = isStartingNow ? (args.timerStartTime ?? Date.now()) : args.timerStartTime;
+    const resolvedTimerDirection =
+      args.timerDirection ?? (isStartingNow && !args.timerDuration ? "up" : undefined);
+
     const todoId = await ctx.db.insert("todos", {
       userId: args.userId,
       text: args.text,
       status: finalStatus as any,
       ...(args.timerDuration && { timerDuration: args.timerDuration }),
-      ...(args.timerDirection && { timerDirection: args.timerDirection }),
-      ...(args.timerStartTime && { timerStartTime: args.timerStartTime }),
+      ...(resolvedTimerDirection && { timerDirection: resolvedTimerDirection }),
+      ...(startTs !== undefined && { timerStartTime: startTs }),
+      ...(isStartingNow && { timerFirstStartTime: startTs }),
       ...(args.dueDate && { dueDate: args.dueDate }),
       ...(args.projectId && { projectId: args.projectId }),
       ...(args.date && { date: args.date }),
@@ -245,12 +251,29 @@ export const updateStatus = mutation({
       // is lost and the next start resumes from the full duration — the
       // parent "gaining back" time (looking like a sum with the subtask).
       const elapsed = Math.max(0, now - todo.timerStartTime);
-      if (todo.timerDirection === 'up') {
+      if (todo.timerDirection === 'up' || !todo.timerDuration) {
         patch.timeLeftAtPause = elapsed;
-      } else if (todo.timerDuration) {
+      } else {
         patch.timeLeftAtPause = Math.max(0, todo.timerDuration - elapsed);
       }
       patch.timerStartTime = undefined;
+    } else if (args.status === 'done') {
+      if (args.actualDurationMs === undefined) {
+        let computedActual: number | undefined;
+        if (todo.status === 'in_progress' && typeof todo.timerStartTime === 'number') {
+          computedActual = Math.max(0, now - todo.timerStartTime);
+        } else if (todo.status === 'paused' && typeof todo.timeLeftAtPause === 'number') {
+          computedActual =
+            todo.timerDirection === 'up' || !todo.timerDuration
+              ? Math.max(0, todo.timeLeftAtPause)
+              : Math.max(0, todo.timerDuration - todo.timeLeftAtPause);
+        }
+        if (computedActual !== undefined && computedActual > 0) {
+          patch.actualDurationMs = computedActual;
+        }
+      }
+      patch.timerStartTime = undefined;
+      patch.timeLeftAtPause = undefined;
     } else if (args.status === 'not_started') {
       patch.timerStartTime = undefined;
       patch.timeLeftAtPause = undefined;
@@ -264,7 +287,7 @@ export const updateStatus = mutation({
         const dayKey = todo.originDayKey || new Date(now).toISOString().slice(0, 10);
         const durationMs = Math.max(
           60000,
-          args.actualDurationMs ?? todo.actualDurationMs ?? todo.timerDuration ?? 15 * 60000
+          args.actualDurationMs ?? patch.actualDurationMs ?? todo.actualDurationMs ?? todo.timerDuration ?? 15 * 60000
         );
         const hasExactWindow =
           typeof todo.timerFirstStartTime === "number" && todo.timerFirstStartTime < now;
@@ -301,7 +324,12 @@ export const updateStatus = mutation({
         if (args.status === "done") {
           // Mark ALL subtasks as done when parent is completed
           if (sub.status !== "done") {
-            await ctx.db.patch(sub._id, { status: "done", completedAt: Date.now() });
+            await ctx.db.patch(sub._id, {
+              status: "done",
+              completedAt: Date.now(),
+              timerStartTime: undefined,
+              timeLeftAtPause: undefined,
+            });
           }
         } else if (sub.status === "in_progress") {
           // If pausing parent, pause running subtasks
@@ -557,34 +585,35 @@ export const setTimerRunState = mutation({
       if (!todo) continue;
 
       const patch: Partial<Doc<"todos">> = { status: update.status };
-      const todoHasTimer = todo.timerDirection === "up" || !!todo.timerDuration;
       if (update.status === "in_progress") {
-        if (todoHasTimer) {
-          patch.timerStartTime =
-            typeof update.timerStartTime === "number"
-              ? update.timerStartTime
-              : todo.status === "in_progress" && typeof todo.timerStartTime === "number"
-                ? todo.timerStartTime
-                : serverTime;
-          patch.timeLeftAtPause = undefined;
-          if (!todo.timerFirstStartTime) patch.timerFirstStartTime = serverTime;
+        patch.timerStartTime =
+          typeof update.timerStartTime === "number"
+            ? update.timerStartTime
+            : todo.status === "in_progress" && typeof todo.timerStartTime === "number"
+              ? todo.timerStartTime
+              : serverTime;
+        patch.timeLeftAtPause = undefined;
+        if (!todo.timerFirstStartTime) patch.timerFirstStartTime = serverTime;
+        if (!todo.timerDuration && !todo.timerDirection) {
+          patch.timerDirection = "up";
         }
       } else if (update.status === "paused") {
         patch.timerStartTime = undefined;
         if (typeof update.timeLeftAtPause === "number") {
           patch.timeLeftAtPause = update.timeLeftAtPause;
         } else if (todo.status === "in_progress" && todo.timerStartTime) {
-          const elapsed = serverTime - todo.timerStartTime;
+          const elapsed = Math.max(0, serverTime - todo.timerStartTime);
           patch.timeLeftAtPause =
-            todo.timerDirection === "up"
+            todo.timerDirection === "up" || !todo.timerDuration
               ? elapsed
-              : todo.timerDuration
-                ? Math.max(0, todo.timerDuration - elapsed)
-                : todo.timeLeftAtPause;
+              : Math.max(0, todo.timerDuration - elapsed);
         }
       } else {
         patch.timerStartTime = undefined;
-        if (update.status === "done") patch.completedAt = serverTime;
+        if (update.status === "done") {
+          patch.timeLeftAtPause = undefined;
+          patch.completedAt = serverTime;
+        }
       }
       await ctx.db.patch(update.id, patch);
     }

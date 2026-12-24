@@ -10,6 +10,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 
 export const DAYS_OF_WEEK = [
   'Monday',
@@ -23,8 +24,12 @@ export const DAYS_OF_WEEK = [
 
 export interface OptionWheelProps {
   items?: readonly string[];
+  /** Optional Ionicons name per item, rendered beside its label. */
+  icons?: readonly (string | undefined)[];
   defaultSelected?: number;
   onChange?: (index: number, item: string) => void;
+  /** Fired when the user activates the centred item (tap it again). Dragging only changes selection. */
+  onCommit?: (index: number, item: string) => void;
   onDragStateChange?: (dragging: boolean) => void;
   textColor?: string;
   activeColor?: string;
@@ -83,8 +88,10 @@ function blendColor(from: string, to: string, progress: number): string {
 
 export const OptionWheel: React.FC<OptionWheelProps> = ({
   items = DAYS_OF_WEEK,
+  icons,
   defaultSelected = 0,
   onChange,
+  onCommit,
   onDragStateChange,
   textColor = '#949BA8',
   activeColor = '#F3F4F6',
@@ -120,12 +127,26 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragStartRef = useRef(clampedDefault);
   const onChangeRef = useRef(onChange);
+  const onCommitRef = useRef(onCommit);
   const onDragStateChangeRef = useRef(onDragStateChange);
+  const itemsRef = useRef(items);
+  const countRef = useRef(items.length);
+  const tapStartPageYRef = useRef(0);
+  const tapMovedRef = useRef(false);
+  const lastTapAtRef = useRef(0);
 
-  onChangeRef.current = onChange;
-  onDragStateChangeRef.current = onDragStateChange;
+  useEffect(() => {
+    onChangeRef.current = onChange;
+    onCommitRef.current = onCommit;
+    onDragStateChangeRef.current = onDragStateChange;
+    itemsRef.current = items;
+    countRef.current = items.length;
+  });
 
   const fontSizePx = Math.max(fontSize * REM_PX, 1);
+  const hasIcons = Boolean(icons && icons.length > 0);
+  const itemHeightPx = hasIcons ? fontSizePx * 1.16 : fontSizePx;
+  const iconSizePx = Math.round(fontSizePx * 1.08);
   const rowH = Math.max(fontSizePx * spacing, 1);
   const tiltRad = (tilt * Math.PI) / 180;
   const radius = tiltRad > 0.0005 ? rowH / tiltRad : 0;
@@ -159,7 +180,9 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
 
   const applyTarget = useCallback(
     (value: number, snap: boolean) => {
+      const count = countRef.current;
       if (count === 0) return;
+      const list = itemsRef.current;
       let next = value;
       if (!loop) {
         next = Math.min(Math.max(next, 0), Math.max(count - 1, 0));
@@ -172,15 +195,17 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
       if (idx !== selectedRef.current) {
         selectedRef.current = idx;
         setSelectedIndex(idx);
-        onChangeRef.current?.(idx, items[idx]);
+        onChangeRef.current?.(idx, list[idx]);
       }
       startLoop();
     },
-    [count, items, loop, startLoop]
+    [loop, startLoop]
   );
 
-  const handleItemPress = useCallback(
+  // Rotate the wheel so `index` sits at the centre (selection only, no action).
+  const selectItem = useCallback(
     (index: number) => {
+      const count = countRef.current;
       if (count === 0) return;
       const cur = targetRef.current;
       let delta = index - (((cur % count) + count) % count);
@@ -190,35 +215,99 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
       }
       applyTarget(cur + delta, true);
     },
-    [applyTarget, count, loop]
+    [applyTarget, loop]
+  );
+
+  // Tapping the already-centred item commits it; tapping another item just
+  // scrolls it into the centre so browsing never triggers an action by accident.
+  const handleWheelTap = useCallback(
+    (index: number) => {
+      const count = countRef.current;
+      if (index < 0 || index >= count) return;
+      const now = Date.now();
+      if (now - lastTapAtRef.current < 240) return;
+      lastTapAtRef.current = now;
+      if (index === selectedRef.current) {
+        onCommitRef.current?.(index, itemsRef.current[index]);
+        return;
+      }
+      selectItem(index);
+    },
+    [selectItem]
   );
 
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
+        // Claim the gesture from touch-start so drags never get stolen by child
+        // presses or a parent ScrollView; taps are detected on release.
+        onStartShouldSetPanResponder: () => draggable && countRef.current > 0,
+        onStartShouldSetPanResponderCapture: () => draggable && countRef.current > 0,
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          draggable && Math.abs(gesture.dy) > 5,
+          draggable && Math.abs(gesture.dy) > 4,
         onMoveShouldSetPanResponder: (_, gesture) =>
-          draggable && Math.abs(gesture.dy) > 5,
+          draggable && Math.abs(gesture.dy) > 4,
         onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+        onPanResponderGrant: (evt, gesture) => {
           dragStartRef.current = targetRef.current;
+          tapStartPageYRef.current =
+            evt?.nativeEvent?.pageY ?? gesture?.y0 ?? 0;
+          tapMovedRef.current = false;
           onDragStateChangeRef.current?.(true);
         },
         onPanResponderMove: (_, gesture) => {
-          applyTarget(dragStartRef.current - gesture.dy / rowH, false);
+          if (Math.abs(gesture.dy) > 4) tapMovedRef.current = true;
+          if (tapMovedRef.current) {
+            applyTarget(dragStartRef.current - gesture.dy / rowH, false);
+          }
         },
         onPanResponderRelease: () => {
-          applyTarget(targetRef.current, true);
           onDragStateChangeRef.current?.(false);
+          if (!tapMovedRef.current) {
+            // Tap: hit-test the item under the touch using current geometry.
+            const pageY = tapStartPageYRef.current;
+            const node = rootRef.current as any;
+            if (node && typeof node.measureInWindow === 'function') {
+              node.measureInWindow((_x: number, y: number, _w: number, h: number) => {
+                const localY = pageY - y;
+                const count = countRef.current;
+                let best = -1;
+                let bestDist = Infinity;
+                for (let i = 0; i < count; i++) {
+                  let d = i - posRef.current;
+                  if (loop && count > 1) {
+                    d = ((d % count) + count) % count;
+                    if (d > count / 2) d -= count;
+                  }
+                  let iy = d * rowH;
+                  if (radius > 0) {
+                    const ang = Math.max(
+                      -Math.PI / 2,
+                      Math.min(Math.PI / 2, d * tiltRad)
+                    );
+                    iy = radius * Math.sin(ang);
+                  }
+                  const dist = Math.abs(iy - (localY - h / 2));
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    best = i;
+                  }
+                }
+                if (best >= 0 && bestDist <= Math.max(rowH * 0.9, 20)) {
+                  handleWheelTap(best);
+                }
+              });
+            }
+            return;
+          }
+          applyTarget(targetRef.current, true);
         },
         onPanResponderTerminate: () => {
           applyTarget(targetRef.current, true);
           onDragStateChangeRef.current?.(false);
         },
       }),
-    [applyTarget, draggable, rowH]
+    [applyTarget, draggable, handleWheelTap, loop, radius, rowH, tiltRad]
   );
 
   useEffect(() => {
@@ -317,20 +406,28 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
             key={`${label}-${index}`}
             accessibilityRole="button"
             accessibilityState={{ selected: isSelected }}
-            onPress={() => handleItemPress(index)}
+            onPress={() => handleWheelTap(index)}
             style={[
               styles.item,
               anchorStyle,
+              hasIcons && styles.itemWithIcon,
               {
                 opacity,
                 transform: [
                   { translateX: x },
-                  { translateY: y - fontSizePx / 2 },
+                  { translateY: y - itemHeightPx / 2 },
                   { rotate: `${rot.toFixed(3)}deg` },
                 ],
               },
             ]}
           >
+            {hasIcons && icons?.[index] ? (
+              <Ionicons
+                name={icons[index] as any}
+                size={iconSizePx}
+                color={blendColor(textColor, activeColor, progress)}
+              />
+            ) : null}
             <Text
               numberOfLines={1}
               style={[
@@ -370,6 +467,11 @@ const styles = StyleSheet.create({
   item: {
     position: 'absolute',
     top: '50%',
+  },
+  itemWithIcon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   label: {
     letterSpacing: -0.36,

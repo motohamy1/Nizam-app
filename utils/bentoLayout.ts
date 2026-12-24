@@ -1,5 +1,7 @@
 export const CARD_GAP = 6;
-export const MIN_CARD_HEIGHT = 40;
+export const MIN_CARD_HEIGHT = 42;
+export const POINT_NODE_HEIGHT = 40;
+export const POINT_TO_BLOCK_MIN = 20;
 export const QUIET_MIN_GAP_MIN = 180;
 export const QUIET_BAND_HEIGHT = 52;
 export const EMPTY_DAY_HEIGHT = 150;
@@ -9,6 +11,8 @@ export interface BentoInput {
   /** Minutes since the user's day started. */
   startOffsetMin: number;
   durationMinutes: number;
+  /** True for untimed point-in-time nodes and early count-up tasks. */
+  isPoint?: boolean;
 }
 
 export interface BentoNode<T extends BentoInput> {
@@ -17,6 +21,14 @@ export interface BentoNode<T extends BentoInput> {
   lanes: number;
   top: number;
   height: number;
+  isPoint: boolean;
+}
+
+export interface RailMark {
+  y: number;
+  minuteOffset: number;
+  minuteOfDay: number;
+  kind: 'hour' | 'anchor';
 }
 
 export interface BentoSegment {
@@ -39,21 +51,30 @@ export interface BentoLayout<T extends BentoInput> {
 /**
  * Proportional "bento" layout: a card's height follows its duration, overlapping
  * cards share lanes, and long empty stretches collapse into slim quiet bands.
- * A short card is stretched to MIN_CARD_HEIGHT; the stretch counts as occupied
- * time so neighbours never overlap it.
+ * Point nodes (untimed tasks and early count-up tasks) reserve POINT_NODE_HEIGHT
+ * so neighbouring items never collide with them.
  */
 export function computeBentoLayout<T extends BentoInput>(
   items: T[],
   windowLengthMin: number,
-  pxPerHour: number
+  pxPerHour: number,
+  nowMinute?: number | null
 ): BentoLayout<T> {
   const minDuration = (MIN_CARD_HEIGHT / pxPerHour) * 60;
+  const pointDuration = (POINT_NODE_HEIGHT / pxPerHour) * 60;
+  const nowSplit =
+    typeof nowMinute === 'number' && Number.isFinite(nowMinute)
+      ? Math.max(0, Math.min(windowLengthMin, nowMinute))
+      : null;
 
   const prepared = items
     .map((item) => {
       const start = Math.max(0, Math.min(windowLengthMin - 1, item.startOffsetMin));
-      const effective = Math.max(item.durationMinutes, minDuration);
-      return { item, start, end: start + effective };
+      const isPoint = Boolean(item.isPoint);
+      const effective = isPoint
+        ? pointDuration
+        : Math.max(item.durationMinutes, minDuration);
+      return { item, start, end: start + effective, isPoint };
     })
     .sort((a, b) => a.start - b.start || b.end - a.end);
 
@@ -110,6 +131,19 @@ export function computeBentoLayout<T extends BentoInput>(
     top += height;
   };
   const pushGap = (startMin: number, endMin: number) => {
+    // A quiet band compresses hours into QUIET_BAND_HEIGHT, so any minute inside
+    // it (including "now") has no faithful y. Split the gap at "now" first so
+    // the NOW marker always sits on a real chronological boundary.
+    if (
+      nowSplit !== null &&
+      nowSplit > startMin &&
+      nowSplit < endMin &&
+      endMin - startMin >= QUIET_MIN_GAP_MIN
+    ) {
+      pushGap(startMin, nowSplit);
+      pushGap(nowSplit, endMin);
+      return;
+    }
     if (endMin - startMin >= QUIET_MIN_GAP_MIN) push(startMin, endMin, true);
     else push(startMin, endMin, false);
   };
@@ -148,14 +182,78 @@ export function computeBentoLayout<T extends BentoInput>(
     const lane = laneOf.get(p.item.id) ?? { lane: 0, lanes: 1 };
     const y0 = yForMinute(p.start);
     const y1 = yForMinute(p.end);
+    if (p.isPoint) {
+      return {
+        item: p.item,
+        lane: lane.lane,
+        lanes: lane.lanes,
+        top: y0,
+        height: Math.max(32, POINT_NODE_HEIGHT - 4),
+        isPoint: true,
+      };
+    }
     return {
       item: p.item,
       lane: lane.lane,
       lanes: lane.lanes,
-      top: y0 + CARD_GAP / 2,
+      top: y0,
       height: Math.max(MIN_CARD_HEIGHT - CARD_GAP, y1 - y0 - CARD_GAP),
+      isPoint: false,
     };
   });
 
   return { nodes, segments, totalHeight: top, isEmpty, yForMinute, minuteForY };
+}
+
+/**
+ * Generates collision-free time rail marks combining exact node start anchors
+ * (so isolated blocks like 10:02->10:32 never sit next to a blank rail) and
+ * whole-hour markers inside non-quiet segments.
+ */
+export function computeRailMarks<T extends BentoInput>(
+  layout: BentoLayout<T>,
+  windowStartMinutes: number,
+  windowLengthMinutes: number,
+  minSpacingPx = 18
+): RailMark[] {
+  const placed: RailMark[] = [];
+
+  const canPlace = (y: number) => placed.every((m) => Math.abs(m.y - y) >= minSpacingPx);
+
+  // 1. Prioritize exact start anchors for every scheduled node so every card
+  //    or point node aligns visually with its real start time.
+  const orderedNodes = [...layout.nodes].sort((a, b) => a.item.startOffsetMin - b.item.startOffsetMin);
+  for (const node of orderedNodes) {
+    const minuteOffset = Math.max(0, node.item.startOffsetMin);
+    const y = layout.yForMinute(minuteOffset);
+    const minuteOfDay = windowStartMinutes + Math.round(minuteOffset);
+    const isExactHour = ((minuteOfDay % 60) + 60) % 60 === 0;
+    if (canPlace(y)) {
+      placed.push({
+        y,
+        minuteOffset,
+        minuteOfDay,
+        kind: isExactHour ? 'hour' : 'anchor',
+      });
+    }
+  }
+
+  // 2. Fill whole-hour labels inside non-quiet segments wherever space permits.
+  const firstHourStep = Math.ceil(windowStartMinutes / 60) * 60 - windowStartMinutes;
+  for (let m = firstHourStep; m <= windowLengthMinutes; m += 60) {
+    if (m < 0) continue;
+    const seg = layout.segments.find((s) => m >= s.startMin && m <= s.endMin);
+    if (!seg || seg.quiet) continue;
+    const y = layout.yForMinute(m);
+    if (canPlace(y)) {
+      placed.push({
+        y,
+        minuteOffset: m,
+        minuteOfDay: windowStartMinutes + m,
+        kind: 'hour',
+      });
+    }
+  }
+
+  return placed.sort((a, b) => a.y - b.y);
 }

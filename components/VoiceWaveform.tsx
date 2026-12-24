@@ -4,9 +4,11 @@ import Svg, { Path, Defs, LinearGradient, Stop } from 'react-native-svg';
 import Animated, {
   useSharedValue,
   useAnimatedProps,
+  useAnimatedReaction,
   withRepeat,
   withTiming,
   Easing,
+  type SharedValue,
 } from 'react-native-reanimated';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
@@ -14,12 +16,15 @@ const AnimatedPath = Animated.createAnimatedComponent(Path);
 interface VoiceWaveformProps {
   isListening: boolean;
   audioLevel?: number; // 0 to 1
+  /** UI-thread mic level; preferred over `audioLevel` to avoid React re-renders. */
+  audioLevelShared?: SharedValue<number>;
   height?: number;
 }
 
 export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
   isListening = false,
   audioLevel = 0.5,
+  audioLevelShared,
   height = 90,
 }) => {
   const phase1 = useSharedValue(0);
@@ -27,11 +32,20 @@ export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
   const amplitude = useSharedValue(isListening ? 1 : 0.12);
   const targetLevel = useSharedValue(0.5);
 
-  useEffect(() => {
-    if (audioLevel !== undefined) {
-      targetLevel.value = withTiming(Math.max(0.2, Math.min(1.4, audioLevel)), { duration: 120 });
+  useAnimatedReaction(
+    () => (audioLevelShared ? audioLevelShared.value : null),
+    (level) => {
+      if (level !== null) {
+        targetLevel.value = withTiming(Math.max(0.2, Math.min(1.4, level)), { duration: 120 });
+      }
     }
-  }, [audioLevel]);
+  );
+
+  useEffect(() => {
+    if (audioLevel !== undefined && !audioLevelShared) {
+      targetLevel.set(withTiming(Math.max(0.2, Math.min(1.4, audioLevel)), { duration: 120 }));
+    }
+  }, [audioLevel, audioLevelShared, targetLevel]);
 
   useEffect(() => {
     // Keep a subtle ambient phase moving even when idle

@@ -31,6 +31,7 @@ const convex = new ConvexReactClient(convexUrl, {
 
 import WelcomeOnboarding from "@/components/WelcomeOnboarding";
 import ScreenBackground from "@/components/ScreenBackground";
+import AppAlertHost from "@/components/AppAlertHost";
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { useNotifications } from "@/hooks/useNotifications";
 import { useOfflineFirstInit } from "@/hooks/useOfflineFirstInit";
@@ -143,6 +144,7 @@ export default function RootLayout() {
             <ConvexProvider client={convex}>
               <AuthProvider>
                 <RootLayoutContent />
+                <AppAlertHost />
               </AuthProvider>
             </ConvexProvider>
           </KeyboardProvider>

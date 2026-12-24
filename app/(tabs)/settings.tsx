@@ -1,7 +1,8 @@
 import { StatusBar } from 'expo-status-bar';
 import ScreenBackground from '@/components/ScreenBackground';
 import React from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TouchableWithoutFeedback, Switch, Platform, Modal, TextInput, Alert, Image, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TouchableWithoutFeedback, Switch, Platform, Modal, TextInput, Image, ActivityIndicator } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import useTheme from '@/hooks/useTheme';
@@ -22,6 +23,7 @@ import { getNotificationSound, setNotificationSound, SOUND_META, NotificationSou
 import { updateNotificationSoundPreference } from '@/utils/notifications';
 import ScreenTopWidget from '@/components/ScreenTopWidget';
 import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
+import { resolveAuthErrorMessage } from '@/utils/authErrors';
 
 const Settings = () => {
   const { colors, isDarkMode, toggleDarkMode } = useTheme();
@@ -87,8 +89,8 @@ const Settings = () => {
       });
       setIsEditModalVisible(false);
       Alert.alert("Success", "Profile updated successfully");
-    } catch (e) {
-      Alert.alert("Error", "Failed to update profile");
+    } catch (e: any) {
+      Alert.alert(t.authError || "Error", resolveAuthErrorMessage(e, t));
     }
   };
 

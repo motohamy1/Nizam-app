@@ -3,14 +3,19 @@ import { useCallback, useMemo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { api } from '@/convex/_generated/api';
+import { useAuth } from '@/hooks/useAuth';
+import useTheme from '@/hooks/useTheme';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { useSpongyOfflineQueue } from '@/hooks/useSpongyOfflineQueue';
 import { getConvexSiteUrl, getVoiceMimeType, postVoiceBinary } from '@/utils/voiceUpload';
+import { setNotificationSound, type NotificationSound } from '@/utils/soundPreferences';
 import {
+  cancelReminderSeries,
   cancelTaskNotification,
   scheduleReminderNotification,
   scheduleRepeatingReminder,
   scheduleTimerCompletion,
+  updateNotificationSoundPreference,
   type RepeatPeriod,
 } from '@/utils/notifications';
 
@@ -89,6 +94,7 @@ export interface SpongyActivityLog {
   autoCompletedAt?: number;
   reconciledFromDriftMs?: number;
   undoBatchId?: string;
+  isCompleted?: boolean;
   isDeleted?: boolean;
   localId?: string;
 }
@@ -299,6 +305,8 @@ export interface SpongyOrchestratorContract {
   softDeleteWithUndo: (id: string) => Promise<void>;
   /** Restores the most recently soft-deleted activity log. */
   undoLastDelete: () => Promise<void>;
+  /** Converts an activity log into a live running task (or resumes its linked task). */
+  activateLog: (logId: string) => Promise<any>;
   /** Typed Convex mutation bindings for direct touch controls. */
   mutations: Record<string, any>;
   /** Convex AI action bindings (e.g. `generateSpaceBlueprint`). */
@@ -333,9 +341,12 @@ export function getRecentDayKeys(count: number, anchorTs: number = Date.now()): 
 export function useSpongyOrchestrator(
   userId: string | null | undefined,
   selectedDayKey: string,
-  language: string
+  language: string,
+  options?: { onOpenTaskDetails?: (todoId: string) => void }
 ): SpongyOrchestratorContract {
   const router = useRouter();
+  const { setDarkMode } = useTheme();
+  const { setLanguage, signOut } = useAuth();
   const [isProcessing, setIsProcessing] = useState(false);
   const [lastCaptureNotice, setLastCaptureNotice] = useState<string | null>(null);
   const [lastDeletedLogId, setLastDeletedLogId] = useState<string | null>(null);
@@ -399,6 +410,8 @@ export function useSpongyOrchestrator(
   const shiftTasksToTomorrowMut = useMutation(apiAny.spongy.shiftFlexibleTasksToTomorrow);
   const updateTodoMut = useMutation(apiAny.todos.updateTodo);
   const updateTodoStatusMut = useMutation(apiAny.todos.updateStatus);
+  const startTimerMut = useMutation(apiAny.todos.startTimer);
+  const activateActivityLogMut = useMutation(apiAny.spongy.activateActivityLog);
 
   const orchestrateCaptureAct = useAction(apiAny.spongyAI.orchestrateCapture);
   const generateSpaceBlueprintAct = useAction(apiAny.spongyAI.generateSpaceBlueprint);
@@ -430,6 +443,9 @@ export function useSpongyOrchestrator(
                 eff.taskId
               );
             }
+          } else if (eff.type === 'cancel_reminder' && eff.taskId) {
+            await cancelReminderSeries(eff.taskId);
+            await cancelTaskNotification(eff.taskId);
           } else if (eff.type === 'schedule_timer' && eff.taskId && eff.title && eff.durationMs) {
             await scheduleTimerCompletion(
               eff.taskId,
@@ -440,22 +456,62 @@ export function useSpongyOrchestrator(
             );
           } else if (eff.type === 'cancel_timer' && eff.taskId) {
             await cancelTaskNotification(eff.taskId);
+          } else if (eff.type === 'set_theme' && typeof eff.darkMode === 'boolean') {
+            await setDarkMode(Boolean(eff.darkMode));
+          } else if (eff.type === 'set_language' && (eff.language === 'ar' || eff.language === 'en')) {
+            await setLanguage(eff.language);
+          } else if (eff.type === 'set_notification_sound' && eff.sound) {
+            await setNotificationSound(eff.sound as NotificationSound);
+            await updateNotificationSoundPreference(eff.sound as NotificationSound);
+          } else if (eff.type === 'sign_out') {
+            await signOut();
+          } else if (eff.type === 'open_task_detail' && eff.taskId) {
+            options?.onOpenTaskDetails?.(eff.taskId);
           } else if (eff.type === 'navigate' && eff.homeMode) {
             const homeMode = eff.homeMode === 'normal' ? 'normal' : 'spongy';
             router.push(`/(tabs)?homeMode=${homeMode}` as any);
           } else if (eff.type === 'navigate' && eff.route) {
-            const routeMap: Record<string, string> = {
-              home: '/(tabs)',
-              planner: '/(tabs)/planner',
-              notes: '/(tabs)/notes',
-              spaces: '/(tabs)/spaces',
-              insights: '/(tabs)/insights',
-              settings: '/(tabs)/settings',
-              goals: '/goals-detail',
-            };
-            const target = routeMap[String(eff.route).toLowerCase()];
-            if (target) {
-              router.push(target as any);
+            const r = String(eff.route).toLowerCase();
+            if (r === 'note_detail' && eff.noteId) {
+              router.push({ pathname: '/note-detail', params: { id: eff.noteId } } as any);
+            } else if (r === 'year_detail') {
+              router.push({
+                pathname: '/year-detail',
+                params: { year: String(eff.year ?? new Date().getFullYear()) },
+              } as any);
+            } else if (r === 'goals') {
+              const params: Record<string, string> = {};
+              if (eff.year !== undefined) params.year = String(eff.year);
+              if (eff.month !== undefined) params.month = String(eff.month);
+              if (eff.day !== undefined) params.day = String(eff.day);
+              router.push(
+                Object.keys(params).length > 0
+                  ? ({ pathname: '/goals-detail', params } as any)
+                  : ('/goals-detail' as any)
+              );
+            } else if (r === 'planner') {
+              const params: Record<string, string> = {};
+              if (eff.year !== undefined) params.year = String(eff.year);
+              if (eff.month !== undefined) params.month = String(eff.month);
+              if (eff.day !== undefined) params.day = String(eff.day);
+              if (eff.highlightId) params.highlightId = String(eff.highlightId);
+              router.push(
+                Object.keys(params).length > 0
+                  ? ({ pathname: '/(tabs)/planner', params } as any)
+                  : ('/(tabs)/planner' as any)
+              );
+            } else {
+              const routeMap: Record<string, string> = {
+                home: '/(tabs)',
+                notes: '/(tabs)/notes',
+                spaces: '/(tabs)/spaces',
+                insights: '/(tabs)/insights',
+                settings: '/(tabs)/settings',
+              };
+              const target = routeMap[r];
+              if (target) {
+                router.push(target as any);
+              }
             }
           }
         } catch (err) {
@@ -463,7 +519,7 @@ export function useSpongyOrchestrator(
         }
       }
     },
-    [language, router]
+    [language, options, router, setDarkMode, setLanguage, signOut]
   );
 
   const sendTextCapture = useCallback(
@@ -654,6 +710,29 @@ export function useSpongyOrchestrator(
     setLastDeletedLogId(null);
   }, [lastDeletedLogId, restoreLogMut]);
 
+  const activateLog = useCallback(
+    async (logId: string) => {
+      if (!userId || !logId) return null;
+      const res = await activateActivityLogMut({
+        userId,
+        logId,
+        dayKey: selectedDayKey,
+        nowMs: Date.now(),
+      });
+      if (res?.success && res?.todoId && res?.direction !== 'up' && res?.remainingMs) {
+        scheduleTimerCompletion(
+          String(res.todoId),
+          res.title || 'Focus',
+          res.remainingMs,
+          false,
+          language
+        ).catch(() => {});
+      }
+      return res;
+    },
+    [activateActivityLogMut, language, selectedDayKey, userId]
+  );
+
   const introCompleted = useMemo(() => {
     const mems = snapshot?.memories || [];
     return mems.some((m: any) => m.key === 'intro_completed');
@@ -689,6 +768,7 @@ export function useSpongyOrchestrator(
     cancelVoiceCapture,
     softDeleteWithUndo,
     undoLastDelete,
+    activateLog,
     mutations: {
       startDay: startDayMut,
       closeDay: closeDayMut,
@@ -713,6 +793,8 @@ export function useSpongyOrchestrator(
       shiftTasksToTomorrow: shiftTasksToTomorrowMut,
       updateTodo: updateTodoMut,
       updateTodoStatus: updateTodoStatusMut,
+      startTimer: startTimerMut,
+      activateActivityLog: activateActivityLogMut,
     },
     actions: {
       generateSpaceBlueprint: generateSpaceBlueprintAct,

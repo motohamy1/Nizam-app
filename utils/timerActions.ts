@@ -20,6 +20,28 @@ export interface RunUpdate {
 export const hasTimer = (t: TimerDoc): boolean =>
   t.timerDirection === 'up' || !!t.timerDuration;
 
+export function isExplicitClockTime(ts?: number | null): boolean {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return false;
+  const d = new Date(ts);
+  return !(d.getHours() === 0 && d.getMinutes() === 0);
+}
+
+export function computeActualDurationMs(
+  t: TimerDoc,
+  now = getServerNow()
+): number | undefined {
+  if (t.status === 'in_progress' && typeof t.timerStartTime === 'number') {
+    return Math.max(0, now - t.timerStartTime);
+  }
+  if (t.status === 'paused' && typeof t.timeLeftAtPause === 'number') {
+    if (t.timerDirection === 'up' || !t.timerDuration) {
+      return Math.max(0, t.timeLeftAtPause);
+    }
+    return Math.max(0, t.timerDuration - t.timeLeftAtPause);
+  }
+  return undefined;
+}
+
 // Every value is computed once, on the device, in server-corrected time, and
 // then stored verbatim by `todos:setTimerRunState`. Replays can't recompute it
 // against a later clock, so offline start/pause sequences survive sync.
@@ -27,9 +49,9 @@ export function startUpdate(t: TimerDoc): RunUpdate {
   const now = getServerNow();
   let startTime = now;
   if ((t.status === 'paused' || t.status === 'not_done') && t.timeLeftAtPause !== undefined) {
-    if (t.timerDirection === 'up') {
+    if (t.timerDirection === 'up' || !t.timerDuration) {
       startTime = now - t.timeLeftAtPause;
-    } else if (t.timerDuration) {
+    } else {
       startTime = now - (t.timerDuration - t.timeLeftAtPause);
     }
   } else if ((t.status === 'paused' || t.status === 'not_done') && t.timerStartTime) {
@@ -49,10 +71,9 @@ export function pauseUpdate(t: TimerDoc): RunUpdate | null {
   }
   const now = getServerNow();
   const elapsed = Math.max(0, now - t.timerStartTime);
-  if (t.timerDirection === 'up') {
+  if (t.timerDirection === 'up' || !t.timerDuration) {
     return { id: t._id, status: 'paused', timeLeftAtPause: elapsed };
   }
-  if (!t.timerDuration) return { id: t._id, status: 'paused' };
   return { id: t._id, status: 'paused', timeLeftAtPause: Math.max(0, t.timerDuration - elapsed) };
 }
 

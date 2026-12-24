@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Alert, Linking } from 'react-native';
+import { Linking } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import * as Haptics from 'expo-haptics';
+import { useSharedValue, type SharedValue } from 'react-native-reanimated';
 import {
   useAudioRecorder,
   AudioModule,
@@ -36,7 +38,8 @@ export interface UseVoiceRecorderReturn {
   isRecording: boolean;
   isPaused: boolean;
   duration: number; // in seconds
-  audioLevel: number; // 0.0 to 1.0 for waveform animation
+  /** Live mic level (0.0–1.25) on the UI thread — no React re-renders per tick. */
+  audioLevelShared: SharedValue<number>;
   uri: string | null;
   startRecording: () => Promise<boolean>;
   pauseRecording: () => Promise<void>;
@@ -50,7 +53,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [duration, setDuration] = useState(0);
-  const [audioLevel, setAudioLevel] = useState(0.5);
+  const audioLevelShared = useSharedValue(0.5);
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [uri, setUri] = useState<string | null>(null);
 
@@ -60,6 +63,25 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const isRecordingRef = useRef(false);
   const busyRef = useRef(false);
   const hasPermissionRef = useRef<boolean | null>(null);
+  const startTimeRef = useRef(0);
+  const pausedElapsedRef = useRef(0);
+
+  const startMetering = useCallback(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    startTimeRef.current = Date.now() - pausedElapsedRef.current;
+    timerRef.current = setInterval(() => {
+      const elapsedMs = Date.now() - startTimeRef.current;
+      const nextSecond = Math.floor(elapsedMs / 1000);
+      if (nextSecond !== durationRef.current) {
+        durationRef.current = nextSecond;
+        setDuration(nextSecond);
+      }
+      const speechHarmonic = Math.sin(elapsedMs / 180) * 0.35 + Math.cos(elapsedMs / 320) * 0.2;
+      const breathVariance = Math.random() * 0.45;
+      const level = Math.max(0.18, Math.min(1.25, 0.38 + speechHarmonic + breathVariance));
+      audioLevelShared.set(level);
+    }, 60);
+  }, [audioLevelShared]);
 
   useEffect(() => {
     return () => {
@@ -122,6 +144,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
       setDuration(0);
       durationRef.current = 0;
+      pausedElapsedRef.current = 0;
       setUri(null);
       setIsPaused(false);
 
@@ -135,21 +158,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
       isRecordingRef.current = true;
       setIsRecording(true);
-
-      if (timerRef.current) clearInterval(timerRef.current);
-      let elapsedMs = 0;
-      timerRef.current = setInterval(() => {
-        elapsedMs += 60;
-        if (elapsedMs % 1000 < 60) {
-          durationRef.current += 1;
-          setDuration(durationRef.current);
-        }
-
-        const speechHarmonic = Math.sin(elapsedMs / 180) * 0.35 + Math.cos(elapsedMs / 320) * 0.2;
-        const breathVariance = Math.random() * 0.45;
-        const level = Math.max(0.18, Math.min(1.25, 0.38 + speechHarmonic + breathVariance));
-        setAudioLevel(level);
-      }, 60);
+      startMetering();
 
       return true;
     } catch (err) {
@@ -160,7 +169,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
     } finally {
       busyRef.current = false;
     }
-  }, [recorder]);
+  }, [recorder, startMetering]);
 
   const pauseRecording = useCallback(async () => {
     try {
@@ -168,12 +177,16 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       recorder.pause();
       setIsPaused(true);
-      setAudioLevel(0.08); // resting flat level
-      if (timerRef.current) clearInterval(timerRef.current);
+      audioLevelShared.set(0.08); // resting flat level
+      pausedElapsedRef.current = Date.now() - startTimeRef.current;
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
     } catch (err) {
       console.warn('Error pausing recording:', err);
     }
-  }, [recorder, isRecording, isPaused]);
+  }, [recorder, isRecording, isPaused, audioLevelShared]);
 
   const resumeRecording = useCallback(async () => {
     try {
@@ -181,24 +194,11 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       recorder.record();
       setIsPaused(false);
-
-      if (timerRef.current) clearInterval(timerRef.current);
-      let elapsedMs = durationRef.current * 1000;
-      timerRef.current = setInterval(() => {
-        elapsedMs += 60;
-        if (elapsedMs % 1000 < 60) {
-          durationRef.current += 1;
-          setDuration(durationRef.current);
-        }
-        const speechHarmonic = Math.sin(elapsedMs / 180) * 0.35 + Math.cos(elapsedMs / 320) * 0.2;
-        const breathVariance = Math.random() * 0.45;
-        const level = Math.max(0.18, Math.min(1.25, 0.38 + speechHarmonic + breathVariance));
-        setAudioLevel(level);
-      }, 60);
+      startMetering();
     } catch (err) {
       console.warn('Error resuming recording:', err);
     }
-  }, [recorder, isRecording, isPaused]);
+  }, [recorder, isRecording, isPaused, startMetering]);
 
   const stopRecording = useCallback(async (): Promise<{ uri: string; duration: number } | null> => {
     if (!isRecordingRef.current) {
@@ -234,9 +234,9 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       isRecordingRef.current = false;
       setIsRecording(false);
       setIsPaused(false);
-      setAudioLevel(0);
+      audioLevelShared.set(0);
     }
-  }, [recorder]);
+  }, [recorder, audioLevelShared]);
 
   const cancelRecording = useCallback(async () => {
     const wasActive = isRecordingRef.current;
@@ -258,18 +258,19 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
       isRecordingRef.current = false;
       setIsRecording(false);
       setIsPaused(false);
-      setAudioLevel(0);
+      audioLevelShared.set(0);
       setDuration(0);
       durationRef.current = 0;
+      pausedElapsedRef.current = 0;
       setUri(null);
     }
-  }, [recorder]);
+  }, [recorder, audioLevelShared]);
 
   return {
     isRecording,
     isPaused,
     duration,
-    audioLevel,
+    audioLevelShared,
     uri,
     startRecording,
     pauseRecording,

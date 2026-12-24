@@ -26,10 +26,11 @@ import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
 const STORAGE_KEY = 'nizam_floating_spongy_pos_v1';
 const HINT_KEY = 'nizam_floating_spongy_hint_seen_v2';
-const ORB_SIZE = 54;
+const ORB_SIZE = 60;
+const ORB_BACKING_SIZE = ORB_SIZE - 10;
 const DRAG_THRESHOLD_PX = 10;
 const LONG_PRESS_MS = 380;
-const SPONGY_IMG = require('@/assets/images/spongy/spongy-orb.png');
+const SPONGY_IMG = require('@/assets/images/spongy/spongy-floating.png');
 
 interface FloatingSpongyOrbProps {
   visible?: boolean;
@@ -444,6 +445,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
 
   return (
     <>
+      {!recordingOverlayOpen && (
       <RNAnimated.View
         pointerEvents="box-none"
         style={[
@@ -475,18 +477,22 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
               />
             )}
 
+            <View
+              pointerEvents="none"
+              style={[
+                styles.orbBacking,
+                {
+                  backgroundColor: palette.accent,
+                  shadowColor: ringColor,
+                },
+              ]}
+            />
+
             <RNAnimated.View
               {...panResponder.panHandlers}
               style={[
                 styles.orb,
                 {
-                  backgroundColor: palette.surface,
-                  borderColor: ringColor,
-                  shadowColor: isRec
-                    ? palette.rose
-                    : hasPendingActions
-                    ? '#F59E0B'
-                    : palette.lavender,
                   transform: [{ scale: isDragging ? 1.06 : pulseAnim }],
                 },
               ]}
@@ -494,7 +500,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
               <Image
                 source={SPONGY_IMG}
                 style={styles.orbImg}
-                resizeMode="cover"
+                resizeMode="contain"
               />
               {isRec && (
                 <View style={[styles.liveDot, { backgroundColor: palette.rose }]} />
@@ -535,6 +541,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
           )}
         </View>
       </RNAnimated.View>
+      )}
 
       <SpongyRecordingOverlay
         visible={recordingOverlayOpen && (isRec || isProc)}
@@ -542,7 +549,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
         isPaused={spongy.recorder.isPaused}
         isProcessing={isProc}
         duration={spongy.recorder.duration}
-        audioLevel={spongy.recorder.audioLevel}
+        audioLevelShared={spongy.recorder.audioLevelShared}
         isArabic={isArabic}
         onPauseToggle={handlePauseToggle}
         onCancel={handleCancelRecording}
@@ -564,6 +571,14 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
           spongy.mutations.undoReceipt({ messageId, receiptItemId })
         }
         onConfirmLink={handleConfirmLinkFromReceipt}
+        onActivateReceiptTarget={(item) => {
+          if (!item?.targetId) return;
+          if (item.kind === 'activity_log') {
+            spongy.activateLog(item.targetId);
+          } else if (item.kind === 'todo_created') {
+            spongy.mutations.startTimer({ id: item.targetId });
+          }
+        }}
         onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
           spongy.mutations.resolveOverlap({
             messageId,
@@ -614,18 +629,23 @@ const styles = StyleSheet.create({
     borderRadius: ORB_SIZE / 2,
     borderWidth: 2.5,
   },
+  orbBacking: {
+    position: 'absolute',
+    top: (ORB_SIZE - ORB_BACKING_SIZE) / 2,
+    left: (ORB_SIZE - ORB_BACKING_SIZE) / 2,
+    width: ORB_BACKING_SIZE,
+    height: ORB_BACKING_SIZE,
+    borderRadius: ORB_BACKING_SIZE / 2,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.42,
+    shadowRadius: 10,
+    elevation: 10,
+  },
   orb: {
     width: ORB_SIZE,
     height: ORB_SIZE,
-    borderRadius: ORB_SIZE / 2,
-    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.38,
-    shadowRadius: 10,
-    elevation: 10,
   },
   orbImg: {
     width: ORB_SIZE,
@@ -633,8 +653,8 @@ const styles = StyleSheet.create({
   },
   liveDot: {
     position: 'absolute',
-    top: 6,
-    right: 6,
+    top: 8,
+    right: 8,
     width: 9,
     height: 9,
     borderRadius: 5,

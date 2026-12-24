@@ -1,10 +1,25 @@
-import { fillColor, textOn } from '@/utils/colorUtils';
+import { fillColor, isLightColor, textOn } from '@/utils/colorUtils';
 
 export interface BentoSwatch {
   key: string;
   fill: string;
   ink: string;
   inkSoft: string;
+  isLight: boolean;
+  doneCheckBg: string;
+  doneCheckIcon: string;
+  doneBarFill: string;
+  doneText: string;
+  doneCueBg: string;
+  timeUpBarFill: string;
+  timeUpText: string;
+  timeUpRing: string;
+  timeUpTint: string;
+  timeUpCueBg: string;
+  progressTrack: string;
+  progressFill: string;
+  pausedFill: string;
+  noTimeRail: string;
 }
 
 /**
@@ -38,7 +53,28 @@ const hashString = (value: string) => {
 const toSwatch = (slot: string, isDarkMode: boolean): BentoSwatch => {
   const fill = fillColor(slot, isDarkMode);
   const ink = textOn(fill, '#1E1B35', '#FFFFFF');
-  return { key: slot, fill, ink, inkSoft: ink + 'B3' };
+  const isLight = isLightColor(fill);
+  return {
+    key: slot,
+    fill,
+    ink,
+    inkSoft: ink + 'B3',
+    isLight,
+    doneCheckBg: isLight ? '#15803D' : '#22C55E',
+    doneCheckIcon: isLight ? '#FFFFFF' : '#052E16',
+    doneBarFill: isLight ? '#14532D' : '#86EFAC',
+    doneText: '#052E16',
+    doneCueBg: isLight ? 'transparent' : '#DCFCE7',
+    timeUpBarFill: isLight ? '#9F1239' : '#FECDD3',
+    timeUpText: isLight ? '#4C0519' : '#881337',
+    timeUpRing: isLight ? '#9F1239' : '#FECDD3',
+    timeUpTint: isLight ? 'rgba(159, 18, 57, 0.14)' : 'rgba(254, 205, 211, 0.22)',
+    timeUpCueBg: isLight ? 'rgba(159, 18, 57, 0.14)' : '#FFE4E6',
+    progressTrack: ink + '20',
+    progressFill: ink,
+    pausedFill: ink + '85',
+    noTimeRail: ink + '45',
+  };
 };
 
 /** Stable colour per id, skipping any colour used by the nearest neighbours. */
@@ -51,4 +87,36 @@ export function pickSwatch(id: string, isDarkMode: boolean, avoid: string[] = []
     }
   }
   return { ...toSwatch(SLOTS[start], isDarkMode), key: SLOTS[start], slot: start };
+}
+
+/**
+ * Fixed signature colour per schedule kind so every kind has its own look on
+ * the timeline: Task = lime, Meeting = sky, Appointment = cream,
+ * Checklist = mint, Bullet note = lavender. Unknown kinds fall back to the
+ * id-hashed palette so other cards stay varied.
+ */
+const KIND_SLOTS: Record<string, string> = {
+  task: '#e5f19d',
+  meeting: '#8ECBFF',
+  appointment: '#f6e5c9',
+  checklist: '#defef9',
+  bullet: '#B79BFF',
+  prayer: '#8b53fe',
+  planned_focus: '#e5f19d',
+  reactive_work: '#f6e5c9',
+  rest: '#defef9',
+  drift: '#f9a8d4',
+};
+
+export function pickKindSwatch(
+  kind: string | undefined,
+  id: string,
+  isDarkMode: boolean,
+  avoid: string[] = []
+): BentoSwatch & { slot: number } {
+  const slot = kind ? KIND_SLOTS[kind] : undefined;
+  if (slot) {
+    return { ...toSwatch(slot, isDarkMode), key: slot, slot: Math.max(0, SLOTS.indexOf(slot)) };
+  }
+  return pickSwatch(id, isDarkMode, avoid);
 }

@@ -84,7 +84,7 @@ export function computeWheelGeometry(
   const cy = dockTop - Math.round(185 * scale);
 
   const rTicks = Math.round(540 * scale);
-  const rProgressRail = rTicks + Math.round(18 * scale);
+  const rProgressRail = rTicks + Math.round(25 * scale);
   const rLabels = rTicks - Math.round(50 * scale);
   const rTokens = rLabels - Math.round(66 * scale);
 

@@ -8,9 +8,9 @@ import {
   StyleSheet,
   ActivityIndicator,
   Platform,
-  Alert,
   type ScrollViewInstance,
 } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -123,10 +123,13 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
 
   // AI Co-Pilot State
   const [isCoPilotLoading, setIsCoPilotLoading] = useState(false);
+  const [categoryTouched, setCategoryTouched] = useState(false);
   const [coPilotInsights, setCoPilotInsights] = useState<{
     suggestedMilestones: MilestoneItem[];
     category?: string;
     templateId?: string;
+    suggestedTitle?: string;
+    description?: string;
   } | null>(null);
 
   // Live Card Preview Collapsible
@@ -184,6 +187,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
       }
       setCustomCategoryInput('');
       setIsAddingCustomCategory(false);
+      setCategoryTouched(Boolean(item));
       setNewMilestoneText('');
       setCoPilotInsights(null);
       setIsVoiceModalOpen(false);
@@ -230,9 +234,18 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
     const trimmed = customCategoryInput.trim();
     if (trimmed) {
       setCategory(trimmed);
+      setCategoryTouched(true);
       setIsAddingCustomCategory(false);
       setCustomCategoryInput('');
     }
+  };
+
+  const isGenericCategoryValue = (val?: string) => {
+    const v = (val || '').trim().toLowerCase();
+    return (
+      !v ||
+      ['general', 'general goals', 'goals', 'other', 'miscellaneous', 'عام', 'عامة', 'أهداف عامة', 'أهداف'].includes(v)
+    );
   };
 
   // ─── AI Co-Pilot Assistant ──────────────────────────────────────────────
@@ -252,16 +265,21 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       setIsCoPilotLoading(true);
 
-      const result = await coPilotAction({
-        text: userGoalText,
-        timeframe,
-        language: isArabic ? 'ar' : 'en',
-        existingCategories: categories,
-      });
+      const result: any = await Promise.race([
+        coPilotAction({
+          text: userGoalText,
+          timeframe,
+          language: isArabic ? 'ar' : 'en',
+          existingCategories: categories,
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 26000)
+        ),
+      ]);
 
       if (result) {
-        if (!category || category === 'General' || category === 'عام' || category === 'أهداف عامة') {
-          if (result.category) setCategory(result.category);
+        if (result.category && (!categoryTouched || isGenericCategoryValue(category))) {
+          setCategory(result.category);
         }
         if (result.color && color === '#EA580C') {
           setColor(result.color);
@@ -272,7 +290,12 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
         if (result.templateId) {
           setTemplateId(result.templateId);
         }
+        if (result.description && !description.trim()) {
+          setDescription(result.description);
+        }
 
+        const refinedTitle =
+          typeof result.refinedTitle === 'string' ? result.refinedTitle.trim() : '';
         const validMilestones: MilestoneItem[] = (result.suggestedMilestones || []).map((m: any, idx: number) => ({
           id: m.id || `ms_copilot_${Date.now()}_${idx}`,
           text: m.text || '',
@@ -283,6 +306,11 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
           suggestedMilestones: validMilestones,
           category: result.category,
           templateId: result.templateId,
+          suggestedTitle:
+            refinedTitle && refinedTitle.toLowerCase() !== userGoalText.toLowerCase()
+              ? refinedTitle
+              : undefined,
+          description: result.description || undefined,
         });
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -648,6 +676,35 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
                   </TouchableOpacity>
                 </View>
 
+                {Boolean(coPilotInsights.suggestedTitle) && (
+                  <View style={[styles.coPilotMetaRow, isArabic && styles.rowReverse]}>
+                    <Text style={{ fontSize: 11, color: colors.textMuted, fontWeight: '600' }}>
+                      {isArabic ? 'عنوان مقترح:' : 'Suggested title:'}
+                    </Text>
+                    <TouchableOpacity
+                      style={[
+                        styles.coPilotTitleSuggestion,
+                        {
+                          backgroundColor: isDarkMode ? '#1E1B2A' : '#FFFFFF',
+                          borderColor: isDarkMode ? '#3D2F5F' : '#E2E8F0',
+                        },
+                      ]}
+                      onPress={() => {
+                        if (coPilotInsights.suggestedTitle) setText(coPilotInsights.suggestedTitle);
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Ionicons name="sparkles" size={12} color={isDarkMode ? '#AFE607' : '#8B5CF6'} />
+                      <Text
+                        style={[styles.coPilotTitleSuggestionText, { color: colors.text }]}
+                        numberOfLines={2}
+                      >
+                        {coPilotInsights.suggestedTitle}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
                 {Boolean(coPilotInsights.category) && (
                   <View style={[styles.coPilotMetaRow, isArabic && styles.rowReverse]}>
                     <Text style={{ fontSize: 11, color: colors.textMuted, fontWeight: '600' }}>
@@ -764,7 +821,10 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
                         borderColor: isSelected ? color : 'transparent',
                       },
                     ]}
-                    onPress={() => setCategory(isSelected ? '' : cat)}
+                    onPress={() => {
+                      setCategoryTouched(true);
+                      setCategory(isSelected ? '' : cat);
+                    }}
                   >
                     <Text
                       style={[
@@ -1545,6 +1605,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#AFE607',
+  },
+  coPilotTitleSuggestion: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  coPilotTitleSuggestionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    flex: 1,
   },
   coPilotChipsWrap: {
     flexDirection: 'row',

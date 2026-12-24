@@ -543,6 +543,8 @@ export const addPlannerItem = mutation({
     listType: v.string(),
     text: v.string(),
     content: v.optional(v.string()),
+    dueDate: v.optional(v.number()),
+    timerDuration: v.optional(v.number()),
     localId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {

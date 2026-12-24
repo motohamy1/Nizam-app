@@ -8,6 +8,7 @@ import type {
   SpongySuggestedLink,
 } from '@/hooks/useSpongyOrchestrator';
 import type { CrewBotKey } from './FreeCrewDock';
+import { isExplicitClockTime } from '@/utils/timerActions';
 import {
   format24hTime,
   formatDurationCompact,
@@ -45,12 +46,21 @@ export type WheelTokenVariant =
 
 export type WheelRailState =
   | 'focus_live'
+  | 'focus_live_preview'
   | 'focus'
   | 'reactive'
   | 'drift'
   | 'rest'
   | 'unlogged'
   | 'idle';
+
+export interface WheelRailSegment {
+  id: string;
+  startSlotPos: number;
+  endSlotPos: number;
+  state: Exclude<WheelRailState, 'idle'>;
+  bots: CrewBotKey[];
+}
 
 export type WheelActionMarkerKind =
   | 'goal'
@@ -106,6 +116,9 @@ export interface WheelChronSlot {
   parallelLogs?: SpongyActivityLog[];
   todo?: any;
   runningTodo?: any;
+  taskStatus?: string;
+  taskDurationMs?: number;
+  activeTaskPosition?: { index: number; total: number };
   catchUpItems?: SpongyCatchUpItem[];
   receiptItems?: SpongyReceiptItem[];
   suggestedLinks?: SpongySuggestedLink[];
@@ -123,6 +136,8 @@ export interface BuildWheelSlotsInput {
   messages: SpongyMessage[];
   dayTasks: any[];
   runningTodo: any | null;
+  focusedActiveTodo?: any | null;
+  activeTaskPosition?: { index: number; total: number } | null;
   autoCompletedTodo: any | null;
   catchUpSummary: SpongyCatchUpSummary | undefined;
   latestSpongyMessage: SpongyMessage | null;
@@ -393,8 +408,220 @@ function mapReceiptToActionMarker(
   return null;
 }
 
+const RAIL_STATE_PRIORITY: Record<Exclude<WheelRailState, 'idle'>, number> = {
+  unlogged: 1,
+  rest: 2,
+  drift: 3,
+  reactive: 4,
+  focus: 5,
+  focus_live_preview: 6,
+  focus_live: 7,
+};
+
+function minuteToSlotPos(
+  minute: number,
+  slots: WheelChronSlot[],
+  anchorIndex?: number
+): number {
+  const n = slots.length;
+  if (n === 0) return 0;
+  if (
+    anchorIndex !== undefined &&
+    anchorIndex >= 0 &&
+    anchorIndex < n &&
+    slots[anchorIndex].sortMinutes === minute
+  ) {
+    return anchorIndex;
+  }
+  if (n === 1) {
+    return Math.max(-0.5, Math.min(1, (minute - slots[0].sortMinutes) / 60));
+  }
+  if (minute <= slots[0].sortMinutes) {
+    return Math.max(-0.5, (minute - slots[0].sortMinutes) / 60);
+  }
+  if (minute >= slots[n - 1].sortMinutes) {
+    return Math.min(n, n - 1 + (minute - slots[n - 1].sortMinutes) / 60);
+  }
+  for (let i = 0; i < n - 1; i++) {
+    const a = slots[i].sortMinutes;
+    const b = slots[i + 1].sortMinutes;
+    if (minute >= a && minute < b) {
+      const span = b - a;
+      if (span <= 0) return i;
+      return i + (minute - a) / span;
+    }
+  }
+  return n - 1;
+}
+
+function buildRailSegments(
+  finalSlots: WheelChronSlot[],
+  isToday: boolean,
+  wakeMins: number,
+  nowMins: number,
+  runningTodo: any | null
+): WheelRailSegment[] {
+  const rawIntervals: {
+    startSlotPos: number;
+    endSlotPos: number;
+    state: Exclude<WheelRailState, 'idle'>;
+    priority: number;
+    bots: CrewBotKey[];
+  }[] = [];
+
+  for (let idx = 0; idx < finalSlots.length; idx++) {
+    const slot = finalSlots[idx];
+    if (slot.railState === 'idle' || slot.kind === 'live') continue;
+    const startMin = slot.sortMinutes;
+    const rawEnd = slot.endMinutes ?? slot.sortMinutes + 60;
+    const endMin = rawEnd < startMin ? rawEnd + 1440 : rawEnd;
+    const startSlotPos = minuteToSlotPos(startMin, finalSlots, idx);
+    let endSlotPos = minuteToSlotPos(endMin, finalSlots);
+    if (slot.railState !== 'unlogged') {
+      endSlotPos = Math.max(endSlotPos, startSlotPos + 0.08);
+    }
+    if (endSlotPos > startSlotPos + 0.001) {
+      rawIntervals.push({
+        startSlotPos,
+        endSlotPos,
+        state: slot.railState,
+        priority: RAIL_STATE_PRIORITY[slot.railState],
+        bots: slot.bots,
+      });
+    }
+  }
+
+  if (isToday && runningTodo && typeof runningTodo.timerStartTime === 'number') {
+    let liveStartMin = minutesOfDay(runningTodo.timerStartTime);
+    if (liveStartMin < wakeMins - 180) liveStartMin += 1440;
+    if (liveStartMin > nowMins) liveStartMin = nowMins;
+
+    const nowSlotIdx = finalSlots.findIndex((s) => s.isNow);
+    const hasExplicitDur =
+      typeof runningTodo.timerDuration === 'number' && runningTodo.timerDuration > 0;
+    const plannedDurationMins = hasExplicitDur
+      ? Math.max(5, Math.round(runningTodo.timerDuration / 60000))
+      : 30;
+    const livePreviewEndMin = Math.max(nowMins, liveStartMin + plannedDurationMins);
+    const liveBots: CrewBotKey[] =
+      nowSlotIdx >= 0 ? finalSlots[nowSlotIdx].bots : ['streak'];
+
+    const anchorIdx = nowSlotIdx >= 0 ? nowSlotIdx : undefined;
+    const startPos = minuteToSlotPos(liveStartMin, finalSlots, anchorIdx);
+    const previewEndPos = Math.max(
+      startPos + 0.25,
+      minuteToSlotPos(livePreviewEndMin, finalSlots)
+    );
+    rawIntervals.push({
+      startSlotPos: startPos,
+      endSlotPos: previewEndPos,
+      state: 'focus_live_preview',
+      priority: RAIL_STATE_PRIORITY.focus_live_preview,
+      bots: liveBots,
+    });
+
+    if (nowMins > liveStartMin) {
+      const nowPos = minuteToSlotPos(nowMins, finalSlots, anchorIdx);
+      if (nowPos > startPos + 0.001) {
+        rawIntervals.push({
+          startSlotPos: startPos,
+          endSlotPos: nowPos,
+          state: 'focus_live',
+          priority: RAIL_STATE_PRIORITY.focus_live,
+          bots: liveBots,
+        });
+      }
+    }
+  }
+
+  if (rawIntervals.length === 0) return [];
+
+  const coords: number[] = [];
+  for (const r of rawIntervals) {
+    coords.push(r.startSlotPos, r.endSlotPos);
+  }
+  coords.sort((a, b) => a - b);
+
+  const uniqueCoords: number[] = [];
+  for (const c of coords) {
+    if (uniqueCoords.length === 0 || c - uniqueCoords[uniqueCoords.length - 1] > 1e-4) {
+      uniqueCoords.push(c);
+    }
+  }
+
+  const merged: WheelRailSegment[] = [];
+  let lastBotsKey = '';
+
+  for (let i = 0; i < uniqueCoords.length - 1; i++) {
+    const a = uniqueCoords[i];
+    const b = uniqueCoords[i + 1];
+    if (b - a <= 1e-4) continue;
+    const mid = (a + b) / 2;
+
+    let best: (typeof rawIntervals)[number] | null = null;
+    for (const r of rawIntervals) {
+      if (r.startSlotPos <= mid && r.endSlotPos >= mid) {
+        if (!best || r.priority > best.priority) {
+          best = r;
+        }
+      }
+    }
+    if (!best) continue;
+
+    const botsKey = best.bots.slice().sort().join(',');
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.state === best.state &&
+      lastBotsKey === botsKey &&
+      Math.abs(prev.endSlotPos - a) <= 1e-4
+    ) {
+      prev.endSlotPos = b;
+    } else {
+      merged.push({
+        id: `rail_${merged.length}_${best.state}`,
+        startSlotPos: a,
+        endSlotPos: b,
+        state: best.state,
+        bots: best.bots,
+      });
+      lastBotsKey = botsKey;
+    }
+  }
+
+  return merged;
+}
+
+function formatSlotClock(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function getLiveOrPausedReadout(todo: any, nowMs: number): string | undefined {
+  const dur = typeof todo?.timerDuration === 'number' ? todo.timerDuration : 0;
+  const isCountDown = dur > 0 && todo?.timerDirection !== 'up';
+  if (todo?.status === 'in_progress' && typeof todo?.timerStartTime === 'number') {
+    const elapsed = Math.max(0, nowMs - todo.timerStartTime);
+    return formatSlotClock(isCountDown ? Math.max(0, dur - elapsed) : elapsed);
+  }
+  if (todo?.status === 'paused') {
+    if (typeof todo?.timeLeftAtPause === 'number') {
+      return formatSlotClock(todo.timeLeftAtPause);
+    }
+    return isCountDown ? formatSlotClock(dur) : '00:00';
+  }
+  return dur > 0 ? formatDurationCompact(dur, false) : undefined;
+}
+
 export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   slots: WheelChronSlot[];
+  railSegments: WheelRailSegment[];
   defaultIndex: number;
 } {
   const {
@@ -406,6 +633,8 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     messages,
     dayTasks,
     runningTodo,
+    focusedActiveTodo,
+    activeTaskPosition,
     autoCompletedTodo,
     catchUpSummary,
     latestSpongyMessage,
@@ -716,47 +945,67 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  // Scheduled unfinished tasks with explicit clock times (placed at their real hour)
+  // Scheduled unfinished tasks with explicit clock times (timeless/midnight tasks live in Today's tasks badge)
+  const pinnedActiveId = focusedActiveTodo?._id ?? runningTodo?._id ?? null;
   for (const todo of dayTasks || []) {
     if (todo.status === 'done') continue;
-    if (runningTodo && todo._id === runningTodo._id) continue;
-    if (typeof todo.dueDate !== 'number') continue;
+    if (pinnedActiveId && todo._id === pinnedActiveId) continue;
+    if (!isExplicitClockTime(todo.dueDate)) continue;
     let m = minutesOfDay(todo.dueDate);
     if (m < wakeMins - 180) m += 1440;
-    const hr = Math.floor(m / 60);
-    occupiedHours.add(hr);
+    occupiedHours.add(Math.floor(m / 60));
     const bots: CrewBotKey[] = [];
     if (todo.goalId) bots.push('goals');
     if (todo.projectId) bots.push('spaces');
-    const shortTaskTitle =
-      todo.text.length > 14 ? `${todo.text.slice(0, 13).trim()}…` : todo.text;
+    const taskStatus = todo.status || 'not_started';
+    const isPaused = taskStatus === 'paused';
+    const isRunning = taskStatus === 'in_progress';
+    const readout = isPaused
+      ? getLiveOrPausedReadout(todo, nowMs)
+      : todo.timerDuration
+      ? shortDur(todo.timerDuration, isArabic)
+      : undefined;
+    const matchedReceipts = receiptByTargetId.get(String(todo._id)) || [];
 
     slots.push({
       id: `todo_${todo._id}`,
       sortMinutes: m,
       timeLabel: formatHourMin(m),
-      rangeLabel: isArabic ? `مهمة · ${formatHourMin(m)}` : `Task · ${formatHourMin(m)}`,
+      rangeLabel: isArabic
+        ? `${isPaused ? 'متوقف' : 'مهمة'} · ${formatHourMin(m)}`
+        : `${isPaused ? 'Paused' : 'Task'} · ${formatHourMin(m)}`,
       kind: 'planned',
       actor: todo.goalId ? 'goals' : todo.projectId ? 'spaces' : 'user',
       bots,
       title: todo.text,
-      subtitle: todo.timerDuration
+      subtitle: isPaused
+        ? isArabic
+          ? `متوقف مؤقتاً${readout ? ` · ${readout}` : ''}`
+          : `Paused${readout ? ` · ${readout}` : ''}`
+        : todo.timerDuration
         ? formatDurationCompact(todo.timerDuration, isArabic)
         : isArabic
         ? 'مهمة مجدولة في هذه الساعة'
         : 'Scheduled for this hour',
       tokenVariant: 'planned_pill',
-      primaryTokenText: shortTaskTitle,
-      secondaryTokenText: todo.timerDuration ? shortDur(todo.timerDuration, isArabic) : undefined,
-      accentKey: todo.goalId ? 'rose' : 'lavender',
+      primaryTokenText: todo.text,
+      secondaryTokenText: readout,
+      accentKey: isPaused ? 'cream' : isRunning ? 'lime' : todo.goalId ? 'rose' : 'lavender',
+      taskStatus,
+      taskDurationMs: todo.timerDuration,
       todo,
+      receiptItems: matchedReceipts.length > 0 ? matchedReceipts : undefined,
+      sourceMessageId: matchedReceipts.length > 0 ? latestSpongyMessage?._id : undefined,
+      isFresh: matchedReceipts.length > 0,
     });
   }
 
   // Living NOW slot (only for today — always anchored to real current time)
   if (isToday) {
     const nowTime = formatHourMin(nowMins);
-    const hasRunning = Boolean(runningTodo && runningTodo.timerStartTime);
+    const primaryActive = focusedActiveTodo || runningTodo || null;
+    const isActiveRunning = Boolean(primaryActive && primaryActive.status === 'in_progress');
+    const isActivePaused = Boolean(primaryActive && primaryActive.status === 'paused');
     const hasOvertime = Boolean(autoCompletedTodo);
     occupiedHours.add(nowHour);
 
@@ -764,22 +1013,40 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     let subtitle = isArabic
       ? 'سجّل ما تفعله الآن أو ابدأ جلسة تركيز'
       : 'Log what you are doing or start a focus block';
+    let rangeLabel = isArabic ? `الوقت الحالي · ${nowTime}` : `NOW · ${nowTime}`;
     let tokenText = isArabic ? 'الآن' : 'NOW';
+    let secondaryTokenText: string | undefined;
     let accentKey: WheelChronSlot['accentKey'] = 'accent';
 
-    if (hasRunning) {
-      const elapsedMs = Math.max(0, nowMs - runningTodo.timerStartTime);
-      title = runningTodo.text;
-      subtitle = isArabic
-        ? `مؤقت تركيز نشط · ${formatDurationCompact(elapsedMs, true)}`
-        : `Live focus session · ${formatDurationCompact(elapsedMs, false)}`;
-      tokenText =
-        elapsedMs < 60000
+    if (isActiveRunning && primaryActive) {
+      const liveReadout = getLiveOrPausedReadout(primaryActive, nowMs);
+      const elapsedMs =
+        typeof primaryActive.timerStartTime === 'number'
+          ? Math.max(0, nowMs - primaryActive.timerStartTime)
+          : 0;
+      title = primaryActive.text;
+      subtitle =
+        typeof primaryActive.timerStartTime === 'number'
           ? isArabic
-            ? 'نشط'
-            : 'LIVE'
-          : shortDur(elapsedMs, isArabic);
+            ? `مؤقت تركيز نشط · ${formatDurationCompact(elapsedMs, true)}`
+            : `Live focus session · ${formatDurationCompact(elapsedMs, false)}`
+          : isArabic
+          ? 'مهمة قيد التنفيذ الآن'
+          : 'Active task in progress';
+      rangeLabel = isArabic ? `مباشر · ${nowTime}` : `LIVE · ${nowTime}`;
+      tokenText = primaryActive.text;
+      secondaryTokenText = liveReadout;
       accentKey = 'lime';
+    } else if (isActivePaused && primaryActive) {
+      const pausedReadout = getLiveOrPausedReadout(primaryActive, nowMs);
+      title = primaryActive.text;
+      subtitle = isArabic
+        ? `متوقف مؤقتاً${pausedReadout ? ` · ${pausedReadout}` : ''}`
+        : `Paused${pausedReadout ? ` · ${pausedReadout}` : ''}`;
+      rangeLabel = isArabic ? `متوقف · ${nowTime}` : `PAUSED · ${nowTime}`;
+      tokenText = primaryActive.text;
+      secondaryTokenText = pausedReadout;
+      accentKey = 'cream';
     } else if (hasOvertime) {
       title = autoCompletedTodo.text;
       subtitle = isArabic
@@ -793,23 +1060,28 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       id: 'now',
       sortMinutes: nowMins,
       timeLabel: nowTime,
-      rangeLabel: hasRunning
-        ? isArabic
-          ? `مباشر · ${nowTime}`
-          : `LIVE · ${nowTime}`
-        : isArabic
-        ? `الوقت الحالي · ${nowTime}`
-        : `NOW · ${nowTime}`,
+      rangeLabel,
       kind: 'live',
-      actor: hasRunning ? 'streak' : 'spongy',
-      bots: hasRunning ? ['streak'] : [],
+      actor: isActiveRunning ? 'streak' : isActivePaused ? 'user' : 'spongy',
+      bots: isActiveRunning ? ['streak'] : [],
       title,
       subtitle,
       tokenVariant: 'live_timer',
       primaryTokenText: tokenText,
+      secondaryTokenText,
       accentKey,
-      runningTodo,
-      todo: autoCompletedTodo || undefined,
+      taskStatus: isActiveRunning
+        ? 'in_progress'
+        : isActivePaused
+        ? 'paused'
+        : undefined,
+      taskDurationMs: primaryActive?.timerDuration,
+      activeTaskPosition:
+        (isActiveRunning || isActivePaused) && activeTaskPosition
+          ? activeTaskPosition
+          : undefined,
+      runningTodo: isActiveRunning ? primaryActive : undefined,
+      todo: isActiveRunning || isActivePaused ? primaryActive : autoCompletedTodo || undefined,
       isNow: true,
     });
   }
@@ -967,6 +1239,14 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
   }
 
+  const railSegments = buildRailSegments(
+    finalSlots,
+    isToday,
+    wakeMins,
+    nowMins,
+    runningTodo
+  );
+
   // Always focus NOW on Today so the wheel reflects the user's real current time immediately
   let defaultIndex = finalSlots.findIndex((s) => s.isNow);
   if (defaultIndex < 0) {
@@ -974,7 +1254,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     defaultIndex = lastLogIdx >= 0 ? lastLogIdx : 0;
   }
 
-  return { slots: finalSlots, defaultIndex };
+  return { slots: finalSlots, railSegments, defaultIndex };
 }
 
 export function findSlotIndexForReceipt(

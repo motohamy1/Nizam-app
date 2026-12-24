@@ -700,12 +700,19 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
 
     case 'todos:setTimerRunState': {
       const updates = Array.isArray(args?.updates) ? args.updates : [];
-      const applyOne = (update: any) => {
+      const applyOne = (update: any, existing?: any) => {
         const patch: Record<string, any> = { status: update.status };
         if (update.status === 'in_progress') {
+          const now = getServerNow();
           patch.timerStartTime =
-            typeof update.timerStartTime === 'number' ? update.timerStartTime : getServerNow();
+            typeof update.timerStartTime === 'number' ? update.timerStartTime : now;
           patch.timeLeftAtPause = undefined;
+          if (!existing?.timerFirstStartTime) {
+            patch.timerFirstStartTime = now;
+          }
+          if (!existing?.timerDuration && !existing?.timerDirection) {
+            patch.timerDirection = 'up';
+          }
         } else if (update.status === 'paused') {
           patch.timerStartTime = undefined;
           if (typeof update.timeLeftAtPause === 'number') {
@@ -713,7 +720,10 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
           }
         } else {
           patch.timerStartTime = undefined;
-          if (update.status === 'done') patch.completedAt = getServerNow();
+          if (update.status === 'done') {
+            patch.timeLeftAtPause = undefined;
+            patch.completedAt = getServerNow();
+          }
         }
         return patch;
       };
@@ -732,11 +742,11 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
         if (Array.isArray(cached)) {
           return cached.map((item: any) => {
             const update = updates.find((u: any) => u?.id === item?._id);
-            return update ? { ...item, ...applyOne(update) } : item;
+            return update ? { ...item, ...applyOne(update, item) } : item;
           });
         } else if (cached && cached._id) {
           const update = updates.find((u: any) => u?.id === cached._id);
-          return update ? { ...cached, ...applyOne(update) } : cached;
+          return update ? { ...cached, ...applyOne(update, cached) } : cached;
         }
         return cached;
       });
@@ -768,8 +778,10 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
         'dueDate',
         'date',
         'timerStartTime',
+        'timerFirstStartTime',
         'timeLeftAtPause',
         'completedAt',
+        'actualDurationMs',
         'timerDuration',
         'timerDirection',
         'projectId',
@@ -789,8 +801,24 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
 
         if (mutationPath === 'todos:updateStatus') {
           updated.status = args.status;
+          if (args.actualDurationMs !== undefined) {
+            updated.actualDurationMs = args.actualDurationMs;
+          }
           if (args.status === 'done') {
             updated.completedAt = getServerNow();
+            updated.timerStartTime = undefined;
+            updated.timeLeftAtPause = undefined;
+          } else if (args.status === 'paused') {
+            if (updated.timerStartTime) {
+              const elapsed = Math.max(0, getServerNow() - updated.timerStartTime);
+              if (updated.timerDirection === 'up' || !updated.timerDuration) {
+                updated.timeLeftAtPause = elapsed;
+              } else {
+                updated.timeLeftAtPause = Math.max(0, updated.timerDuration - elapsed);
+              }
+            }
+            updated.timerStartTime = undefined;
+            updated.completedAt = undefined;
           } else {
             updated.completedAt = undefined;
           }

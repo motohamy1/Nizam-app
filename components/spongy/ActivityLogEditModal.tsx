@@ -20,6 +20,7 @@ interface ActivityLogEditModalProps {
   isArabic: boolean;
   onSave: (patch: { id: string; title: string; bucket: BucketKey; durationMs: number }) => void;
   onDelete: (id: string) => void;
+  onMakeActive?: (log: any) => void | Promise<void>;
 }
 
 const BUCKETS: BucketKey[] = ['planned_focus', 'reactive_work', 'rest', 'drift'];
@@ -30,6 +31,7 @@ export const ActivityLogEditModal: React.FC<ActivityLogEditModalProps> = ({
   isArabic,
   onSave,
   onDelete,
+  onMakeActive,
 }) => {
   const { colors, isDarkMode } = useTheme();
   const [title, setTitle] = useState('');
@@ -157,6 +159,27 @@ export const ActivityLogEditModal: React.FC<ActivityLogEditModalProps> = ({
             </View>
           </View>
 
+          {onMakeActive && (
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                onMakeActive(log);
+                onClose();
+              }}
+              style={[
+                styles.makeActiveBtn,
+                { backgroundColor: '#C8F135' },
+                isArabic && styles.rowRtl,
+              ]}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="play" size={16} color="#16270E" />
+              <Text style={styles.makeActiveText}>
+                {isArabic ? 'تشغيل كمهمة نشطة' : 'Make Active'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
           <View style={[styles.footer, isArabic && styles.rowRtl]}>
             <TouchableOpacity
               onPress={() => {
@@ -274,6 +297,19 @@ const styles = StyleSheet.create({
   bucketText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  makeActiveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: 14,
+  },
+  makeActiveText: {
+    color: '#16270E',
+    fontSize: 14,
+    fontWeight: '800',
   },
   footer: {
     flexDirection: 'row',

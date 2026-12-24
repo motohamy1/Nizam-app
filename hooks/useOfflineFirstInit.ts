@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Platform, Alert } from 'react-native';
+import { Platform } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import periodicSyncManager from '@/utils/periodicSyncManager';
 import offlineMigration from '@/utils/offlineMigration';
 import { useAuth } from './useAuth';

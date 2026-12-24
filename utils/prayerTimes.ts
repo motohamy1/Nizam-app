@@ -220,11 +220,11 @@ export function calculateLocalPrayerTimes(
   const iObj = toHoursMinutes(isha);
 
   return [
-    { key: 'fajr', en: 'Fajr', ar: 'الفجر', ...fObj, duration: 25, icon: 'weather-sunset-up', color: '#818CF8' },
-    { key: 'dhuhr', en: 'Dhuhr', ar: 'الظهر', ...dObj, duration: 30, icon: 'weather-sunny', color: '#F59E0B' },
-    { key: 'asr', en: 'Asr', ar: 'العصر', ...aObj, duration: 30, icon: 'weather-partly-cloudy', color: '#10B981' },
-    { key: 'maghrib', en: 'Maghrib', ar: 'المغرب', ...mObj, duration: 25, icon: 'weather-sunset-down', color: '#EC4899' },
-    { key: 'isha', en: 'Isha', ar: 'العشاء', ...iObj, duration: 30, icon: 'weather-night', color: '#8B5CF6' },
+    { key: 'fajr', en: 'Fajr', ar: 'الفجر', ...fObj, duration: 25, icon: 'moon-outline', color: '#818CF8' },
+    { key: 'dhuhr', en: 'Dhuhr', ar: 'الظهر', ...dObj, duration: 30, icon: 'sunny-outline', color: '#F59E0B' },
+    { key: 'asr', en: 'Asr', ar: 'العصر', ...aObj, duration: 30, icon: 'partly-sunny-outline', color: '#10B981' },
+    { key: 'maghrib', en: 'Maghrib', ar: 'المغرب', ...mObj, duration: 25, icon: 'cloudy-night-outline', color: '#EC4899' },
+    { key: 'isha', en: 'Isha', ar: 'العشاء', ...iObj, duration: 30, icon: 'moon', color: '#8B5CF6' },
   ];
 }
 
@@ -280,11 +280,11 @@ export async function getDynamicPrayerTimes(
         };
 
         const result: PrayerTimeItem[] = [
-          { key: 'fajr', en: 'Fajr', ar: 'الفجر', ...parseApiTime(timings.Fajr), duration: 25, icon: 'weather-sunset-up', color: '#818CF8' },
-          { key: 'dhuhr', en: 'Dhuhr', ar: 'الظهر', ...parseApiTime(timings.Dhuhr), duration: 30, icon: 'weather-sunny', color: '#F59E0B' },
-          { key: 'asr', en: 'Asr', ar: 'العصر', ...parseApiTime(timings.Asr), duration: 30, icon: 'weather-partly-cloudy', color: '#10B981' },
-          { key: 'maghrib', en: 'Maghrib', ar: 'المغرب', ...parseApiTime(timings.Maghrib), duration: 25, icon: 'weather-sunset-down', color: '#EC4899' },
-          { key: 'isha', en: 'Isha', ar: 'العشاء', ...parseApiTime(timings.Isha), duration: 30, icon: 'weather-night', color: '#8B5CF6' },
+          { key: 'fajr', en: 'Fajr', ar: 'الفجر', ...parseApiTime(timings.Fajr), duration: 25, icon: 'moon-outline', color: '#818CF8' },
+          { key: 'dhuhr', en: 'Dhuhr', ar: 'الظهر', ...parseApiTime(timings.Dhuhr), duration: 30, icon: 'sunny-outline', color: '#F59E0B' },
+          { key: 'asr', en: 'Asr', ar: 'العصر', ...parseApiTime(timings.Asr), duration: 30, icon: 'partly-sunny-outline', color: '#10B981' },
+          { key: 'maghrib', en: 'Maghrib', ar: 'المغرب', ...parseApiTime(timings.Maghrib), duration: 25, icon: 'cloudy-night-outline', color: '#EC4899' },
+          { key: 'isha', en: 'Isha', ar: 'العشاء', ...parseApiTime(timings.Isha), duration: 30, icon: 'moon', color: '#8B5CF6' },
         ];
 
         // Save to cache asynchronously

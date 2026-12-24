@@ -21,6 +21,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useTranslation } from '@/utils/i18n';
+import { getServerNow } from '@/utils/offlineStorage';
+import { scheduleTimerCompletion } from '@/utils/notifications';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 
@@ -130,6 +132,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
 
   // Active Popup Option
   const [activeOption, setActiveOption] = useState<ActiveOptionType>(null);
+  const [startImmediately, setStartImmediately] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Reset form when modal opens
@@ -151,6 +154,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
       setSubtasks([]);
       setNewSubtaskText('');
       setActiveOption(null);
+      setStartImmediately(false);
       setIsSubmitting(false);
     }
   }, [visible, initialDate, defaultProjectId]);
@@ -206,20 +210,40 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
       setIsSubmitting(true);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+      const startNowTs = startImmediately ? getServerNow() : undefined;
+      const effectiveDueDate =
+        startImmediately && selectedDate === todayTs ? startNowTs! : selectedDate;
+      const resolvedTimerDirection = timerMs
+        ? timerDirection
+        : timerDirection === 'up' || startImmediately
+        ? 'up'
+        : undefined;
+
       const newTodoId = await addTodoMutation({
         userId,
         text: trimmedTitle,
-        status: 'not_started',
-        date: selectedDate,
-        dueDate: selectedDate,
+        status: startImmediately ? 'in_progress' : 'not_started',
+        ...(startNowTs !== undefined ? { timerStartTime: startNowTs } : {}),
+        date: effectiveDueDate,
+        dueDate: effectiveDueDate,
         priority: priority as any,
         categoryId: selectedCategoryId,
         subCategoryId: selectedSubCategoryId,
         projectId: selectedProjectId as any,
         goalId: selectedGoalId,
         timerDuration: timerMs || undefined,
-        timerDirection: timerDirection,
+        timerDirection: resolvedTimerDirection,
       });
+
+      if (startImmediately && newTodoId && timerMs && timerDirection !== 'up') {
+        scheduleTimerCompletion(
+          String(newTodoId),
+          trimmedTitle,
+          timerMs,
+          false,
+          language
+        ).catch(() => {});
+      }
 
       // If user added subtasks in QuickAdd, create them linked to the new parent task
       if (newTodoId && subtasks.length > 0) {
@@ -1231,22 +1255,55 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 </TouchableOpacity>
               </View>
 
-              {/* Right: Circular Submit Button (↑) */}
-              <TouchableOpacity
-                onPress={handleSubmit}
-                disabled={!title.trim() || isSubmitting}
-                style={[
-                  styles.submitBtn,
-                  title.trim() ? styles.submitBtnReady : styles.submitBtnDisabled,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Ionicons
-                  name="arrow-up"
-                  size={20}
-                  color={title.trim() ? '#FFFFFF' : 'rgba(255, 255, 255, 0.35)'}
-                />
-              </TouchableOpacity>
+              {/* Right: Start Now toggle + Circular Submit Button (↑) */}
+              <View style={[styles.rightActionsGroup, isArabic && styles.rowRtl]}>
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setStartImmediately((prev) => !prev);
+                  }}
+                  style={[
+                    styles.startNowPill,
+                    startImmediately && styles.startNowPillActive,
+                    isArabic && styles.rowRtl,
+                  ]}
+                  activeOpacity={0.82}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: startImmediately }}
+                  accessibilityLabel={isArabic ? 'ابدأ الآن' : 'Start now'}
+                >
+                  <Ionicons
+                    name={startImmediately ? 'play' : 'play-outline'}
+                    size={13}
+                    color={startImmediately ? '#16270E' : 'rgba(255, 255, 255, 0.78)'}
+                  />
+                  <Text
+                    style={[
+                      styles.startNowPillText,
+                      startImmediately && styles.startNowPillTextActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {isArabic ? 'الآن' : 'Now'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={handleSubmit}
+                  disabled={!title.trim() || isSubmitting}
+                  style={[
+                    styles.submitBtn,
+                    title.trim() ? (startImmediately ? styles.submitBtnLive : styles.submitBtnReady) : styles.submitBtnDisabled,
+                  ]}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons
+                    name={startImmediately ? 'play' : 'arrow-up'}
+                    size={startImmediately ? 17 : 20}
+                    color={title.trim() ? (startImmediately ? '#16270E' : '#FFFFFF') : 'rgba(255, 255, 255, 0.35)'}
+                  />
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
       </View>
@@ -1581,6 +1638,34 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: '#000000',
   },
+  rightActionsGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  startNowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  startNowPillActive: {
+    backgroundColor: '#C8F135',
+    borderColor: '#C8F135',
+  },
+  startNowPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: 'rgba(255, 255, 255, 0.80)',
+  },
+  startNowPillTextActive: {
+    color: '#16270E',
+  },
   submitBtn: {
     width: 36,
     height: 36,
@@ -1591,6 +1676,14 @@ const styles = StyleSheet.create({
   submitBtnReady: {
     backgroundColor: '#8E2CAC',
     shadowColor: '#8E2CAC',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.4,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  submitBtnLive: {
+    backgroundColor: '#C8F135',
+    shadowColor: '#C8F135',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.4,
     shadowRadius: 6,

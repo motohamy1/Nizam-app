@@ -410,7 +410,9 @@ function cleanJsonOutput(text: string): string {
 }
 
 /**
- * Robust Multi-Provider LLM Caller for Goals
+ * Robust Multi-Provider LLM Caller for Goals.
+ * Mirrors the proven live model chain used by the Spongy orchestrator:
+ * fast Gemini lite models first (hard timeout per attempt), Groq as fallback.
  */
 async function callLLMForGoals(systemPrompt: string, userPrompt: string): Promise<string> {
   const groqApiKey = process.env.GROQ_API_KEY;
@@ -418,18 +420,73 @@ async function callLLMForGoals(systemPrompt: string, userPrompt: string): Promis
 
   const enforcedSystem = `${systemPrompt}\n\nSTRICT INSTRUCTION: Output ONLY valid raw JSON without markdown code fences or conversational text.`;
 
-  // 1. Try Groq
+  // Hard total budget so the mobile client never hangs waiting on a dead model.
+  const startedAt = Date.now();
+  const totalBudgetMs = 22000;
+  const remainingMs = () => Math.max(0, totalBudgetMs - (Date.now() - startedAt));
+
+  // 1. Primary: fast Gemini lite models (measured ~1-5s, JSON mode)
+  if (geminiApiKey) {
+    const geminiModels = [
+      { name: "gemini-3.1-flash-lite", thinking: false },
+      { name: "gemini-3.5-flash-lite", thinking: true },
+      { name: "gemini-flash-lite-latest", thinking: false },
+    ];
+    for (const { name: model, thinking } of geminiModels) {
+      if (remainingMs() < 1200) break;
+      try {
+        const generationConfig: Record<string, any> = {
+          responseMimeType: "application/json",
+          temperature: 0.25,
+        };
+        if (thinking) {
+          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+        }
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: enforcedSystem }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig,
+            }),
+            signal: AbortSignal.timeout(Math.min(9000, remainingMs() || 9000)),
+          }
+        );
+
+        if (res.ok) {
+          const data = await res.json();
+          const parts = data.candidates?.[0]?.content?.parts;
+          const text = Array.isArray(parts)
+            ? parts
+                .filter((p: any) => !p.thought)
+                .map((p: any) => p.text || "")
+                .join("")
+            : "";
+          if (text && text.trim()) {
+            return cleanJsonOutput(text);
+          }
+        } else {
+          console.warn(`Gemini ${model} goal call failed:`, res.status);
+        }
+      } catch (err) {
+        console.warn(`Gemini ${model} failed for goal generation:`, err);
+      }
+    }
+  }
+
+  // 2. Fallback: Groq live models
   if (groqApiKey) {
     const groqModels = [
-      "llama-3.3-70b-versatile",
-      "llama-3.1-8b-instant",
-      "qwen/qwen3.6-27b",
-      "allam-2-7b",
       "openai/gpt-oss-120b",
-      "openai/gpt-oss-20b",
+      "qwen/qwen3.8-27b",
+      "llama-3.3-70b-versatile",
     ];
 
     for (const model of groqModels) {
+      if (remainingMs() < 1200) break;
       try {
         const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
@@ -446,56 +503,20 @@ async function callLLMForGoals(systemPrompt: string, userPrompt: string): Promis
             temperature: 0.2,
             response_format: { type: "json_object" },
           }),
+          signal: AbortSignal.timeout(Math.min(8000, remainingMs() || 8000)),
         });
 
         if (res.ok) {
           const data = await res.json();
           const content = data.choices?.[0]?.message?.content;
-          if (content) {
+          if (content && content.trim()) {
             return cleanJsonOutput(content);
           }
+        } else {
+          console.warn(`Groq ${model} goal call failed:`, res.status);
         }
       } catch (err) {
         console.warn(`Groq ${model} failed for goal generation:`, err);
-      }
-    }
-  }
-
-  // 2. Try Gemini
-  if (geminiApiKey) {
-    const geminiModels = [
-      "gemini-2.0-flash",
-      "gemini-1.5-flash",
-      "gemini-2.5-flash",
-      "gemini-3.6-flash",
-    ];
-    for (const model of geminiModels) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: enforcedSystem }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: {
-                responseMimeType: "application/json",
-                temperature: 0.2,
-              },
-            }),
-          }
-        );
-
-        if (res.ok) {
-          const data = await res.json();
-          const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text) {
-            return cleanJsonOutput(text);
-          }
-        }
-      } catch (err) {
-        console.warn(`Gemini ${model} failed for goal generation:`, err);
       }
     }
   }
@@ -969,6 +990,87 @@ export function deriveCategoryFromIntent(text: string, isArabic = false): string
   return isArabic ? "أهداف المسار الأساسي" : "Core Focus Objectives";
 }
 
+const PLACEHOLDER_GOAL_TITLES = new Set([
+  "new goal",
+  "goal",
+  "untitled",
+  "untitled goal",
+  "general",
+  "general goal",
+  "general goals",
+  "my goal",
+  "goal title",
+  "هدف",
+  "هدف جديد",
+  "هدف عام",
+  "أهداف",
+  "أهداف عامة",
+  "عام",
+  "عامة",
+  "بدون عنوان",
+  "هدفي",
+  "هدفى",
+]);
+
+/** Clean stray quotes / code fences from LLM text. */
+function cleanAIText(value: any): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/^[\"'`]+|[\"'`]+$/g, "")
+    .replace(/```[a-z]*\n?/gi, "")
+    .trim();
+}
+
+/** True when a title is empty or a meaningless placeholder. */
+export function isPlaceholderGoalTitle(title?: string): boolean {
+  const t = cleanAIText(title).toLowerCase().replace(/[.!؟?،,:]+$/g, "").trim();
+  if (!t) return true;
+  if (PLACEHOLDER_GOAL_TITLES.has(t)) return true;
+  if (/^(new|untitled|general|my)\s+(goal|objective|target)$/i.test(t)) return true;
+  if (/^(هدف|أهداف)\s*(جديد|جديدة|عام|عامة|أساسي)?$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Builds a meaningful title directly from the user's own words.
+ * Used when the LLM fails or returns a placeholder, so a goal never lands
+ * with an empty or generic title.
+ */
+export function deriveTitleFromUserMessage(message: string, isArabic = false): string {
+  let t = (message || "").replace(/\s+/g, " ").trim();
+  // Drop leading emojis / decorative marks
+  t = t.replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D\u2600-\u27BF]+/u, "");
+  // Drop common polite/filler openings
+  t = t.replace(
+    /^(please\s+|pls\s+)?(i\s+(really\s+)?(want|need|would\s+like|wanna|wish|plan|hope)\s+to|my\s+goal\s+is\s+to|the\s+goal\s+is\s+to|goal\s*[:\-]\s*|help\s+me\s+(to\s+)?|i'm\s+trying\s+to|i\s+am\s+trying\s+to)\s*/i,
+    ""
+  );
+  t = t.replace(
+    /^(من فضلك\s+|لو سمحت\s+)?(أريد|اريد|عايز|عاوز|نفسي|نفسى|أتمنى|اتمنى|أخطط|اطمح|هدفي هو|هدفي|الهدف هو|الهدف|ساعدني في|ساعدني على|عاوزني|عايزني)\s+/i,
+    ""
+  );
+  // Keep the first meaningful sentence / clause
+  const firstClause =
+    t
+      .split(/[\n.!?؟؛;]+/)
+      .map((s) => s.trim())
+      .find(Boolean) || t;
+  t = firstClause.trim();
+
+  if (!t) return isArabic ? "هدف جديد" : "New Goal";
+
+  const MAX_LEN = 72;
+  if (t.length > MAX_LEN) {
+    const cut = t.slice(0, MAX_LEN);
+    const lastSpace = cut.lastIndexOf(" ");
+    t = (lastSpace > 36 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+  }
+  if (!isArabic && /^[a-z]/.test(t)) {
+    t = t[0].toUpperCase() + t.slice(1);
+  }
+  return t;
+}
+
 /**
  * Intelligent Conversational Goal Architect Action.
  * Transforms user natural language (voice/text) into a tailored goal, intent analysis,
@@ -999,7 +1101,8 @@ export const architectGoalIntent = action({
     language: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const isArabic = args.language === "ar";
+    const isArabic = args.language === "ar" || /[\u0600-\u06FF]/.test(args.userMessage || "");
+    const fallbackTitle = deriveTitleFromUserMessage(args.userMessage, isArabic);
     const timeframe = args.timeframe || (args.day !== undefined ? "day" : args.month !== undefined ? "month" : "year");
 
     const timeframeContext =
@@ -1050,10 +1153,12 @@ SECTION A: INTENT & DIRECTION FIDELITY (ABSOLUTE CRITICAL PRIORITY)
    - Never invent random hobbies, foreign languages, or unrelated financial goals when user talks about fitness or coding.
 
 2. ACTIONABLE MILESTONES & DISCOVERY QUESTION:
-   - Generate 2 to 4 high-impact, realistic milestones or actionable steps directly tailored to achieve this goal.
+   - FIRST, silently restate what the user actually wants (their subject, target numbers, deadline, constraints) before writing any field.
+   - "goal.title" MUST carry their core subject and numbers in their own language (if they said "3 apps", keep "3 apps"; if they said "50 pages", keep "50 pages"). NEVER replace their specific topic with a generic theme.
+   - Generate 2 to 4 high-impact, realistic milestones or actionable steps directly tailored to achieve THIS specific goal.
    - Provide a "clarifyingQuestion" with:
-     * "question": exactly 1 simple, focused, friendly question to refine or tailor the goal (e.g. training frequency, preferred routine, or key focus).
-     * "quickOptions": 2 to 4 short, actionable quick-reply options (e.g. ["3-4 gym sessions/week", "Home workouts", "Focus on nutrition & meal prep"]).
+     * "question": exactly 1 simple, focused, friendly question SPECIFIC to this goal asking for the single most useful missing detail (deadline, current level, preferred method, available time).
+     * "quickOptions": 2 to 4 short quick-reply options that make sense for THIS goal (never reuse options from another topic).
 
 3. TIMEFRAME SCOPE:
    - ${timeframeContext}
@@ -1079,7 +1184,7 @@ SECTION B: CATEGORY INTELLIGENCE (STRICT DOMAIN CLASSIFICATION)
 SECTION C: TEMPLATE RECOMMENDATION RULES (MAX 3)
 - Recommend MAXIMUM 3 template choices separating Framework from Visual Style:
   * Frameworks (Data Structure):
-    - "metric" -> for quantifiable metrics, body weight, distance, counters (Best fit for weight gain/loss goals!).
+    - "metric" -> for goals with a numeric target (weight, distance, money, count, score).
     - "checklist" -> for standard deliverables, actionable tasks, check-off lists.
     - "roadmap" -> for courses, sequential learning, phased projects.
     - "sprint" -> for urgent, high-energy sprints, time-boxed challenges.
@@ -1092,64 +1197,65 @@ SECTION C: TEMPLATE RECOMMENDATION RULES (MAX 3)
   - Clear rationale explaining why each layout fits the user's goal.
 
 ======================================================================
-SECTION D: LANGUAGE FIDELITY
-- Respond strictly in ${isArabic ? "Arabic (العربية الفصحى الواضحة والراقية)" : "English"}.
+SECTION D: LANGUAGE FIDELITY & ANTI-BIAS
+- Mirror the language the user wrote in (${isArabic ? "Arabic (العربية الفصحى الواضحة)" : "English"}).
 - Preserve technical terms like Flutter, React, Firebase, Docker as proper nouns.
-- Provide a motivating, friendly 1-2 sentence "aiResponseText" acknowledging the goal.
+- Provide a motivating, friendly 1-2 sentence "aiResponseText" that names the user's actual subject (proving you understood it).
+- CRITICAL: every example value in the JSON schema below is a STRUCTURAL PLACEHOLDER only. NEVER copy placeholder text (especially fitness/weight/gym examples) into the output. Every string must be derived ONLY from the user's message and the timeframe above.
 
 ======================================================================
-Strict JSON Output Schema:
+Strict JSON Output Schema (all example values are placeholders — replace them):
 {
   "intent": {
-    "coreSubject": "Primary subject (e.g. Weight Gain, Flutter, Savings)",
-    "corePurpose": "Purpose/why (e.g. Gain healthy mass, Learn through practice)",
+    "coreSubject": "The user's actual subject in 1-3 words",
+    "corePurpose": "Why the user wants it",
     "goalType": "fitness | health | learning | project | habit | financial | academic | career | creative | personal | custom",
-    "domain": "e.g. Health & Fitness, Technology, Personal Finance",
-    "desiredOutcome": "Target outcome definition",
-    "supportingOutcomes": ["Supporting deliverable or practice item"]
+    "domain": "Short domain label for the user's topic",
+    "desiredOutcome": "Concrete target outcome taken from the user's message",
+    "supportingOutcomes": ["Any extra deliverables the user explicitly mentioned"]
   },
   "goal": {
-    "title": "Punchy, specific outcome title honoring intent (e.g. Gain 3 kg Weight - Month 1: +1 kg)",
-    "description": "1 sentence definition of done or target clarity"
+    "title": "Punchy, specific outcome title in the user's language that keeps their exact subject and numbers",
+    "description": "1 sentence definition of done"
   },
   "clarifyingQuestion": {
-    "question": "${isArabic ? "سؤال قصير ومباشر لضبط تفاصيل الهدف" : "One simple, focused question to sharpen the goal"}",
+    "question": "One question specific to THIS goal that asks for the most useful missing detail",
     "quickOptions": [
-      "${isArabic ? "3-4 تمارين في الجيم أسبوعياً" : "3-4 gym sessions/week"}",
-      "${isArabic ? "تمارين منزلية مع زيادة سعرات" : "Home workouts with surplus"}",
-      "${isArabic ? "التركيز على التغذية والوجبات" : "Focus on nutrition & meal prep"}"
+      "Relevant option A for this goal",
+      "Relevant option B for this goal",
+      "Relevant option C for this goal"
     ]
   },
   "categoryRecommendation": {
     "mode": "existing | new",
-    "name": "Recommended Category Name",
-    "reason": "Why this category was chosen"
+    "name": "Domain-specific category name (never General/Other)",
+    "reason": "Why this category fits the user's topic"
   },
   "templateRecommendations": [
     {
-      "frameworkId": "metric",
-      "visualStyleId": "dark-capsule",
-      "title": "${isArabic ? "مؤشر أداء رقمي (كبسولة داكنة)" : "Target Metric (Dark Capsule)"}",
-      "reason": "${isArabic ? "الأنسب لتتبع أرقام الوزن والمؤشرات القياسية بدقة" : "Best for quantifiable weight tracking"}",
+      "frameworkId": "roadmap | checklist | metric | sprint | pillar",
+      "visualStyleId": "dark-capsule | glass | paper | book | editorial | minimal | notebook",
+      "title": "Layout name",
+      "reason": "Why this layout fits this goal",
       "fit": "primary"
     },
     {
-      "frameworkId": "checklist",
-      "visualStyleId": "paper",
-      "title": "${isArabic ? "قائمة إنجاز أنيقة (ورقي)" : "Clean Checklist (Paper)"}",
-      "reason": "${isArabic ? "لمتابعة الخطوات والوجبات والتمارين اليومية" : "Track routine actions and checklist items"}",
+      "frameworkId": "roadmap | checklist | metric | sprint | pillar",
+      "visualStyleId": "dark-capsule | glass | paper | book | editorial | minimal | notebook",
+      "title": "Alternative layout name",
+      "reason": "Why this alternative also fits",
       "fit": "alternative"
     }
   ],
   "suggestedMilestones": [
-    { "text": "${isArabic ? "الالتزام بفائض حراري 300-500 سعرة يومياً" : "Maintain 300-500 kcal daily caloric surplus"}" },
-    { "text": "${isArabic ? "أداء 3-4 تمارين تضخيم عضلات أسبوعياً" : "Complete 3-4 strength hypertrophy sessions weekly"}" },
-    { "text": "${isArabic ? "وزن أسبوعي كل أحد صباحاً لمتابعة التقدم" : "Weekly weigh-in on Sunday morning"}" }
+    { "text": "Specific milestone 1 derived from the user's goal" },
+    { "text": "Specific milestone 2 derived from the user's goal" },
+    { "text": "Specific milestone 3 derived from the user's goal" }
   ],
   "suggestedProjects": [],
-  "color": "#10B981",
-  "icon": "barbell-outline",
-  "aiResponseText": "${isArabic ? "رسالة ترحيبية تؤكد فهم الهدف وتشرح كيف تم تصميمه" : "Friendly acknowledgment confirming intent and how the goal is structured"}"
+  "color": "#2563EB",
+  "icon": "flag-outline",
+  "aiResponseText": "1-2 friendly sentences naming the user's actual subject and how the goal is structured"
 }`;
 
     const userPrompt = `User Goal Request:
@@ -1164,59 +1270,59 @@ ${prevGoalsStr}
 Architect this goal into valid JSON now.`;
 
     let parsed: any = {};
+    let llmSucceeded = false;
     try {
       const rawJson = await callLLMForGoals(systemPrompt, userPrompt);
       parsed = JSON.parse(rawJson);
+      llmSucceeded = true;
     } catch (e) {
       console.warn("architectGoalIntent fallback triggered:", e);
-      const fallbackDomain = deriveCategoryFromIntent(args.userMessage, isArabic);
-      const isWeightGain = /gain|زيادة|ضخام|عضل/i.test(args.userMessage);
-      const isWeightLoss = /loss|lose|تخسيس|نزول|فقدان/i.test(args.userMessage);
-
-      const title = isWeightGain
-        ? isArabic ? "زيادة الوزن واكتساب الكتلة (المرحلة الأولى)" : "Gain Weight & Lean Mass (Month 1)"
-        : isWeightLoss
-        ? isArabic ? "خسارة الوزن وتنشيف الدهون" : "Weight Loss & Conditioning"
-        : args.userMessage.slice(0, 40);
-
-      parsed = {
-        goal: { title, description: args.userMessage },
-        intent: {
-          coreSubject: title,
-          corePurpose: args.userMessage,
-          goalType: "fitness",
-          domain: fallbackDomain,
-        },
-        categoryRecommendation: {
-          mode: allCategories.length > 0 ? "existing" : "new",
-          name: allCategories[0] || fallbackDomain,
-          reason: "Inferred domain category",
-        },
-        clarifyingQuestion: {
-          question: isArabic ? "كم يوماً في الأسبوع تخطط للتمرين؟" : "How many days a week do you plan to train?",
-          quickOptions: isArabic
-            ? ["3-4 أيام أسبوعياً", "5-6 أيام أسبوعياً", "التركيز على النظام الغذائي"]
-            : ["3-4 days/week", "5-6 days/week", "Focus on nutrition only"],
-        },
-        templateRecommendations: [
-          { frameworkId: "metric", visualStyleId: "dark-capsule", reason: "Target metric tracking", fit: "primary" },
-          { frameworkId: "checklist", visualStyleId: "paper", reason: "Clean execution checklist", fit: "alternative" },
-        ],
-        suggestedMilestones: [
-          { text: isArabic ? "تحديد احتياج السعرات اليومية وتناول فائض محسوب" : "Establish daily caloric surplus and macro targets" },
-          { text: isArabic ? "الالتزام بتمارين المقاومة والتدرج في الأوزان" : "Stick to progressive overload resistance training" },
-          { text: isArabic ? "قياس الوزن دورياً لتسجيل الزيادة التدريجية" : "Track weekly weigh-ins to confirm steady progress" },
-        ],
-      };
+      parsed = {};
     }
 
-    // Resolve category and compatibility values
-    const goalTitle = parsed.goal?.title || parsed.goalTitle || (isArabic ? "هدف جديد" : "New Goal");
-    const description = parsed.goal?.description || parsed.description || "";
-    
-    let catRecName = (parsed.categoryRecommendation?.name || parsed.suggestedHeader || "").trim();
+    const fallbackDomain = deriveCategoryFromIntent(args.userMessage, isArabic);
+    const isWeightGain = /gain\s+(weight|mass)|bulk|زيادة\s+الوزن|ضخام|عضل/i.test(args.userMessage);
+    const isWeightLoss = /(lose|losing|loss)\s+(weight|fat)|weight\s*loss|تخسيس|نزول\s+الوزن|خسارة\s+الوزن/i.test(
+      args.userMessage
+    );
+
+    // Title resolution: accept every common LLM shape, reject placeholders,
+    // then derive a real title from the user's own words. Never emit "New Goal".
+    const rawTitleCandidates = [
+      parsed.goal?.title,
+      parsed.goalTitle,
+      parsed.title,
+      parsed.goal?.name,
+      parsed.goal_name,
+      parsed.intent?.coreSubject,
+    ];
+    let goalTitle =
+      rawTitleCandidates.map(cleanAIText).find((t) => !isPlaceholderGoalTitle(t)) || "";
+    if (!goalTitle) {
+      if (isWeightGain) {
+        goalTitle = isArabic ? "زيادة الوزن واكتساب الكتلة العضلية" : "Gain Weight & Lean Mass";
+      } else if (isWeightLoss) {
+        goalTitle = isArabic ? "خسارة الوزن وتنشيف الدهون" : "Weight Loss & Conditioning";
+      } else {
+        goalTitle = fallbackTitle;
+      }
+    }
+
+    const description =
+      cleanAIText(parsed.goal?.description) ||
+      cleanAIText(parsed.description) ||
+      cleanAIText(parsed.goal?.details) ||
+      args.userMessage.trim();
+
+    let catRecName = cleanAIText(
+      parsed.categoryRecommendation?.name ||
+        parsed.categoryRecommendation?.recommendedCategory?.name ||
+        parsed.suggestedHeader ||
+        parsed.category ||
+        ""
+    );
     if (isGenericCategory(catRecName)) {
-      catRecName = allCategories[0] || deriveCategoryFromIntent(args.userMessage, isArabic);
+      catRecName = allCategories[0] || fallbackDomain;
     }
 
     const isExistingCat = parsed.categoryRecommendation?.mode === "existing" || allCategories.includes(catRecName);
@@ -1231,23 +1337,100 @@ Architect this goal into valid JSON now.`;
       ? parsed.templateRecommendations[0].frameworkId || parsed.templateRecommendations[0].templateId
       : parsed.suggestedTemplateId || "checklist";
 
-    const clarifyingQuestion = parsed.clarifyingQuestion && typeof parsed.clarifyingQuestion.question === "string"
+    const rawQuestion = cleanAIText(parsed.clarifyingQuestion?.question);
+    const rawOptions =
+      parsed.clarifyingQuestion?.quickOptions ?? parsed.clarifyingQuestion?.options;
+    const clarifyingQuestion = rawQuestion
       ? {
-          question: parsed.clarifyingQuestion.question,
-          quickOptions: Array.isArray(parsed.clarifyingQuestion.quickOptions)
-            ? parsed.clarifyingQuestion.quickOptions
+          question: rawQuestion,
+          quickOptions: Array.isArray(rawOptions)
+            ? rawOptions.map(cleanAIText).filter(Boolean).slice(0, 4)
             : [],
+        }
+      : !llmSucceeded
+      ? {
+          question: isArabic
+            ? "ما أهم نتيجة تريد إنجازها أولاً؟"
+            : "What is the single most important outcome to hit first?",
+          quickOptions: isArabic
+            ? ["الالتزام بالموعد النهائي", "التركيز على الجودة", "الوصول لأسرع نتيجة أولى"]
+            : ["Hit the deadline", "Focus on quality", "Ship a fast first win"],
         }
       : undefined;
 
+    const rawIntent = parsed.intent && typeof parsed.intent === "object" ? parsed.intent : {};
+    const validGoalTypes = [
+      "fitness",
+      "health",
+      "learning",
+      "project",
+      "habit",
+      "financial",
+      "academic",
+      "career",
+      "creative",
+      "personal",
+      "custom",
+    ];
+    const rawGoalType = cleanAIText(rawIntent.goalType).toLowerCase();
+    const derivedGoalType = isWeightGain || isWeightLoss ? "fitness" : "custom";
+    const intent = {
+      coreSubject:
+        cleanAIText(rawIntent.coreSubject) && !isPlaceholderGoalTitle(rawIntent.coreSubject)
+          ? cleanAIText(rawIntent.coreSubject)
+          : goalTitle,
+      corePurpose: cleanAIText(rawIntent.corePurpose) || description,
+      goalType: validGoalTypes.includes(rawGoalType) ? rawGoalType : derivedGoalType,
+      domain: cleanAIText(rawIntent.domain) || catRecName,
+      desiredOutcome: cleanAIText(rawIntent.desiredOutcome) || description,
+      supportingOutcomes: Array.isArray(rawIntent.supportingOutcomes)
+        ? rawIntent.supportingOutcomes.map(cleanAIText).filter(Boolean)
+        : [],
+    };
+
+    const aiResponseText =
+      cleanAIText(parsed.aiResponseText) ||
+      (llmSucceeded
+        ? isArabic
+          ? `فهمت هدفك: ${goalTitle}. سأساعدك في صياغته خطوة بخطوة.`
+          : `Got it — ${goalTitle}. I'll help you shape it step by step.`
+        : isArabic
+        ? `تعذر التحليل التلقائي الآن، فجهزت مسودة من كلماتك: ${goalTitle}. يمكنك تعديلها أو المحاولة مرة أخرى.`
+        : `AI analysis was unavailable just now, so I drafted this from your words: ${goalTitle}. You can edit it or try again.`);
+
+    const fallbackMilestones = [
+      {
+        text: isArabic
+          ? `تحديد معايير النجاح لهدف "${goalTitle}"`
+          : `Define what "done" looks like for "${goalTitle}"`,
+      },
+      {
+        text: isArabic
+          ? "تقسيم الهدف إلى خطوات أسبوعية قابلة للتنفيذ"
+          : "Break the goal into weekly executable steps",
+      },
+      {
+        text: isArabic
+          ? "مراجعة التقدم وتعديل الخطة أسبوعياً"
+          : "Review progress and adjust the plan weekly",
+      },
+    ];
+    const rawMilestones = Array.isArray(parsed.suggestedMilestones)
+      ? parsed.suggestedMilestones
+      : Array.isArray(parsed.milestones)
+      ? parsed.milestones
+      : [];
+    const normalizedMilestones = (rawMilestones.length > 0 ? rawMilestones : fallbackMilestones)
+      .map((m: any, idx: number) => ({
+        id: m?.id || `m_${Date.now()}_${idx}`,
+        text: cleanAIText(typeof m === "string" ? m : m?.text || m?.title || ""),
+        isCompleted: false,
+      }))
+      .filter((m: any) => Boolean(m.text));
+
     return {
       // New Architect Blueprint fields
-      intent: parsed.intent || {
-        coreSubject: goalTitle,
-        corePurpose: description,
-        goalType: "fitness",
-        domain: catRecName,
-      },
+      intent,
       goal: {
         title: goalTitle,
         description,
@@ -1257,12 +1440,12 @@ Architect this goal into valid JSON now.`;
         recommendedCategory: {
           mode: isExistingCat ? "existing" : "new",
           name: catRecName,
-          reason: parsed.categoryRecommendation?.reason || "",
+          reason: cleanAIText(parsed.categoryRecommendation?.reason) || "Matched to your goal topic",
         },
         alternatives: allCategories.filter((c) => c !== catRecName).map((c) => ({ name: c, reason: "Existing category" })),
         createNewCategory: !isExistingCat,
       },
-      templateRecommendations: Array.isArray(parsed.templateRecommendations)
+      templateRecommendations: Array.isArray(parsed.templateRecommendations) && parsed.templateRecommendations.length > 0
         ? parsed.templateRecommendations.slice(0, 3)
         : [
             {
@@ -1278,7 +1461,7 @@ Architect this goal into valid JSON now.`;
           ? "هل ترغب في إضافة مهام فرعية، مشاريع، أو حفظ الهدف هكذا؟"
           : "Would you like to add milestones, projects, or keep it focused?"),
       suggestedProjects: Array.isArray(parsed.suggestedProjects) ? parsed.suggestedProjects : [],
-      aiResponseText: parsed.aiResponseText || "",
+      aiResponseText,
 
       // Backward compatibility fields
       goalTitle,
@@ -1286,16 +1469,10 @@ Architect this goal into valid JSON now.`;
       suggestedHeader: catRecName,
       suggestedHeaderIsExisting: isExistingCat,
       headerOptions,
-      suggestedMilestones: Array.isArray(parsed.suggestedMilestones)
-        ? parsed.suggestedMilestones.map((m: any, idx: number) => ({
-            id: m.id || `m_${Date.now()}_${idx}`,
-            text: typeof m === "string" ? m : m.text || "",
-            isCompleted: false,
-          }))
-        : [],
+      suggestedMilestones: normalizedMilestones,
       suggestedTemplateId: primaryTpl,
-      color: parsed.color || "#10B981",
-      icon: parsed.icon || "flag-outline",
+      color: cleanAIText(parsed.color) || "#2563EB",
+      icon: cleanAIText(parsed.icon) || "flag-outline",
     };
   },
 });
@@ -1313,12 +1490,13 @@ export const refineGoalIntent = action({
     language: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const isArabic = args.language === "ar";
+    const isArabic =
+      args.language === "ar" || /[\u0600-\u06FF]/.test(args.instruction || "");
     const draft = args.currentDraft;
 
-    const goalTitle = draft.goal?.title || draft.goalTitle || draft.text || "";
-    const description = draft.goal?.description || draft.description || "";
-    const category = draft.category?.selectedName || draft.category || "";
+    const goalTitle = cleanAIText(draft.goal?.title || draft.goalTitle || draft.text || "");
+    const description = cleanAIText(draft.goal?.description || draft.description || "");
+    const category = cleanAIText(draft.category?.selectedName || draft.category || "");
     const frameworkId = draft.presentation?.frameworkId || draft.templateId || "roadmap";
     const visualStyleId = draft.presentation?.visualStyleId || "default";
     const milestones = draft.milestones || [];
@@ -1339,10 +1517,12 @@ Language: ${isArabic ? "Arabic (العربية الفصحى)" : "English"}
 
 CRITICAL REFINEMENT RULES:
 1. ONLY modify what the user explicitly requested to adjust (e.g. shortening title, changing layout style, removing/adding a specific milestone).
-2. DO NOT overwrite or delete untouched user data.
-3. If user requests visual style change (e.g. "make it book style" or "use paper style"), update "visualStyleId".
-4. If user asks to remove an item, remove only that item.
-5. Return ONLY valid JSON matching this schema:
+2. DO NOT overwrite or delete untouched user data. ALWAYS keep the same core subject as the current title.
+3. If the instruction is an ANSWER to a clarifying question (e.g. "3 days a week", "at home", "evenings"), do not just chat back: fold that answer into the goal's title, description, and milestones (e.g. add the frequency/home constraint into the milestones and description) while keeping the goal's subject.
+4. If user requests visual style change (e.g. "make it book style" or "use paper style"), update "visualStyleId".
+5. If user asks to remove an item, remove only that item.
+6. Never return an empty or generic goalTitle — if unsure, keep the current title.
+7. Return ONLY valid JSON matching this schema:
 {
   "goalTitle": "...",
   "description": "...",
@@ -1373,17 +1553,26 @@ Return the refined goal JSON now.`;
       parsed = {};
     }
 
-    const finalTitle = parsed.goalTitle || goalTitle;
-    const finalDesc = parsed.description !== undefined ? parsed.description : description;
-    const finalCat = parsed.category || category;
+    const finalTitleCandidate = cleanAIText(parsed.goalTitle || parsed.goal?.title || parsed.title || "");
+    const finalTitle =
+      finalTitleCandidate && !isPlaceholderGoalTitle(finalTitleCandidate)
+        ? finalTitleCandidate
+        : goalTitle;
+    const finalDesc =
+      parsed.description !== undefined
+        ? cleanAIText(parsed.description)
+        : parsed.goal?.description !== undefined
+        ? cleanAIText(parsed.goal.description)
+        : description;
+    const finalCat = cleanAIText(parsed.category) || category;
     const finalFw = parsed.frameworkId || parsed.templateId || frameworkId;
     const finalStyle = parsed.visualStyleId || visualStyleId;
     const finalMilestones = Array.isArray(parsed.milestones)
       ? parsed.milestones.map((m: any, idx: number) => ({
-          id: m.id || `m_${Date.now()}_${idx}`,
-          text: typeof m === "string" ? m : m.text || "",
-          isCompleted: Boolean(m.isCompleted),
-        }))
+          id: m?.id || `m_${Date.now()}_${idx}`,
+          text: cleanAIText(typeof m === "string" ? m : m?.text || ""),
+          isCompleted: Boolean(m?.isCompleted),
+        })).filter((m: any) => Boolean(m.text))
       : milestones;
 
     return {
@@ -1397,7 +1586,7 @@ Return the refined goal JSON now.`;
       color: parsed.color || draft.color || "#2563EB",
       icon: parsed.icon || draft.icon || "flag-outline",
       aiResponseText:
-        parsed.aiResponseText ||
+        cleanAIText(parsed.aiResponseText) ||
         (isArabic ? "تم تحديث الهدف وفقاً لطلبك." : "Goal updated according to your instruction."),
     };
   },
@@ -1683,11 +1872,14 @@ export const coPilotAssistGoal = action({
     existingCategories: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const isArabic = args.language === "ar";
+    const isArabic =
+      args.language === "ar" || /[\u0600-\u06FF]/.test(args.text || "");
     const userText = args.text.trim();
     if (!userText) {
       throw new Error("Text is required for goal co-pilot assistance");
     }
+
+    const fallbackTitle = deriveTitleFromUserMessage(userText, isArabic);
 
     // 1. Instant domain fallback
     const fallbackCategory = deriveCategoryFromIntent(userText, isArabic);
@@ -1699,6 +1891,30 @@ export const coPilotAssistGoal = action({
       if (found) matchedCategory = found;
     }
 
+    const buildFallbackMilestones = () => [
+      {
+        id: `ms_${Date.now()}_1`,
+        text: isArabic
+          ? `تحديد معيار الإنجاز لهدف "${fallbackTitle}"`
+          : `Define the finish line for "${fallbackTitle}"`,
+        isCompleted: false,
+      },
+      {
+        id: `ms_${Date.now()}_2`,
+        text: isArabic
+          ? "تقسيم الهدف إلى خطوات أسبوعية قابلة للتنفيذ"
+          : "Split the goal into weekly executable steps",
+        isCompleted: false,
+      },
+      {
+        id: `ms_${Date.now()}_3`,
+        text: isArabic
+          ? "مراجعة التقدم أسبوعياً وتعديل الخطة"
+          : "Review progress weekly and adjust the plan",
+        isCompleted: false,
+      },
+    ];
+
     const groqApiKey = process.env.GROQ_API_KEY;
     const geminiApiKey = process.env.GEMINI_API_KEY;
 
@@ -1708,46 +1924,81 @@ export const coPilotAssistGoal = action({
         color: "#2563EB",
         icon: "flag-outline",
         templateId: "checklist",
-        suggestedMilestones: [
-          { id: `ms_${Date.now()}_1`, text: isArabic ? "تحديد الخطوة الأولى والبدء" : "Define first step and begin", isCompleted: false },
-          { id: `ms_${Date.now()}_2`, text: isArabic ? "التنفيذ ومتابعة التقدم" : "Execute core milestones", isCompleted: false },
-          { id: `ms_${Date.now()}_3`, text: isArabic ? "المراجعة وتحقيق النتيجة" : "Review and complete outcome", isCompleted: false },
-        ],
+        refinedTitle: fallbackTitle !== userText ? fallbackTitle : undefined,
+        description: userText,
+        suggestedMilestones: buildFallbackMilestones(),
       };
     }
 
-    const systemPrompt = `You are Nizam App's ultra-fast Goal Co-Pilot.
-Given a user's goal statement (in ${isArabic ? "Arabic" : "English"}), analyze and output a concise JSON object:
+    const systemPrompt = `You are Nizam App's goal co-pilot. Read the user's goal statement (${isArabic ? "Arabic" : "English"}) carefully and return a JSON object that proves you understood the SPECIFIC topic, numbers, and language of what they wrote.
+
+Output JSON shape (all example values are placeholders — replace them with content from the user's text):
 {
-  "category": "Specific domain category (e.g. Software Development, Fitness, Learning, Wealth)",
-  "color": "Hex color code matching the category mood (e.g. #2563EB, #059669, #EA580C, #7C3AED, #D97706)",
-  "icon": "One Ionicons icon name (e.g. briefcase-outline, fitness-outline, book-outline, wallet-outline, rocket-outline, code-slash-outline)",
+  "category": "Specific domain category for THIS topic (e.g. 'Software & App Development', 'Health & Physical Fitness', 'Learning & Skill Growth')",
+  "color": "Hex color matching the category mood (#2563EB blue, #059669 green, #EA580C orange, #7C3AED purple, #D97706 amber)",
+  "icon": "One Ionicons outline name matching the topic (e.g. code-slash-outline, fitness-outline, book-outline, wallet-outline, rocket-outline)",
   "templateId": "one of: 'checklist', 'roadmap', 'metric', 'sprint', 'pillar'",
-  "refinedTitle": "Refined punchy title (only if user text was too wordy, otherwise keep same)",
-  "suggestedMilestones": ["Step 1 concise action", "Step 2 concise action", "Step 3 concise action"]
+  "refinedTitle": "A concise, concrete title that keeps the user's exact subject and numbers (if the user text is already concise, return it unchanged)",
+  "description": "One sentence definition of done for THIS goal",
+  "suggestedMilestones": [
+    "Specific first step for THIS goal",
+    "Specific second step for THIS goal",
+    "Specific third step for THIS goal"
+  ]
 }
 Rules:
+- NEVER invent a topic the user did not mention; keep their exact subject, numbers, and language.
 - Category MUST NEVER be generic (never "General", "Goals", "أهداف", "عامة").
-- Provide 3 to 4 actionable, inspiring milestone steps.
+- Provide 3 to 4 actionable, concrete milestone steps tied to the user's goal.
 - Reply ONLY in valid JSON. No markdown code fences.`;
 
+    const userPrompt = `User goal statement:\n"""\n${userText}\n"""\n\nAnalyze this exact goal and return the JSON now.`;
+
     try {
-      const responseText = await callLLMForGoals(systemPrompt, userText);
+      const responseText = await callLLMForGoals(systemPrompt, userPrompt);
       const parsed = JSON.parse(responseText);
 
+      const rawRefined = cleanAIText(
+        parsed.refinedTitle || parsed.goalTitle || parsed.title || parsed.goal?.title || ""
+      );
+      const refinedTitle =
+        rawRefined && !isPlaceholderGoalTitle(rawRefined)
+          ? rawRefined
+          : fallbackTitle !== userText
+          ? fallbackTitle
+          : undefined;
+
+      const description =
+        cleanAIText(parsed.description) ||
+        cleanAIText(parsed.goal?.description) ||
+        undefined;
+
+      const rawMilestones = Array.isArray(parsed.suggestedMilestones)
+        ? parsed.suggestedMilestones
+        : Array.isArray(parsed.milestones)
+        ? parsed.milestones
+        : [];
+      const milestones = rawMilestones
+        .map((m: any, idx: number) => ({
+          id: `ms_${Date.now()}_${idx}`,
+          text: cleanAIText(typeof m === "string" ? m : m?.text || m?.title || ""),
+          isCompleted: false,
+        }))
+        .filter((m: any) => Boolean(m.text));
+
       return {
-        category: (parsed.category && !isGenericCategory(parsed.category)) ? parsed.category : matchedCategory,
-        color: parsed.color || "#2563EB",
-        icon: parsed.icon || "flag-outline",
-        templateId: ["checklist", "roadmap", "metric", "sprint", "pillar"].includes(parsed.templateId) ? parsed.templateId : "checklist",
-        refinedTitle: parsed.refinedTitle || undefined,
-        suggestedMilestones: Array.isArray(parsed.suggestedMilestones)
-          ? parsed.suggestedMilestones.map((m: any, idx: number) => ({
-              id: `ms_${Date.now()}_${idx}`,
-              text: typeof m === "string" ? m : m.text || "",
-              isCompleted: false,
-            }))
-          : [],
+        category:
+          cleanAIText(parsed.category) && !isGenericCategory(cleanAIText(parsed.category))
+            ? cleanAIText(parsed.category)
+            : matchedCategory,
+        color: cleanAIText(parsed.color) || "#2563EB",
+        icon: cleanAIText(parsed.icon) || "flag-outline",
+        templateId: ["checklist", "roadmap", "metric", "sprint", "pillar"].includes(parsed.templateId)
+          ? parsed.templateId
+          : "checklist",
+        refinedTitle,
+        description,
+        suggestedMilestones: milestones.length > 0 ? milestones : buildFallbackMilestones(),
       };
     } catch (err) {
       console.warn("coPilotAssistGoal LLM call failed, returning fallback:", err);
@@ -1756,11 +2007,9 @@ Rules:
         color: "#2563EB",
         icon: "flag-outline",
         templateId: "checklist",
-        suggestedMilestones: [
-          { id: `ms_${Date.now()}_1`, text: isArabic ? "التخطيط والتحضير" : "Plan & setup fundamentals", isCompleted: false },
-          { id: `ms_${Date.now()}_2`, text: isArabic ? "التنفيذ الأساسي" : "Execute core build", isCompleted: false },
-          { id: `ms_${Date.now()}_3`, text: isArabic ? "الإنجاز والتقييم" : "Achieve target milestone", isCompleted: false },
-        ],
+        refinedTitle: fallbackTitle !== userText ? fallbackTitle : undefined,
+        description: userText,
+        suggestedMilestones: buildFallbackMilestones(),
       };
     }
   },

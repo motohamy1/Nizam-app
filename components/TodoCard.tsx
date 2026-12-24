@@ -13,7 +13,8 @@ import { buildParentStartUpdates, buildPauseUpdates, buildSubtaskPauseUpdates, b
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, LayoutAnimation, Share, Text, TouchableOpacity, View } from 'react-native';
+import { LayoutAnimation, Share, Text, TouchableOpacity, View } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import Animated, {
   Easing,
   FadeInDown,

@@ -6,9 +6,9 @@ import {
   TouchableOpacity,
   ScrollView,
   Platform,
-  Alert,
   type ScrollViewInstance,
 } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { KeyboardBottomInset, KeyboardModalSheet, useModalAutoFocus } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';

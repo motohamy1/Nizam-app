@@ -1,14 +1,11 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { View } from 'react-native';
-import { useMutation, useQuery } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useDayWindow } from '@/hooks/useDayWindow';
 import DayTimelineSchedule from '@/components/DayTimelineSchedule';
-import { formatDayKey, type SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
-import { ActivityLogEditModal } from '@/components/spongy/ActivityLogEditModal';
 
 export const PURPLE_ACCENT = '#A084E8';
 export const SECTION_VIOLET = '#C084FC';
@@ -41,16 +38,6 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
   const { userId } = useAuth();
   const { dayWindow, setDayWindow, showPrayers, setShowPrayers } = useDayWindow();
   const wrapperY = useRef(0);
-  const [editingLog, setEditingLog] = useState<SpongyActivityLog | null>(null);
-
-  const selectedDayKey = useMemo(() => formatDayKey(selectedDate), [selectedDate]);
-  const dayTimeline = useQuery(
-    (api as any).spongy?.getDayActivityTimeline,
-    userId ? { userId, dayKey: selectedDayKey } : 'skip'
-  ) as { logs?: SpongyActivityLog[] } | undefined;
-
-  const updateActivityLog = useMutation((api as any).spongy?.updateActivityLog);
-  const softDeleteActivityLog = useMutation((api as any).spongy?.softDeleteActivityLog);
 
   const d = new Date(selectedDate);
   const checklistItems = useOfflineQuery<any[]>(
@@ -121,16 +108,6 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
         onRunTask={onRunTask}
         onPauseTask={onPauseTask}
         onNowOffset={handleNowOffset}
-        activityLogs={dayTimeline?.logs || []}
-        onPressActivityLog={(log) => setEditingLog(log)}
-        onDeleteActivityLog={(id) => softDeleteActivityLog({ id })}
-      />
-      <ActivityLogEditModal
-        log={editingLog}
-        onClose={() => setEditingLog(null)}
-        isArabic={isArabic}
-        onSave={(patch) => updateActivityLog(patch)}
-        onDelete={(id) => softDeleteActivityLog({ id })}
       />
     </View>
   );

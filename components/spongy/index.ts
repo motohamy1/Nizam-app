@@ -29,6 +29,7 @@ export { SpecialistBotPanels, type BotTab } from './SpecialistBotPanels';
 export { SpongyWheelChron } from './SpongyWheelChron';
 export { SpongyOrbitalBots } from './SpongyOrbitalBots';
 export { SpongyFocalHUD } from './SpongyFocalHUD';
+export { SpongyActiveTaskDock } from './SpongyActiveTaskDock';
 export { computeWheelGeometry, polarPoint, type WheelGeometry } from './spongyWheelGeometry';
 export {
   buildWheelChronSlots,
@@ -36,6 +37,7 @@ export {
   type WheelActionMarker,
   type WheelActionMarkerKind,
   type WheelChronSlot,
+  type WheelRailSegment,
   type WheelRailState,
 } from './spongyWheelSlots';
 export {

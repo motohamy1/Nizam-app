@@ -43,7 +43,7 @@ export const VoiceRecordModal: React.FC<VoiceRecordModalProps> = ({
     isRecording,
     isPaused,
     duration,
-    audioLevel,
+    audioLevelShared,
     startRecording,
     pauseRecording,
     resumeRecording,
@@ -117,7 +117,7 @@ export const VoiceRecordModal: React.FC<VoiceRecordModalProps> = ({
 
           {/* Waveform Visualizer */}
           <View style={styles.waveformContainer}>
-            <VoiceWaveform isListening={isRecording && !isPaused} audioLevel={audioLevel} />
+            <VoiceWaveform isListening={isRecording && !isPaused} audioLevelShared={audioLevelShared} />
           </View>
 
           {/* Action Buttons */}

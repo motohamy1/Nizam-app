@@ -187,16 +187,39 @@ interface PaletteColors {
   shadowOpacity: number;
 }
 
+// The bridge deliberately runs a few px underneath both clouds so the spring
+// bounce never opens a gap. Bot bodies must therefore stay fully opaque, or the
+// hidden bridge end bleeds through as a bright patch on the inactive bot. The
+// old 0.78 inactive opacity is baked into solid colors composited over the app
+// background instead.
+const INACTIVE_DIM = 0.78;
+const PAGE_BG_DARK = '#060805';
+const PAGE_BG_LIGHT = '#F3EBDD';
+
+function dimmed(hex: string, bg: string, alpha: number = INACTIVE_DIM): string {
+  const fg = hex.replace('#', '');
+  const base = bg.replace('#', '');
+  const mix = (offset: number) => {
+    const f = parseInt(fg.slice(offset, offset + 2), 16);
+    const b = parseInt(base.slice(offset, offset + 2), 16);
+    return Math.round(f * alpha + b * (1 - alpha))
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${mix(0)}${mix(2)}${mix(4)}`.toUpperCase();
+}
+
 function getSwitcherColors(mode: HomeMode, isDarkMode: boolean): PaletteColors {
   if (mode === 'normal') {
+    const bg = isDarkMode ? PAGE_BG_DARK : PAGE_BG_LIGHT;
     return {
       activeHi: '#FFFFFF',
       activeMid: '#F6F1FF',
       activeLow: '#DFD2F6',
-      inactiveHi: '#EFE5FC',
-      inactiveLow: '#D3BCEF',
+      inactiveHi: dimmed('#EFE5FC', bg),
+      inactiveLow: dimmed('#D3BCEF', bg),
       furActive: '#FFFFFF',
-      furInactive: '#EFE5FC',
+      furInactive: dimmed('#EFE5FC', bg),
       crease: 'rgba(65, 22, 112, 0.16)',
       rimActive: 'rgba(24, 4, 43, 0.20)',
       rimInactive: 'rgba(24, 4, 43, 0.14)',
@@ -218,10 +241,10 @@ function getSwitcherColors(mode: HomeMode, isDarkMode: boolean): PaletteColors {
       activeHi: '#FFFFFF',
       activeMid: '#F1EFF7',
       activeLow: '#D1CCE0',
-      inactiveHi: '#DCD9E6',
-      inactiveLow: '#A9A4BC',
+      inactiveHi: dimmed('#DCD9E6', PAGE_BG_DARK),
+      inactiveLow: dimmed('#A9A4BC', PAGE_BG_DARK),
       furActive: '#F8F7FC',
-      furInactive: '#CBC7DA',
+      furInactive: dimmed('#CBC7DA', PAGE_BG_DARK),
       crease: 'rgba(42, 37, 62, 0.20)',
       rimActive: 'rgba(255, 255, 255, 0.26)',
       rimInactive: 'rgba(255, 255, 255, 0.12)',
@@ -242,10 +265,10 @@ function getSwitcherColors(mode: HomeMode, isDarkMode: boolean): PaletteColors {
     activeHi: '#FFFFFF',
     activeMid: '#F6F5FC',
     activeLow: '#DBD7EC',
-    inactiveHi: '#ECEAF5',
-    inactiveLow: '#CFCBE2',
+    inactiveHi: dimmed('#ECEAF5', PAGE_BG_LIGHT),
+    inactiveLow: dimmed('#CFCBE2', PAGE_BG_LIGHT),
     furActive: '#FFFFFF',
-    furInactive: '#E8E5F2',
+    furInactive: dimmed('#E8E5F2', PAGE_BG_LIGHT),
     crease: 'rgba(46, 36, 78, 0.15)',
     rimActive: 'rgba(30, 27, 53, 0.20)',
     rimInactive: 'rgba(30, 27, 53, 0.14)',
@@ -465,7 +488,6 @@ export const FuzzyBotTabSwitcher: React.FC<FuzzyBotTabSwitcherProps> = ({
       : leftActiveAnim.value;
     const clamped = Math.max(0, Math.min(1, t));
     return {
-      opacity: 0.78 + clamped * 0.22,
       transform: [
         { translateY: -clamped * 0.8 },
         { scale: (0.9 + clamped * 0.14) * leftBounce.value },
@@ -481,7 +503,6 @@ export const FuzzyBotTabSwitcher: React.FC<FuzzyBotTabSwitcherProps> = ({
       : rightActiveAnim.value;
     const clamped = Math.max(0, Math.min(1, t));
     return {
-      opacity: 0.78 + clamped * 0.22,
       transform: [
         { translateY: -clamped * 0.8 },
         { scale: (0.9 + clamped * 0.14) * rightBounce.value },

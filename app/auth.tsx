@@ -1,19 +1,41 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar, Alert } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar } from 'react-native';
 import { KeyboardAwareFormScrollView } from '@/components/keyboard';
 import { useMutation } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import useTheme from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { useTranslation } from '@/utils/i18n';
+import { resolveAuthErrorMessage, EMAIL_PATTERN } from '@/utils/authErrors';
+import NetInfo from '@react-native-community/netinfo';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useRouter } from 'expo-router';
 
+const AUTH_TIMEOUT_MS = 15000;
+
+const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('TIMEOUT: Request took too long')),
+      ms
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+
 const AuthScreen = () => {
   const { colors, isDarkMode } = useTheme();
-  const { userId: currentUserId, isAnonymous, linkAccount, language } = useAuth();
+  const { userId: currentUserId, user, linkAccount, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
   const signUpMutation = useMutation(api.auth.signUp);
   const signInMutation = useMutation(api.auth.signIn);
@@ -24,29 +46,63 @@ const AuthScreen = () => {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const switchMode = () => {
+    setError(null);
+    setIsLogin((prev) => !prev);
+  };
 
   const handleAuth = async () => {
-    if (!email.trim() || !password || (!isLogin && !name.trim())) {
-      Alert.alert(t.missingFields || "Missing fields", t.fillAll || "Please fill in all required fields.");
+    const cleanEmail = email.trim();
+    const cleanName = name.trim();
+
+    if (!cleanEmail || !password || (!isLogin && !cleanName)) {
+      setError(t.fillAll || "Please fill in all required fields.");
       return;
     }
-    if (password.length < 6) {
-      Alert.alert(t.weakPassword || "Weak password", t.passwordLength || "Password must be at least 6 characters.");
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      setError(t.invalidEmail || "Please enter a valid email address.");
+      return;
+    }
+    if (!isLogin && password.length < 6) {
+      setError(t.passwordLength || "Password must be at least 6 characters.");
       return;
     }
 
+    setError(null);
     setLoading(true);
     try {
+      const netState = await NetInfo.fetch().catch(() => null);
+      if (netState && netState.isConnected === false) {
+        setError(t.offlineAuth || "No internet connection. Please check your connection and try again.");
+        return;
+      }
+
       let userId: any;
       if (isLogin) {
-        userId = await signInMutation({ email: email.trim(), password });
+        userId = await withTimeout(
+          signInMutation({ email: cleanEmail, password }),
+          AUTH_TIMEOUT_MS
+        );
       } else {
-        userId = await signUpMutation({
-          email: email.trim(),
-          password,
-          name: name.trim(),
-          anonymousId: (isAnonymous && currentUserId) ? currentUserId : undefined,
-        });
+        // Only pass a Convex user id for anonymous upgrade: local "guest_..."
+        // fallback ids fail Convex argument validation, and a non-anonymous
+        // account must never be reused for an upgrade.
+        const canUpgradeAnonymous =
+          !!currentUserId &&
+          user?.isAnonymous === true &&
+          !String(currentUserId).startsWith('guest_');
+
+        userId = await withTimeout(
+          signUpMutation({
+            email: cleanEmail,
+            password,
+            name: cleanName,
+            anonymousId: canUpgradeAnonymous ? (currentUserId as any) : undefined,
+          }),
+          AUTH_TIMEOUT_MS
+        );
       }
 
       if (!userId) {
@@ -54,11 +110,13 @@ const AuthScreen = () => {
       }
 
       await linkAccount(userId);
-      router.back();
-    } catch (error: any) {
-      // Make Convex error messages more readable (they often include stack traces)
-      const msg = error?.message?.split('\n')[0] || (t.authFailed || "Authentication failed. Please try again.");
-      Alert.alert(t.authError || "Authentication error", msg);
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)');
+      }
+    } catch (err: any) {
+      setError(resolveAuthErrorMessage(err, t));
     } finally {
       setLoading(false);
     }
@@ -102,7 +160,10 @@ const AuthScreen = () => {
                       placeholder={isArabic ? "جون دو" : "John Doe"}
                       placeholderTextColor={colors.surfaceText + '40'}
                       value={name}
-                      onChangeText={setName}
+                      onChangeText={(value) => {
+                        setName(value);
+                        if (error) setError(null);
+                      }}
                     />
                   </View>
                 </View>
@@ -117,9 +178,16 @@ const AuthScreen = () => {
                     placeholder="example@gmail.com"
                     placeholderTextColor={colors.surfaceText + '40'}
                     value={email}
-                    onChangeText={setEmail}
+                    onChangeText={(value) => {
+                      setEmail(value);
+                      if (error) setError(null);
+                    }}
                     keyboardType="email-address"
                     autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="email"
+                    textContentType="emailAddress"
+                    returnKeyType="next"
                   />
                 </View>
               </View>
@@ -133,12 +201,42 @@ const AuthScreen = () => {
                     placeholder="••••••••"
                     placeholderTextColor={colors.surfaceText + '40'}
                     value={password}
-                    onChangeText={setPassword}
+                    onChangeText={(value) => {
+                      setPassword(value);
+                      if (error) setError(null);
+                    }}
                     secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="done"
+                    onSubmitEditing={handleAuth}
                   />
                 </View>
               </View>
- 
+
+              {error ? (
+                <View
+                  style={[
+                    styles.errorBox,
+                    {
+                      backgroundColor: colors.dangerBg,
+                      borderColor: colors.danger,
+                      flexDirection: isArabic ? 'row-reverse' : 'row',
+                    },
+                  ]}
+                >
+                  <Ionicons name="alert-circle" size={18} color={colors.danger} />
+                  <Text
+                    style={[
+                      styles.errorText,
+                      { color: colors.danger, textAlign: isArabic ? 'right' : 'left' },
+                    ]}
+                  >
+                    {error}
+                  </Text>
+                </View>
+              ) : null}
+
               <TouchableOpacity 
                 style={[styles.button, { backgroundColor: loading ? colors.border : colors.primary, shadowColor: colors.text }, loading && { opacity: 0.7 }]}
                 onPress={handleAuth}
@@ -158,7 +256,7 @@ const AuthScreen = () => {
                 <Text style={[styles.switchText, { color: colors.textMuted }]}>
                   {isLogin ? (isArabic ? "ليس لديك حساب؟" : "Don't have an account?") : (isArabic ? "لديك حساب بالفعل؟" : "Already have an account?")}
                 </Text>
-                <TouchableOpacity onPress={() => setIsLogin(!isLogin)}>
+                <TouchableOpacity onPress={switchMode}>
                   <Text style={[styles.switchAction, { color: colors.primary }]}>
                     {isLogin ? (isArabic ? ' إنشاء حساب' : ' Sign Up') : (isArabic ? ' تسجيل دخول' : ' Sign In')}
                   </Text>
@@ -255,6 +353,22 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '500',
     textAlignVertical: 'center',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 20,
   },
   button: {
     height: 56,

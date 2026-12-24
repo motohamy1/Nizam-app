@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Image,
   Modal,
@@ -12,10 +12,9 @@ import {
 import Animated, {
   Easing,
   cancelAnimation,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
-  withRepeat,
-  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -24,7 +23,6 @@ import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
 import type { CrewBotKey } from './FreeCrewDock';
 import { SpecialistBotPanels } from './SpecialistBotPanels';
-import { LiquidModePill } from './LiquidDrag';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 import { polarPoint, type WheelGeometry } from './spongyWheelGeometry';
 
@@ -95,54 +93,10 @@ const OrbitalBotItem: React.FC<OrbitalBotItemProps> = React.memo(
     onPress,
     onLongPress,
   }) => {
-    const pulseScale = useSharedValue(1);
-    const bobY = useSharedValue(0);
     const pressScale = useSharedValue(1);
 
-    useEffect(() => {
-      if (isFiltered) {
-        pulseScale.set(
-          withRepeat(
-            withSequence(
-              withTiming(1.16, { duration: 750, easing: Easing.inOut(Easing.ease) }),
-              withTiming(1.06, { duration: 750, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-          )
-        );
-        bobY.set(
-          withRepeat(
-            withSequence(
-              withTiming(-3.5, { duration: 750, easing: Easing.inOut(Easing.ease) }),
-              withTiming(0, { duration: 750, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-          )
-        );
-      } else if (isResonating) {
-        cancelAnimation(pulseScale);
-        cancelAnimation(bobY);
-        pulseScale.set(withSpring(1.08, { damping: 14, stiffness: 210 }));
-        bobY.set(withSpring(-1.5, { damping: 14, stiffness: 210 }));
-      } else {
-        cancelAnimation(pulseScale);
-        cancelAnimation(bobY);
-        pulseScale.set(withSpring(1, { damping: 16, stiffness: 220 }));
-        bobY.set(withSpring(0, { damping: 16, stiffness: 220 }));
-      }
-      return () => {
-        cancelAnimation(pulseScale);
-        cancelAnimation(bobY);
-      };
-    }, [isFiltered, isResonating, pulseScale, bobY]);
-
     const animatedStyle = useAnimatedStyle(() => ({
-      transform: [
-        { translateY: bobY.value },
-        { scale: pulseScale.value * pressScale.value },
-      ],
+      transform: [{ scale: pressScale.value }],
     }));
 
     return (
@@ -159,11 +113,7 @@ const OrbitalBotItem: React.FC<OrbitalBotItemProps> = React.memo(
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={label}
-          accessibilityHint={
-            isArabic
-              ? 'اضغط للفلترة على العجلة أو مطول لفتح ودجت البوت'
-              : 'Tap to filter wheel or hold to open bot widget'
-          }
+          accessibilityHint={isArabic ? 'اضغط لفتح البوت' : 'Tap to open bot'}
           delayLongPress={280}
           onPressIn={() => {
             pressScale.set(withSpring(0.88, { damping: 18, stiffness: 320 }));
@@ -172,11 +122,11 @@ const OrbitalBotItem: React.FC<OrbitalBotItemProps> = React.memo(
             pressScale.set(withSpring(1, { damping: 14, stiffness: 260 }));
           }}
           onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             onPress();
           }}
           onLongPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             onLongPress();
           }}
           style={styles.botPress}
@@ -241,24 +191,66 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
 
-  const widgetProgress = useSharedValue(0);
+  // Keep the active bot mounted until the exit animation completes so title,
+  // accent color, and panel content never flicker or snap away on close.
+  const [renderedBot, setRenderedBot] = useState<CrewBotKey | null>(expandedBot);
+  const backdropOpacity = useSharedValue(0);
+  const cardProgress = useSharedValue(0);
+
+  const finishClose = useCallback(() => {
+    setRenderedBot(null);
+  }, []);
 
   useEffect(() => {
     if (expandedBot) {
-      widgetProgress.value = withSpring(1, { damping: 18, stiffness: 210, mass: 0.9 });
-    } else {
-      widgetProgress.value = withTiming(0, { duration: 150 });
+      setRenderedBot(expandedBot);
+      cancelAnimation(backdropOpacity);
+      cancelAnimation(cardProgress);
+      backdropOpacity.value = 0;
+      cardProgress.value = 0;
+      backdropOpacity.value = withTiming(1, {
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+      });
+      cardProgress.value = withSpring(1, {
+        damping: 24,
+        stiffness: 290,
+        mass: 0.78,
+      });
+    } else if (renderedBot !== null) {
+      cancelAnimation(backdropOpacity);
+      cancelAnimation(cardProgress);
+      backdropOpacity.value = withTiming(0, {
+        duration: 160,
+        easing: Easing.in(Easing.cubic),
+      });
+      cardProgress.value = withTiming(
+        0,
+        {
+          duration: 160,
+          easing: Easing.in(Easing.cubic),
+        },
+        (finished) => {
+          if (finished) {
+            runOnJS(finishClose)();
+          }
+        }
+      );
     }
-  }, [expandedBot, widgetProgress]);
+  }, [expandedBot, renderedBot, backdropOpacity, cardProgress, finishClose]);
+
+  const animatedBackdropStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
 
   const animatedWidgetStyle = useAnimatedStyle(() => {
-    const p = widgetProgress.value;
-    const translateX = (1 - p) * (geometry.isArabic ? -80 : 80);
-    const translateY = (1 - p) * 90;
-    const scale = 0.72 + p * 0.28;
+    const p = cardProgress.value;
     return {
-      opacity: p,
-      transform: [{ translateX }, { translateY }, { scale }],
+      opacity: Math.max(0, Math.min(1, p * 1.15)),
+      transform: [
+        { translateY: (1 - p) * 28 },
+        { scale: 0.94 + p * 0.06 },
+      ],
     };
   });
 
@@ -311,12 +303,14 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
     },
   ];
 
+  const displayBot = renderedBot ?? expandedBot;
+
   const widgetTitle =
-    expandedBot === 'goals'
+    displayBot === 'goals'
       ? isArabic
         ? 'بوت الأهداف'
         : 'Goals Bot'
-      : expandedBot === 'spaces'
+      : displayBot === 'spaces'
       ? isArabic
         ? 'بوت المساحات'
         : 'Spaces Bot'
@@ -325,11 +319,18 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
       : 'Streak Bot';
 
   const widgetAccent =
-    expandedBot === 'goals'
+    displayBot === 'goals'
       ? palette.rose
-      : expandedBot === 'spaces'
+      : displayBot === 'spaces'
       ? palette.lavender
       : palette.lime;
+
+  const widgetImg =
+    displayBot === 'goals'
+      ? BOT_GOALS_IMG
+      : displayBot === 'spaces'
+      ? BOT_SPACES_IMG
+      : BOT_STREAK_IMG;
 
   return (
     <>
@@ -369,19 +370,24 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
         })}
       </View>
 
-      {/* Smooth Radial-Origin Bot Widget Modal (Long-Press) */}
+      {/* Dedicated Smooth Popup Modal per Bot (Single Reanimated Choreography) */}
       <Modal
-        visible={expandedBot !== null}
+        visible={displayBot !== null}
         transparent
-        animationType="fade"
+        statusBarTranslucent
+        animationType="none"
         onRequestClose={onCloseWidget}
       >
         <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={onCloseWidget}
-          />
+          <Animated.View
+            style={[styles.backdropFill, animatedBackdropStyle]}
+          >
+            <TouchableOpacity
+              style={StyleSheet.absoluteFill}
+              activeOpacity={1}
+              onPress={onCloseWidget}
+            />
+          </Animated.View>
           <Animated.View
             style={[
               styles.widgetCard,
@@ -395,6 +401,11 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
           >
             <View style={[styles.widgetHeader, isArabic && styles.rowRtl]}>
               <View style={[styles.widgetTitleWrap, isArabic && styles.rowRtl]}>
+                <Image
+                  source={widgetImg}
+                  style={styles.widgetAvatar}
+                  resizeMode="contain"
+                />
                 <View style={[styles.widgetDot, { backgroundColor: widgetAccent }]} />
                 <Text style={[styles.widgetTitle, { color: palette.ink }]}>
                   {widgetTitle}
@@ -412,75 +423,35 @@ export const SpongyOrbitalBots: React.FC<SpongyOrbitalBotsProps> = ({
               </TouchableOpacity>
             </View>
 
-            {expandedBot && (
-              <>
-                <LiquidModePill<CrewBotKey>
-                  options={[
-                    {
-                      key: 'streak',
-                      label: isArabic ? 'الاستمرار' : 'Streak',
-                      icon: 'flame-outline',
-                      activeColor: palette.lime,
-                      activeTextColor: palette.onLime,
-                    },
-                    {
-                      key: 'spaces',
-                      label: isArabic ? 'المساحات' : 'Spaces',
-                      icon: 'layers-outline',
-                      activeColor: palette.lavender,
-                      activeTextColor: palette.onLavender,
-                    },
-                    {
-                      key: 'goals',
-                      label: isArabic ? 'الأهداف' : 'Goals',
-                      icon: 'trophy-outline',
-                      activeColor: palette.rose,
-                      activeTextColor: palette.onRose,
-                    },
-                  ]}
-                  value={expandedBot}
-                  onChange={(next) => onLongPressBot(next)}
-                  rtl={isArabic}
-                  height={32}
-                  fontSize={10.5}
-                  variant="ripple"
-                  shellBg={palette.ground}
-                  shellBorder={palette.border}
-                  thumbBg={widgetAccent}
-                  activeTextColor={palette.onLavender}
-                  idleTextColor={palette.inkMuted}
-                  lockPageId="orbital-bot-widget-pill"
+            {displayBot && (
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.widgetScroll}
+              >
+                <SpecialistBotPanels
+                  activeBot={displayBot}
+                  hideTabStrip
+                  onCloseModal={onCloseWidget}
+                  onSelectBot={(next) => {
+                    if (next === 'spongy') {
+                      onCloseWidget();
+                    } else {
+                      onLongPressBot(next);
+                    }
+                  }}
+                  userId={userId}
+                  dayKey={dayKey}
+                  isArabic={isArabic}
+                  botInsights={botInsights}
+                  streakRhythm={streakRhythm}
+                  onConfirmLink={onConfirmLink}
+                  onToggleLowEnergy={onToggleLowEnergy}
+                  onRescueYesterday={onRescueYesterday}
+                  onToggleCompanion={onToggleCompanion}
+                  onGenerateSpaceBlueprint={onGenerateSpaceBlueprint}
+                  onCommitSpaceBlueprint={onCommitSpaceBlueprint}
                 />
-
-                <ScrollView
-                  showsVerticalScrollIndicator={false}
-                  contentContainerStyle={styles.widgetScroll}
-                >
-                  <SpecialistBotPanels
-                    activeBot={expandedBot}
-                    hideTabStrip
-                    onCloseModal={onCloseWidget}
-                    onSelectBot={(next) => {
-                      if (next === 'spongy') {
-                        onCloseWidget();
-                      } else {
-                        onLongPressBot(next);
-                      }
-                    }}
-                    userId={userId}
-                    dayKey={dayKey}
-                    isArabic={isArabic}
-                    botInsights={botInsights}
-                    streakRhythm={streakRhythm}
-                    onConfirmLink={onConfirmLink}
-                    onToggleLowEnergy={onToggleLowEnergy}
-                    onRescueYesterday={onRescueYesterday}
-                    onToggleCompanion={onToggleCompanion}
-                    onGenerateSpaceBlueprint={onGenerateSpaceBlueprint}
-                    onCommitSpaceBlueprint={onCommitSpaceBlueprint}
-                  />
-                </ScrollView>
-              </>
+              </ScrollView>
             )}
           </Animated.View>
         </View>
@@ -532,9 +503,16 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(14, 15, 20, 0.56)',
     justifyContent: 'flex-end',
     paddingHorizontal: 14,
+  },
+  backdropFill: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(14, 15, 20, 0.56)',
+  },
+  widgetAvatar: {
+    width: 28,
+    height: 28,
   },
   widgetCard: {
     maxHeight: '68%',

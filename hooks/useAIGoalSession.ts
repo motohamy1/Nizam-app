@@ -25,7 +25,7 @@ import {
 } from '@/utils/aiGoalValidation';
 import { findRelevantCategories } from '@/utils/aiGoalContext';
 
-function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms = 26000): Promise<T> {
   return Promise.race([
     promise,
     new Promise<never>((_, reject) =>
@@ -132,7 +132,7 @@ export function useAIGoalSession({
           existingSections: relevantList.length > 0 ? relevantList : existingCategories,
           previousGoalsInSession: previousGoalsPayload,
           language: isArabic ? 'ar' : 'en',
-        }), 15000);
+        }), 26000);
 
         // Deterministically normalize into AIGoalDraft
         const normalizedDraft = normalizeGoalArchitectResponse(rawResult, {
@@ -182,8 +182,8 @@ export function useAIGoalSession({
         console.warn('startGoal failed:', err);
         setErrorMessage(
           isArabic
-            ? 'تعذر إنشاء الهدف تلقائياً، يمكنك كتابته يدوياً أو المحاولة ثانية.'
-            : 'Could not generate goal blueprint. Your input is safe, you can retry.'
+            ? 'تعذر إنشاء الهدف تلقائياً الآن، لكن كلماتك محفوظة. يمكنك الضغط على "صياغة الهدف" مرة أخرى أو الكتابة يدوياً.'
+            : 'Could not generate the goal blueprint right now, but your words are safe. Tap "Shape Goal" again or write it manually.'
         );
         setSessionState('error');
       }
@@ -395,7 +395,7 @@ export function useAIGoalSession({
           instruction: clean,
           existingSections: existingCategories,
           language: isArabic ? 'ar' : 'en',
-        }), 15000);
+        }), 26000);
 
         setDraft((prev) => {
           if (!prev) return prev;
@@ -504,7 +504,7 @@ export function useAIGoalSession({
           userInstructions: clean || 'Suggest realistic, sequential milestones to achieve this goal.',
           currentMilestones: draft.milestones,
           language: isArabic ? 'ar' : 'en',
-        }), 15000);
+        }), 26000);
 
         setDraft((prev) => {
           if (!prev) return prev;

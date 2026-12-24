@@ -14,22 +14,20 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   Easing,
-  FadeIn,
-  FadeOut,
-  SlideInDown,
-  SlideOutDown,
   cancelAnimation,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
   withSequence,
+  withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import useTheme from '@/hooks/useTheme';
-import { VoiceWaveform } from '@/components/VoiceWaveform';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
-const SPONGY_IMG = require('@/assets/images/spongy/spongy-orb.png');
+const SPONGY_IMG = require('@/assets/images/spongy/spongy-floating.png');
 
 interface SpongyRecordingOverlayProps {
   visible: boolean;
@@ -37,7 +35,8 @@ interface SpongyRecordingOverlayProps {
   isPaused: boolean;
   isProcessing: boolean;
   duration: number;
-  audioLevel: number;
+  /** UI-thread mic level (0–1.25). When omitted, the bot breathes calmly. */
+  audioLevelShared?: SharedValue<number>;
   isArabic: boolean;
   onPauseToggle: () => void;
   onCancel: () => void;
@@ -57,7 +56,7 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
   isPaused,
   isProcessing,
   duration,
-  audioLevel,
+  audioLevelShared,
   isArabic,
   onPauseToggle,
   onCancel,
@@ -67,104 +66,100 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
   const palette = getSpongyPalette(isDarkMode);
   const insets = useSafeAreaInsets();
 
-  const orbScale = useSharedValue(1);
-  const ring1 = useSharedValue(0);
-  const ring2 = useSharedValue(0);
-  const liveDotOpacity = useSharedValue(1);
-
   const activelyListening = isRecording && !isPaused && !isProcessing;
+
+  // UI-thread animation values — the live voice level never triggers a React
+  // render, so the screen behind the overlay stays smooth while speaking.
+  const appear = useSharedValue(0);
+  const energy = useSharedValue(0.4);
+  const breath = useSharedValue(0);
 
   useEffect(() => {
     if (!visible) {
-      cancelAnimation(orbScale);
-      cancelAnimation(ring1);
-      cancelAnimation(ring2);
-      cancelAnimation(liveDotOpacity);
-      orbScale.value = 1;
-      ring1.value = 0;
-      ring2.value = 0;
-      liveDotOpacity.value = 1;
+      appear.value = 0;
       return;
     }
+    appear.value = 0;
+    appear.value = withSpring(1, { damping: 18, stiffness: 190, mass: 0.8 });
+    breath.value = 0;
+    breath.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 950, easing: Easing.inOut(Easing.quad) }),
+        withTiming(0, { duration: 950, easing: Easing.inOut(Easing.quad) })
+      ),
+      -1,
+      false
+    );
+    return () => {
+      cancelAnimation(appear);
+      cancelAnimation(breath);
+    };
+  }, [visible, appear, breath]);
 
-    if (activelyListening) {
-      ring1.value = 0;
-      ring1.value = withRepeat(
-        withTiming(1, { duration: 1800, easing: Easing.out(Easing.cubic) }),
-        -1,
-        false
-      );
-      ring2.value = 0.45;
-      ring2.value = withRepeat(
-        withTiming(1.45, { duration: 1800, easing: Easing.out(Easing.cubic) }),
-        -1,
-        false
-      );
-      liveDotOpacity.value = withRepeat(
-        withSequence(
-          withTiming(0.28, { duration: 520 }),
-          withTiming(1, { duration: 520 })
-        ),
-        -1,
-        true
-      );
-    } else if (isProcessing) {
-      cancelAnimation(ring1);
-      cancelAnimation(ring2);
-      ring1.value = 0;
-      ring1.value = withRepeat(
-        withTiming(1, { duration: 1300, easing: Easing.out(Easing.quad) }),
-        -1,
-        false
-      );
-      orbScale.value = withRepeat(
-        withSequence(
-          withTiming(1.06, { duration: 500 }),
-          withTiming(0.98, { duration: 500 })
-        ),
-        -1,
-        true
-      );
-      liveDotOpacity.value = 1;
-    } else {
-      cancelAnimation(ring1);
-      cancelAnimation(ring2);
-      cancelAnimation(liveDotOpacity);
-      ring1.value = withTiming(0, { duration: 220 });
-      ring2.value = withTiming(0, { duration: 220 });
-      orbScale.value = withTiming(1, { duration: 220 });
-      liveDotOpacity.value = 0.45;
-    }
-  }, [visible, activelyListening, isProcessing, orbScale, ring1, ring2, liveDotOpacity]);
+  // Smooth the raw mic level on the UI thread and pump the bot with it.
+  const hasSharedLevel = !!audioLevelShared;
+  useAnimatedReaction(
+    () => (hasSharedLevel && audioLevelShared ? audioLevelShared.value : 0),
+    (level) => {
+      if (!hasSharedLevel) return;
+      const clamped = Math.max(0.2, Math.min(1.25, level || 0.4));
+      const target = activelyListening ? clamped : isPaused ? 0.18 : isProcessing ? 0.62 : 0.3;
+      energy.value = withTiming(target, { duration: 110, easing: Easing.out(Easing.quad) });
+    },
+    [activelyListening, isPaused, isProcessing, hasSharedLevel]
+  );
 
   useEffect(() => {
-    if (!visible || !activelyListening) return;
-    const clamped = Math.max(0.2, Math.min(1.25, audioLevel || 0.4));
-    orbScale.value = withTiming(1 + clamped * 0.09, { duration: 110 });
-  }, [audioLevel, visible, activelyListening, orbScale]);
+    if (!visible) return;
+    if (!activelyListening) {
+      energy.set(
+        withTiming(isProcessing ? 0.62 : isPaused ? 0.18 : 0.3, {
+          duration: 220,
+          easing: Easing.out(Easing.quad),
+        })
+      );
+    }
+  }, [visible, activelyListening, isPaused, isProcessing, energy]);
 
-  const orbStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: orbScale.value }],
+  const stageStyle = useAnimatedStyle(() => ({
+    opacity: Math.min(1, appear.value),
+    transform: [{ translateY: (1 - appear.value) * 26 }],
   }));
 
-  const ring1Style = useAnimatedStyle(() => {
-    const progress = ring1.value % 1;
+  const orbStyle = useAnimatedStyle(() => {
+    // Audio level "pumps" the bot; a slow breath keeps it alive between words.
+    const pump = activelyListening ? Math.max(0, energy.value - 0.35) * 0.22 : 0;
+    const scale =
+      (0.78 + appear.value * 0.22) * (1 + pump + breath.value * 0.035 + (isProcessing ? 0.02 : 0));
     return {
-      opacity: (1 - progress) * (activelyListening || isProcessing ? 0.55 : 0),
-      transform: [{ scale: 1 + progress * 0.85 }],
+      transform: [{ scale }],
     };
   });
 
-  const ring2Style = useAnimatedStyle(() => {
-    const progress = ring2.value % 1;
+  const glowOuterStyle = useAnimatedStyle(() => {
+    const e = energy.value;
     return {
-      opacity: (1 - progress) * (activelyListening ? 0.35 : 0),
-      transform: [{ scale: 1 + progress * 1.15 }],
+      opacity: Math.min(1, appear.value) * (0.16 + e * 0.3),
+      transform: [{ scale: appear.value * (0.85 + e * 0.55 + breath.value * 0.1) }],
+    };
+  });
+
+  const glowInnerStyle = useAnimatedStyle(() => ({
+    opacity: Math.min(1, appear.value) * (0.22 + energy.value * 0.22),
+    transform: [{ scale: appear.value * (0.9 + breath.value * 0.08) }],
+  }));
+
+  const rippleStyle = useAnimatedStyle(() => {
+    const active = activelyListening || isProcessing;
+    const progress = breath.value;
+    return {
+      opacity: active ? (1 - progress) * 0.35 * Math.min(1, appear.value) : 0,
+      transform: [{ scale: 1 + progress * (isProcessing ? 0.9 : 0.55) }],
     };
   });
 
   const liveDotStyle = useAnimatedStyle(() => ({
-    opacity: liveDotOpacity.value,
+    opacity: activelyListening ? 0.4 + breath.value * 0.6 : isPaused ? 0.5 : 1,
   }));
 
   const accentColor = isProcessing
@@ -193,8 +188,14 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
     ? 'اتكلم بطبيعتك — مهام، مواعيد، أو تحديث يومك'
     : 'Speak naturally — tasks, schedule, or day updates';
 
-  const cardBg = isDarkMode ? 'rgba(18, 20, 30, 0.96)' : 'rgba(255, 253, 248, 0.98)';
-  const cardBorder = isDarkMode ? 'rgba(185, 162, 255, 0.24)' : 'rgba(108, 56, 233, 0.18)';
+  const textShadow = {
+    textShadowColor: isDarkMode ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  };
+
+  const floatingBtnBg = isDarkMode ? 'rgba(20, 21, 30, 0.72)' : 'rgba(255, 255, 255, 0.86)';
+  const floatingBtnBorder = isDarkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 27, 53, 0.12)';
 
   return (
     <Modal
@@ -206,217 +207,143 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
         if (!isProcessing) onCancel();
       }}
     >
-      <View style={styles.root}>
+      <View style={styles.root} pointerEvents="box-none">
         <Animated.View
-          entering={FadeIn.duration(180)}
-          exiting={FadeOut.duration(180)}
           style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: isDarkMode ? 'rgba(6, 7, 12, 0.72)' : 'rgba(20, 16, 38, 0.45)' },
-          ]}
-        />
-
-        <Animated.View
-          entering={SlideInDown.springify().damping(20).stiffness(240)}
-          exiting={SlideOutDown.duration(200)}
-          style={[
-            styles.capsuleWrap,
-            { paddingBottom: Math.max(insets.bottom + 14, 24) },
+            styles.stage,
+            { paddingBottom: Math.max(insets.bottom + 18, 28) },
+            stageStyle,
           ]}
         >
-          <View
-            style={[
-              styles.capsule,
-              {
-                backgroundColor: cardBg,
-                borderColor: cardBorder,
-                shadowColor: isProcessing ? palette.lavender : '#000',
-              },
-            ]}
-          >
-            {/* Top Rim Gradient Accent */}
-            <LinearGradient
-              colors={
-                isProcessing
-                  ? ['#8B53FE', '#C084FC', '#00E8DE']
-                  : ['#FB7185', '#A78BFA', '#F59E0B']
-              }
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.topRim}
+          {/* Floating status + timer (no card wrapper) */}
+          <View style={[styles.topRow, isArabic && styles.rowRtl]}>
+            <Animated.View
+              style={[styles.liveDot, { backgroundColor: accentColor }, liveDotStyle]}
             />
-
-            {/* Status Pill + Monospace Timer */}
-            <View style={[styles.topRow, isArabic && styles.rowRtl]}>
-              <View
-                style={[
-                  styles.statusChip,
-                  {
-                    backgroundColor: isDarkMode
-                      ? 'rgba(255,255,255,0.06)'
-                      : 'rgba(108,56,233,0.07)',
-                    borderColor: accentColor + '55',
-                  },
-                  isArabic && styles.rowRtl,
-                ]}
-              >
-                <Animated.View
-                  style={[styles.liveDot, { backgroundColor: accentColor }, liveDotStyle]}
-                />
-                <Text style={[styles.statusText, { color: palette.ink }]}>
-                  {statusLabel}
-                </Text>
-              </View>
-
-              <Text style={[styles.timerText, { color: accentColor }]}>
-                {formatClock(duration)}
-              </Text>
-            </View>
-
-            {/* Center Audio-Reactive Spongy Orb */}
-            <View style={styles.orbStage}>
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.rippleRing,
-                  { borderColor: accentColor },
-                  ring2Style,
-                ]}
-              />
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.rippleRing,
-                  { borderColor: isProcessing ? palette.lavender : palette.lavender },
-                  ring1Style,
-                ]}
-              />
-              <Animated.View
-                style={[
-                  styles.orbFrame,
-                  {
-                    borderColor: accentColor,
-                    shadowColor: accentColor,
-                  },
-                  orbStyle,
-                ]}
-              >
-                <Image source={SPONGY_IMG} style={styles.orbImg} resizeMode="cover" />
-              </Animated.View>
-            </View>
-
-            {/* Live Multi-Layer SVG Waveform */}
-            <View style={styles.waveWrap}>
-              <VoiceWaveform
-                isListening={activelyListening}
-                audioLevel={isProcessing ? 0.55 : audioLevel}
-              />
-            </View>
-
-            <Text style={[styles.subHint, { color: palette.inkMuted }]}>
-              {subHint}
+            <Text
+              style={[styles.statusText, { color: palette.ink }, textShadow]}
+              numberOfLines={1}
+            >
+              {statusLabel}
             </Text>
+            <Text style={[styles.timerText, { color: accentColor }, textShadow]}>
+              {formatClock(duration)}
+            </Text>
+          </View>
 
-            {/* Tactile Action Bar */}
-            <View style={[styles.controlsRow, isArabic && styles.rowRtl]}>
-              {/* Cancel */}
-              <TouchableOpacity
-                activeOpacity={0.8}
-                disabled={isProcessing}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  onCancel();
-                }}
-                accessibilityLabel={isArabic ? 'إلغاء التسجيل' : 'Cancel recording'}
-                style={[
-                  styles.secondaryBtn,
-                  {
-                    backgroundColor: isDarkMode
-                      ? 'rgba(255,255,255,0.07)'
-                      : 'rgba(30,27,53,0.06)',
-                    borderColor: palette.border,
-                    opacity: isProcessing ? 0.4 : 1,
-                  },
-                ]}
+          {/* Bot: pumps & pulsates with the voice level, no waveform */}
+          <View style={styles.orbStage}>
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.glowOuter, { backgroundColor: accentColor }, glowOuterStyle]}
+            />
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.glowInner, { backgroundColor: accentColor }, glowInnerStyle]}
+            />
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.rippleRing, { borderColor: accentColor }, rippleStyle]}
+            />
+            <Animated.View style={[styles.orbWrap, orbStyle]}>
+              <Image source={SPONGY_IMG} style={styles.orbImg} resizeMode="contain" />
+            </Animated.View>
+          </View>
+
+          <Text style={[styles.subHint, { color: palette.ink }, textShadow]} numberOfLines={2}>
+            {subHint}
+          </Text>
+
+          {/* Floating control bar (buttons only, no container card) */}
+          <View style={[styles.controlsRow, isArabic && styles.rowRtl]}>
+            <TouchableOpacity
+              activeOpacity={0.82}
+              disabled={isProcessing}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                onCancel();
+              }}
+              accessibilityLabel={isArabic ? 'إلغاء التسجيل' : 'Cancel recording'}
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: floatingBtnBg,
+                  borderColor: floatingBtnBorder,
+                  opacity: isProcessing ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Ionicons name="close" size={22} color={palette.ink} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.82}
+              disabled={isProcessing}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                onPauseToggle();
+              }}
+              accessibilityLabel={
+                isPaused
+                  ? isArabic
+                    ? 'استكمال التسجيل'
+                    : 'Resume recording'
+                  : isArabic
+                  ? 'إيقاف مؤقت'
+                  : 'Pause recording'
+              }
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: isPaused ? palette.cream + '26' : floatingBtnBg,
+                  borderColor: isPaused ? palette.cream : floatingBtnBorder,
+                  opacity: isProcessing ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Ionicons
+                name={isPaused ? 'play' : 'pause'}
+                size={20}
+                color={isPaused ? palette.cream : palette.ink}
+              />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.9}
+              disabled={isProcessing}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                onSend();
+              }}
+              style={styles.sendWrap}
+            >
+              <LinearGradient
+                colors={['#8B53FE', '#6D28D9']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={[styles.sendBtn, isArabic && styles.rowRtl]}
               >
-                <Ionicons name="close" size={22} color={palette.ink} />
-              </TouchableOpacity>
-
-              {/* Pause / Resume */}
-              <TouchableOpacity
-                activeOpacity={0.8}
-                disabled={isProcessing}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  onPauseToggle();
-                }}
-                accessibilityLabel={
-                  isPaused
+                {isProcessing ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons name="sparkles" size={17} color="#E9D5FF" />
+                )}
+                <Text style={styles.sendBtnText}>
+                  {isProcessing
                     ? isArabic
-                      ? 'استكمال التسجيل'
-                      : 'Resume recording'
+                      ? 'جاري التنفيذ…'
+                      : 'Dispatching…'
                     : isArabic
-                    ? 'إيقاف مؤقت'
-                    : 'Pause recording'
-                }
-                style={[
-                  styles.secondaryBtn,
-                  {
-                    backgroundColor: isPaused
-                      ? palette.cream + '24'
-                      : isDarkMode
-                      ? 'rgba(255,255,255,0.07)'
-                      : 'rgba(30,27,53,0.06)',
-                    borderColor: isPaused ? palette.cream : palette.border,
-                    opacity: isProcessing ? 0.4 : 1,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name={isPaused ? 'play' : 'pause'}
-                  size={20}
-                  color={isPaused ? palette.cream : palette.ink}
-                />
-              </TouchableOpacity>
-
-              {/* Primary Luminous Send Button */}
-              <TouchableOpacity
-                activeOpacity={0.88}
-                disabled={isProcessing}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                  onSend();
-                }}
-                style={styles.sendWrap}
-              >
-                <LinearGradient
-                  colors={['#8B53FE', '#6D28D9']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={[styles.sendBtn, isArabic && styles.rowRtl]}
-                >
-                  {isProcessing ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Ionicons name="sparkles" size={17} color="#E9D5FF" />
-                  )}
-                  <Text style={styles.sendBtnText}>
-                    {isProcessing
-                      ? isArabic
-                        ? 'جاري التنفيذ…'
-                        : 'Dispatching…'
-                      : isArabic
-                      ? 'إرسال لسبونجي'
-                      : 'Send to Spongy'}
-                  </Text>
-                  {!isProcessing && (
-                    <View style={styles.sendArrowCircle}>
-                      <Ionicons name="arrow-up" size={15} color="#6D28D9" />
-                    </View>
-                  )}
-                </LinearGradient>
-              </TouchableOpacity>
-            </View>
+                    ? 'إرسال لسبونجي'
+                    : 'Send to Spongy'}
+                </Text>
+                {!isProcessing && (
+                  <View style={styles.sendArrowCircle}>
+                    <Ionicons name="arrow-up" size={15} color="#6D28D9" />
+                  </View>
+                )}
+              </LinearGradient>
+            </TouchableOpacity>
           </View>
         </Animated.View>
       </View>
@@ -424,51 +351,27 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
   );
 };
 
+const ORB_SIZE = 128;
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
     justifyContent: 'flex-end',
   },
-  capsuleWrap: {
-    paddingHorizontal: 14,
-  },
-  capsule: {
-    borderRadius: 28,
-    borderWidth: 1,
-    paddingHorizontal: 18,
-    paddingTop: 18,
-    paddingBottom: 18,
-    overflow: 'hidden',
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.42,
-    shadowRadius: 24,
-    elevation: 18,
-  },
-  topRim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 3,
-    opacity: 0.9,
-  },
-  topRow: {
-    flexDirection: 'row',
+  stage: {
+    width: '100%',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
+    paddingHorizontal: 18,
   },
   rowRtl: {
     flexDirection: 'row-reverse',
   },
-  statusChip: {
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
+    marginBottom: 6,
   },
   liveDot: {
     width: 8,
@@ -476,83 +379,88 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   statusText: {
-    fontSize: 12.5,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.1,
   },
   timerText: {
     fontFamily: MONO_FONT,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
     letterSpacing: 0.6,
   },
   orbStage: {
+    width: 240,
+    height: 208,
     alignItems: 'center',
     justifyContent: 'center',
-    height: 108,
-    marginVertical: 2,
+  },
+  glowOuter: {
+    position: 'absolute',
+    width: 196,
+    height: 196,
+    borderRadius: 98,
+  },
+  glowInner: {
+    position: 'absolute',
+    width: 154,
+    height: 154,
+    borderRadius: 77,
   },
   rippleRing: {
     position: 'absolute',
-    width: 78,
-    height: 78,
-    borderRadius: 39,
+    width: 148,
+    height: 148,
+    borderRadius: 74,
     borderWidth: 2,
   },
-  orbFrame: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
-    borderWidth: 2.5,
+  orbWrap: {
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    borderRadius: ORB_SIZE / 2,
     overflow: 'hidden',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.55,
-    shadowRadius: 16,
-    elevation: 12,
   },
   orbImg: {
     width: '100%',
     height: '100%',
   },
-  waveWrap: {
-    height: 74,
-    marginTop: -4,
-    marginBottom: 2,
-    justifyContent: 'center',
-  },
   subHint: {
-    fontSize: 11.5,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '700',
     textAlign: 'center',
+    marginTop: 2,
     marginBottom: 16,
+    paddingHorizontal: 16,
   },
   controlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    width: '100%',
   },
   secondaryBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sendWrap: {
     flex: 1,
-    borderRadius: 24,
+    borderRadius: 25,
     overflow: 'hidden',
     shadowColor: '#8B53FE',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.38,
+    shadowOpacity: 0.35,
     shadowRadius: 12,
     elevation: 8,
   },
   sendBtn: {
-    height: 48,
+    height: 50,
     paddingHorizontal: 16,
-    borderRadius: 24,
+    borderRadius: 25,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

@@ -278,6 +278,8 @@ export default defineSchema({
     categoryId: v.optional(v.id("projectCategories")),
     subCategoryId: v.optional(v.id("projectSubCategories")),
     date: v.optional(v.number()), // For planner day-specific items
+    dueDate: v.optional(v.number()), // Optional scheduled clock time on the day timeline
+    timerDuration: v.optional(v.number()), // Optional block duration in ms
     listType: v.string(), // 'checklist' | 'bullet' | 'toggle'
     text: v.string(),
     content: v.optional(v.string()), // For toggle expanded content
@@ -468,6 +470,7 @@ export default defineSchema({
     autoCompletedAt: v.optional(v.number()),
     reconciledFromDriftMs: v.optional(v.number()),
     undoBatchId: v.optional(v.string()),
+    isCompleted: v.optional(v.boolean()),
     isDeleted: v.optional(v.boolean()),
     localId: v.optional(v.string()),
   })

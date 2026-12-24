@@ -9,7 +9,6 @@ import {
   Modal,
   TextInput,
   Animated,
-  Alert,
   Linking,
   BackHandler,
   Platform,
@@ -19,6 +18,7 @@ import {
   useWindowDimensions,
   type TextInputInstance,
 } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import useTheme from '@/hooks/useTheme';

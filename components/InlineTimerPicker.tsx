@@ -2,7 +2,8 @@ import useTheme from '@/hooks/useTheme';
 import { modeColor, textOn } from '@/utils/colorUtils';
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
-import { Alert, Text, TouchableOpacity, View } from 'react-native';
+import { Text, TouchableOpacity, View } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 
 export const InlineTimerPicker = ({
   initialMs,

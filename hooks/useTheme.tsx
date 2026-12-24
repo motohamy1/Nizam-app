@@ -275,6 +275,7 @@ const lightColors: ColorScheme = {
 interface ThemeContextType {
   isDarkMode: boolean;
   toggleDarkMode: () => void;
+  setDarkMode: (dark: boolean) => Promise<void>;
   colors: ColorScheme;
 }
 
@@ -289,16 +290,19 @@ export const ThemeProvider = ({ children }: { children: ReactNode }): React.JSX.
     });
   }, []);
 
+  const setDarkMode = async (dark: boolean) => {
+    setIsDarkMode(dark);
+    await safeStorage.setItem("darkMode", JSON.stringify(dark));
+  };
+
   const toggleDarkMode = async () => {
-    const newMode = !isDarkMode;
-    setIsDarkMode(newMode);
-    await safeStorage.setItem("darkMode", JSON.stringify(newMode));
+    await setDarkMode(!isDarkMode);
   };
 
   const colors = isDarkMode ? darkColors : lightColors;
 
   return (
-    <ThemeContext.Provider value={{ isDarkMode, toggleDarkMode, colors }}>
+    <ThemeContext.Provider value={{ isDarkMode, toggleDarkMode, setDarkMode, colors }}>
       {children}
     </ThemeContext.Provider>
   );

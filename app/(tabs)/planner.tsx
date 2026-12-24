@@ -40,10 +40,13 @@ import ScreenTopWidget from '@/components/ScreenTopWidget';
 import { getEffectiveTaskDay, resolveSleepCutoffHour } from '@/utils/taskDateUtils';
 import PlannerDateBar from '@/components/PlannerDateBar';
 import { GoalFormModal, GoalFormData } from '@/components/GoalFormModal';
+import { AIGoalGeneratorModal } from '@/components/AIGoalGeneratorModal';
 import { PostalStampGoalCard } from '@/components/ai-goals/PostalStampGoalCard';
 import { useMutation, useQuery } from 'convex/react';
 import { formatDayKey, type SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
 import { ActivityLogEditModal } from '@/components/spongy/ActivityLogEditModal';
+import { startUpdate, pauseUpdate, computeActualDurationMs } from '@/utils/timerActions';
+import { scheduleTimerCompletion } from '@/utils/notifications';
 
 const months_en = [
   'January', 'February', 'March', 'April',
@@ -151,6 +154,7 @@ const Planner = () => {
   const updatePlannerItemMutation = useOfflineMutation(api.projects.updatePlannerItem, "projects:updatePlannerItem");
   const deletePlannerItemMutation = useOfflineMutation(api.projects.deletePlannerItem, "projects:deletePlannerItem");
   const setTimerMutation = useOfflineMutation(api.todos.setTimer, "todos:setTimer");
+  const setTimerRunState = useOfflineMutation(api.todos.setTimerRunState, "todos:setTimerRunState");
   const linkProjectMutation = useOfflineMutation(api.todos.linkProject, "todos:linkProject");
   const linkTaskMutation = useOfflineMutation(api.todos.linkTask, "todos:linkTask");
 
@@ -166,6 +170,9 @@ const Planner = () => {
   const [isGoalFormModalVisible, setIsGoalFormModalVisible] = useState(false);
   const [goalFormModalMode, setGoalFormModalMode] = useState<'create' | 'edit'>('create');
   const [editingGoalItem, setEditingGoalItem] = useState<any | null>(null);
+  const [aiGoalModal, setAiGoalModal] = useState<{ visible: boolean; month?: number; day?: number }>({
+    visible: false,
+  });
   const [activeMonthTab, setActiveMonthTab] = useState<'goals' | 'analytics'>('goals');
   const [monthPerformanceY, setMonthPerformanceY] = useState(0);
   const monthScrollViewRef = useRef<ScrollViewInstance>(null);
@@ -310,6 +317,7 @@ const Planner = () => {
 
   const updateActivityLogMut = useMutation((api as any).spongy?.updateActivityLog);
   const softDeleteActivityLogMut = useMutation((api as any).spongy?.softDeleteActivityLog);
+  const activateActivityLogMut = useMutation((api as any).spongy?.activateActivityLog);
 
   const spongyMemories = useQuery(
     (api as any).spongy?.getMemories,
@@ -378,6 +386,11 @@ const Planner = () => {
     setGoalFormModalMode('create');
     setEditingGoalItem(null);
     setIsGoalFormModalVisible(true);
+  };
+
+  const handleOpenAIGoalModal = (month?: number, day?: number) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setAiGoalModal({ visible: true, month, day });
   };
 
   const handleEditGoal = (goalItem: any) => {
@@ -1003,7 +1016,7 @@ const Planner = () => {
                 borderWidth: 1,
                 borderColor: isDarkMode ? '#382860' : '#6D28D9',
               }, isArabic && { flexDirection: 'row-reverse' }]}
-              onPress={handleOpenCreateGoal}
+              onPress={() => handleOpenAIGoalModal(monthIndex)}
               activeOpacity={0.85}
             >
               <Ionicons name="sparkles" size={15} color="#AFE607" />
@@ -1581,16 +1594,7 @@ const Planner = () => {
                   }}
                   onPress={(e) => {
                     e.stopPropagation?.();
-                    router.push({
-                      pathname: '/goals-detail',
-                      params: {
-                        year: year.toString(),
-                        month: month.toString(),
-                        day: day.toString(),
-                        autoAI: 'true',
-                        title: isArabic ? `أهداف ${day} ${months[month]}` : `${months[month]} ${day} Goals`,
-                      }
-                    });
+                    handleOpenAIGoalModal(month, day);
                   }}
                   pressScale={0.94}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -1622,7 +1626,36 @@ const Planner = () => {
           isArabic={isArabic}
           t={t}
           onToggleTodo={(id, currentStatus) => {
-            updateTodoStatus({ id, status: currentStatus === 'done' ? 'not_started' : 'done' });
+            const nextStatus = currentStatus === 'done' ? 'not_started' : 'done';
+            if (nextStatus === 'done') {
+              const target = tasks.find((tk: any) => tk._id === id);
+              const actualDurationMs = target ? computeActualDurationMs(target) : undefined;
+              import('@/utils/notifications')
+                .then((n) => n.cancelTaskNotification(String(id)))
+                .catch(() => {});
+              updateTodoStatus({
+                id,
+                status: nextStatus,
+                ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
+              });
+            } else {
+              updateTodoStatus({ id, status: nextStatus });
+            }
+          }}
+          onRunTask={(task) => {
+            if (!task?._id) return;
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+            setTimerRunState({ updates: [startUpdate(task)] });
+          }}
+          onPauseTask={(task) => {
+            if (!task?._id) return;
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            const update = pauseUpdate(task);
+            if (update) {
+              setTimerRunState({ updates: [update] });
+              return;
+            }
+            updateTodoStatus({ id: task._id, status: 'paused' });
           }}
           onTogglePlannerItem={(id, isCompleted) => {
             updatePlannerItemMutation({ id, isCompleted: !isCompleted });
@@ -1653,6 +1686,16 @@ const Planner = () => {
           activityLogs={plannerDayTimeline?.logs || []}
           highlightedItemId={params.highlightId || null}
           onPressActivityLog={(log) => setEditingActivityLog(log)}
+          onToggleActivityLog={(log, nextCompleted) => {
+            if (!log?._id) return;
+            Promise.resolve(updateActivityLogMut({ id: log._id, isCompleted: nextCompleted })).catch(() => {});
+            if (log.linkedTodoId) {
+              updateTodoStatus({
+                id: log.linkedTodoId as any,
+                status: nextCompleted ? 'done' : 'not_started',
+              });
+            }
+          }}
           onDeleteActivityLog={(id) => softDeleteActivityLogMut({ id })}
         />
         <ActivityLogEditModal
@@ -1661,6 +1704,24 @@ const Planner = () => {
           isArabic={isArabic}
           onSave={(patch) => updateActivityLogMut(patch)}
           onDelete={(id) => softDeleteActivityLogMut({ id })}
+          onMakeActive={async (log) => {
+            if (!userId || !log?._id) return;
+            const res = await activateActivityLogMut({
+              userId,
+              logId: log._id,
+              dayKey: selectedDayKey,
+              nowMs: Date.now(),
+            });
+            if (res?.success && res?.todoId && res?.direction !== 'up' && res?.remainingMs) {
+              scheduleTimerCompletion(
+                String(res.todoId),
+                res.title || log.title || 'Focus',
+                res.remainingMs,
+                false,
+                isArabic ? 'ar' : 'en'
+              ).catch(() => {});
+            }
+          }}
         />
 
         {/* ─── Dynamic Live Day Summary Card ─── */}
@@ -2113,6 +2174,20 @@ const Planner = () => {
         onSave={handleSaveGoalForm}
         onDelete={handleDeleteGoalFromModal}
       />
+
+      {userId && (
+        <AIGoalGeneratorModal
+          visible={aiGoalModal.visible}
+          onClose={() => setAiGoalModal({ visible: false })}
+          year={activeYear}
+          month={aiGoalModal.month ?? selectedMonth ?? currentMonth}
+          day={aiGoalModal.day}
+          userId={userId}
+          isArabic={isArabic}
+          existingCategories={existingGoalCategories}
+          onPlanApplied={() => setAiGoalModal({ visible: false })}
+        />
+      )}
 
     </View>
   );

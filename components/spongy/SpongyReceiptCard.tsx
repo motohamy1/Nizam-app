@@ -19,6 +19,7 @@ interface SpongyReceiptCardProps {
     existingLogId: string,
     mode: 'trim' | 'keep_both'
   ) => void;
+  onActivateReceiptTarget?: (item: any) => void;
 }
 
 export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
@@ -30,6 +31,7 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
   onUndoItem,
   onConfirmLink,
   onResolveOverlap,
+  onActivateReceiptTarget,
 }) => {
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
@@ -141,19 +143,44 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
               >
                 {item.summary}
               </Text>
-              {item.canUndo && !item.undone && (
-                <TouchableOpacity
-                  onPress={() => {
-                    Haptics.selectionAsync();
-                    onUndoItem(message._id, item.id);
-                  }}
-                  style={[styles.undoBtn, { borderColor: palette.border }]}
-                >
-                  <Text style={[styles.undoLabel, { color: palette.cream }]}>
-                    {isArabic ? 'تراجع' : 'Undo'}
-                  </Text>
-                </TouchableOpacity>
-              )}
+              <View style={[styles.itemActions, isArabic && styles.rowRtl]}>
+                {onActivateReceiptTarget &&
+                  !item.undone &&
+                  item.targetId &&
+                  (item.kind === 'activity_log' ||
+                    (item.kind === 'todo_created' &&
+                      !String(item.summary || '').startsWith('Created & started'))) && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        onActivateReceiptTarget(item);
+                      }}
+                      style={[
+                        styles.startChip,
+                        { backgroundColor: palette.lime },
+                        isArabic && styles.rowRtl,
+                      ]}
+                    >
+                      <Ionicons name="play" size={10} color={palette.onLime} />
+                      <Text style={[styles.startLabel, { color: palette.onLime }]}>
+                        {isArabic ? 'تشغيل' : 'Start'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                {item.canUndo && !item.undone && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      onUndoItem(message._id, item.id);
+                    }}
+                    style={[styles.undoBtn, { borderColor: palette.border }]}
+                  >
+                    <Text style={[styles.undoLabel, { color: palette.cream }]}>
+                      {isArabic ? 'تراجع' : 'Undo'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
           ))}
         </View>
@@ -282,6 +309,24 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 11.5,
     fontWeight: '600',
+  },
+  itemActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  startChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 7,
+  },
+  startLabel: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '800',
   },
   undoBtn: {
     paddingHorizontal: 8,

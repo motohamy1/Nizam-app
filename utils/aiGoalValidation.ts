@@ -89,6 +89,58 @@ export function deriveCategoryFromIntent(text: string, isArabic = false): string
 }
 
 /**
+ * True when a goal title is empty or a generic placeholder that must never be saved.
+ */
+export function isPlaceholderGoalTitle(title?: string): boolean {
+  const t = String(title || '').trim().toLowerCase().replace(/[.!؟?،,:]+$/g, '').trim();
+  if (!t) return true;
+  const placeholders = [
+    'new goal', 'goal', 'untitled', 'untitled goal', 'general', 'general goal',
+    'general goals', 'my goal', 'goal title',
+    'هدف', 'هدف جديد', 'هدف عام', 'أهداف', 'أهداف عامة', 'عام', 'عامة', 'بدون عنوان', 'هدفي', 'هدفى',
+  ];
+  if (placeholders.includes(t)) return true;
+  if (/^(new|untitled|general|my)\s+(goal|objective|target)$/i.test(t)) return true;
+  if (/^(هدف|أهداف)\s*(جديد|جديدة|عام|عامة|أساسي)?$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Builds a meaningful goal title from the user's own words when the AI output
+ * is missing or generic, so a draft never lands with an empty title.
+ */
+export function deriveTitleFromUserMessage(message: string, isArabic = false): string {
+  let t = String(message || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D\u2600-\u27BF]+/u, '');
+  t = t.replace(
+    /^(please\s+|pls\s+)?(i\s+(really\s+)?(want|need|would\s+like|wanna|wish|plan|hope)\s+to|my\s+goal\s+is\s+to|the\s+goal\s+is\s+to|goal\s*[:\-]\s*|help\s+me\s+(to\s+)?|i'm\s+trying\s+to|i\s+am\s+trying\s+to)\s*/i,
+    ''
+  );
+  t = t.replace(
+    /^(من فضلك\s+|لو سمحت\s+)?(أريد|اريد|عايز|عاوز|نفسي|نفسى|أتمنى|اتمنى|أخطط|اطمح|هدفي هو|هدفي|الهدف هو|الهدف|ساعدني في|ساعدني على|عاوزني|عايزني)\s+/i,
+    ''
+  );
+  const firstClause =
+    t
+      .split(/[\n.!?؟؛;]+/)
+      .map((s) => s.trim())
+      .find(Boolean) || t;
+  t = firstClause.trim();
+  if (!t) return isArabic ? 'هدف جديد' : 'New Goal';
+
+  const MAX_LEN = 72;
+  if (t.length > MAX_LEN) {
+    const cut = t.slice(0, MAX_LEN);
+    const lastSpace = cut.lastIndexOf(' ');
+    t = (lastSpace > 36 ? cut.slice(0, lastSpace) : cut).trim() + '…';
+  }
+  if (!isArabic && /^[a-z]/.test(t)) {
+    t = t[0].toUpperCase() + t.slice(1);
+  }
+  return t;
+}
+
+/**
  * Strips markdown wrapping, quotes, and invalid characters from AI output.
  */
 export function sanitizeAIText(text: any, fallback = ''): string {
@@ -148,7 +200,9 @@ export function normalizeGoalType(rawType: any, rawInput = ''): AIGoalType {
  */
 export function validateGoalIntent(rawIntent: any, rawInput: string, timeframe: 'day' | 'month' | 'year'): AIGoalIntent {
   const goalType = normalizeGoalType(rawIntent?.goalType, rawInput);
-  const coreSubject = sanitizeAIText(rawIntent?.coreSubject, rawInput.slice(0, 40));
+  const derivedTitle = deriveTitleFromUserMessage(rawInput, /[\u0600-\u06FF]/.test(rawInput || ''));
+  const rawCoreSubject = sanitizeAIText(rawIntent?.coreSubject, '');
+  const coreSubject = isPlaceholderGoalTitle(rawCoreSubject) ? derivedTitle : rawCoreSubject;
   const corePurpose = sanitizeAIText(rawIntent?.corePurpose, rawInput);
   const domain = sanitizeAIText(rawIntent?.domain, 'general');
 
@@ -568,8 +622,11 @@ export function normalizeGoalArchitectResponse(
   const { rawInput, timeframe, existingCategories = [], isArabic = false } = context;
 
   const intent = validateGoalIntent(raw?.intent, rawInput, timeframe);
-  const goalTitle = sanitizeAIText(raw?.goalTitle || raw?.title, intent.coreSubject || rawInput.slice(0, 50));
-  const description = sanitizeAIText(raw?.description, '');
+  const rawTitle = sanitizeAIText(raw?.goal?.title || raw?.goalTitle || raw?.title || raw?.goal?.name);
+  const goalTitle = isPlaceholderGoalTitle(rawTitle)
+    ? deriveTitleFromUserMessage(rawInput, isArabic || /[\u0600-\u06FF]/.test(rawInput || ''))
+    : rawTitle;
+  const description = sanitizeAIText(raw?.goal?.description || raw?.description, '');
 
   const templateOptions = validateTemplateRecommendations(
     raw?.templateRecommendations || raw?.templateOptions || raw?.suggestedTemplates,

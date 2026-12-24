@@ -1,6 +1,5 @@
 import React, { useMemo, useState, useRef } from 'react';
 import { ActivityIndicator,
-  Alert,
   LayoutAnimation,
   Platform,
   ScrollView,
@@ -10,6 +9,7 @@ import { ActivityIndicator,
   View,
   type ScrollViewInstance,
   type TextInputInstance } from 'react-native';
+import { Alert } from '@/utils/appAlert';
 import { KeyboardBottomInset, KeyboardModalSheet, useModalAutoFocus } from '@/components/keyboard';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';

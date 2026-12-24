@@ -24,6 +24,7 @@ interface SpongyFocalHUDProps {
   onVoiceLog: () => void;
   onResolveGap: (choice: 'slept_in' | 'errands' | 'wasted') => void;
   onEditLog: (log: any) => void;
+  onActivateLog?: (log: any) => void;
   onUndoReceipt: (messageId: string, receiptItem: SpongyReceiptItem) => void;
   onConfirmLink: (suggestion: any, messageId: string) => void;
   onStillWorking: (todoId: string) => void;
@@ -33,7 +34,9 @@ interface SpongyFocalHUDProps {
   onQuickLogHour: (slot: WheelChronSlot, bucket: SpongyBucket) => void;
   onChangeLogBucket: (log: any, bucket: SpongyBucket) => void;
   onStartTaskFocus: (todo: any) => void;
+  onPauseTask: (todo: any) => void;
   onCompleteTask: (todo: any) => void;
+  onOpenTaskDetails?: (todoId: any) => void;
   onOpenChat: () => void;
 }
 
@@ -50,6 +53,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   onVoiceLog,
   onResolveGap,
   onEditLog,
+  onActivateLog,
   onUndoReceipt,
   onConfirmLink,
   onStillWorking,
@@ -59,7 +63,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   onQuickLogHour,
   onChangeLogBucket,
   onStartTaskFocus,
+  onPauseTask,
   onCompleteTask,
+  onOpenTaskDetails,
   onOpenChat,
 }) => {
   const { isDarkMode } = useTheme();
@@ -315,7 +321,111 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                 </>
               )}
 
-              {slot.kind === 'live' && slot.todo?.autoCompletedAt && (
+              {slot.kind === 'live' && slot.runningTodo && (
+                <>
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      onPauseTask(slot.runningTodo);
+                      onClose();
+                    }}
+                    style={[styles.pill, { backgroundColor: palette.cream }]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.onCream }]}>
+                      {isArabic ? 'إيقاف' : 'Pause'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      onCompleteTask(slot.runningTodo);
+                      onClose();
+                    }}
+                    style={[styles.pill, { backgroundColor: palette.lime }]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.onLime }]}>
+                      {isArabic ? 'إنهاء' : 'Finish'}
+                    </Text>
+                  </TouchableOpacity>
+                  {onOpenTaskDetails && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        onClose();
+                        onOpenTaskDetails(slot.runningTodo._id);
+                      }}
+                      style={[
+                        styles.pill,
+                        styles.pillGhost,
+                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.ink }]}>
+                        {isArabic ? 'التفاصيل' : 'Details'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
+
+              {slot.kind === 'live' && !slot.runningTodo && slot.todo?.status === 'paused' && (
+                <>
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                      onStartTaskFocus(slot.todo);
+                      onClose();
+                    }}
+                    style={[styles.pill, { backgroundColor: palette.lime }]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.onLime }]}>
+                      {isArabic ? 'متابعة' : 'Continue'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      onCompleteTask(slot.todo);
+                      onClose();
+                    }}
+                    style={[
+                      styles.pill,
+                      styles.pillGhost,
+                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.ink }]}>
+                      {isArabic ? 'إنهاء' : 'Finish'}
+                    </Text>
+                  </TouchableOpacity>
+                  {onOpenTaskDetails && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        onClose();
+                        onOpenTaskDetails(slot.todo._id);
+                      }}
+                      style={[
+                        styles.pill,
+                        styles.pillGhost,
+                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.ink }]}>
+                        {isArabic ? 'التفاصيل' : 'Details'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
+
+              {slot.kind === 'live' && !slot.runningTodo && slot.todo?.autoCompletedAt && (
                 <TouchableOpacity
                   activeOpacity={0.84}
                   onPress={() => {
@@ -332,7 +442,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
               )}
 
               {(slot.kind === 'unlogged' ||
-                (slot.kind === 'live' && !slot.runningTodo && !slot.todo?.autoCompletedAt)) && (
+                (slot.kind === 'live' && !slot.runningTodo && !slot.todo)) && (
                 <>
                   {(
                     [
@@ -384,19 +494,41 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
 
               {slot.kind === 'planned' && slot.todo && (
                 <>
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                      onStartTaskFocus(slot.todo);
-                      onClose();
-                    }}
-                    style={[styles.pill, { backgroundColor: palette.lime }]}
-                  >
-                    <Text style={[styles.pillText, { color: palette.onLime }]}>
-                      {isArabic ? 'ابدأ تركيز' : 'Start Focus'}
-                    </Text>
-                  </TouchableOpacity>
+                  {slot.todo.status === 'in_progress' ? (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        onPauseTask(slot.todo);
+                        onClose();
+                      }}
+                      style={[styles.pill, { backgroundColor: palette.cream }]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.onCream }]}>
+                        {isArabic ? 'إيقاف' : 'Pause'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                        onStartTaskFocus(slot.todo);
+                        onClose();
+                      }}
+                      style={[styles.pill, { backgroundColor: palette.lime }]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.onLime }]}>
+                        {slot.todo.status === 'paused'
+                          ? isArabic
+                            ? 'متابعة'
+                            : 'Continue'
+                          : isArabic
+                          ? 'ابدأ'
+                          : 'Start'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     activeOpacity={0.84}
                     onPress={() => {
@@ -411,9 +543,28 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                     ]}
                   >
                     <Text style={[styles.pillText, { color: palette.ink }]}>
-                      {isArabic ? 'تم الإنجاز' : 'Mark Done'}
+                      {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
                   </TouchableOpacity>
+                  {onOpenTaskDetails && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        onClose();
+                        onOpenTaskDetails(slot.todo._id);
+                      }}
+                      style={[
+                        styles.pill,
+                        styles.pillGhost,
+                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.ink }]}>
+                        {isArabic ? 'التفاصيل' : 'Details'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </>
               )}
 
@@ -458,6 +609,25 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
 
               {slot.log && (
                 <>
+                  {onActivateLog && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                        onActivateLog(slot.log);
+                        onClose();
+                      }}
+                      style={[
+                        styles.pill,
+                        { backgroundColor: palette.lime, flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 4 },
+                      ]}
+                    >
+                      <Ionicons name="play" size={10} color={palette.onLime} />
+                      <Text style={[styles.pillText, { color: palette.onLime }]}>
+                        {isArabic ? 'ابدأ الآن' : 'Make Active'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   {(
                     [
                       ['planned_focus', isArabic ? 'تركيز' : 'Focus', palette.lime, palette.onLime],

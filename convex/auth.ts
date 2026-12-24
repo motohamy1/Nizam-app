@@ -1,6 +1,41 @@
-import { mutation, query } from "./_generated/server";
-import { v } from "convex/values";
+import { mutation, query, type MutationCtx } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
 import * as bcrypt from "bcryptjs";
+
+// User-facing errors are thrown as ConvexError so the client receives a clean
+// `{ code, message }` payload instead of a raw server stack trace.
+type AuthErrorCode =
+  | "MISSING_FIELDS"
+  | "INVALID_EMAIL"
+  | "WEAK_PASSWORD"
+  | "EMAIL_TAKEN"
+  | "INVALID_CREDENTIALS";
+
+const authError = (code: AuthErrorCode, message: string) =>
+  new ConvexError({ code, message });
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+// Emails are stored normalized, but older accounts may have been saved with
+// mixed case/whitespace. Fall back to a case-insensitive scan when the index
+// misses so those users can still sign in.
+async function findUsersByEmail(ctx: MutationCtx, rawEmail: string) {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return [];
+
+  const indexed = await ctx.db
+    .query("users")
+    .withIndex("by_email", (q) => q.eq("email", email))
+    .collect();
+  if (indexed.length > 0) return indexed;
+
+  const allUsers = await ctx.db.query("users").collect();
+  return allUsers.filter(
+    (u) => typeof u.email === "string" && normalizeEmail(u.email) === email
+  );
+}
 
 export const createAnonymousUser = mutation({
   args: {},
@@ -21,13 +56,25 @@ export const signUp = mutation({
     anonymousId: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
-    const existingUser = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
-      .unique();
+    const email = normalizeEmail(args.email);
+    const name = args.name.trim();
 
-    if (existingUser) {
-      throw new Error("User with this email already exists");
+    if (!email || !args.password || !name) {
+      throw authError("MISSING_FIELDS", "Please fill in all required fields.");
+    }
+    if (!EMAIL_REGEX.test(email)) {
+      throw authError("INVALID_EMAIL", "Please enter a valid email address.");
+    }
+    if (args.password.length < 6) {
+      throw authError("WEAK_PASSWORD", "Password must be at least 6 characters.");
+    }
+
+    const existingUsers = await findUsersByEmail(ctx, email);
+    if (existingUsers.length > 0) {
+      throw authError(
+        "EMAIL_TAKEN",
+        "An account with this email already exists. Try signing in instead."
+      );
     }
 
     const hashedPassword = bcrypt.hashSync(args.password, 10);
@@ -37,9 +84,9 @@ export const signUp = mutation({
       const user = await ctx.db.get(args.anonymousId);
       if (user && user.isAnonymous) {
         await ctx.db.patch(args.anonymousId, {
-          email: args.email,
+          email,
           password: hashedPassword,
-          name: args.name,
+          name,
           isAnonymous: false,
         });
         return args.anonymousId;
@@ -48,9 +95,9 @@ export const signUp = mutation({
 
     // Create new full user
     const userId = await ctx.db.insert("users", {
-      email: args.email,
+      email,
       password: hashedPassword,
-      name: args.name,
+      name,
       language: "en",
       notificationsEnabled: true,
       isAnonymous: false,
@@ -66,22 +113,33 @@ export const signIn = mutation({
     password: v.string(),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
-      .unique();
-
-    if (!user || !user.password) {
-      throw new Error("Invalid email or password");
+    const email = normalizeEmail(args.email);
+    if (!email || !args.password) {
+      throw authError("MISSING_FIELDS", "Please enter your email and password.");
     }
 
-    const isValid = bcrypt.compareSync(args.password, user.password);
+    const candidates = await findUsersByEmail(ctx, email);
+    let matchedUserId: (typeof candidates)[number]["_id"] | null = null;
 
-    if (!isValid) {
-      throw new Error("Invalid email or password");
+    for (const candidate of candidates) {
+      if (!candidate.password) continue;
+      let isValid = false;
+      try {
+        isValid = bcrypt.compareSync(args.password, candidate.password);
+      } catch {
+        isValid = false;
+      }
+      if (isValid) {
+        matchedUserId = candidate._id;
+        break;
+      }
     }
 
-    return user._id;
+    if (!matchedUserId) {
+      throw authError("INVALID_CREDENTIALS", "Incorrect email or password.");
+    }
+
+    return matchedUserId;
   },
 });
 
@@ -110,6 +168,7 @@ export const updateSettings = mutation({
     userId: v.id("users"),
     language: v.optional(v.string()),
     notificationsEnabled: v.optional(v.boolean()),
+    notificationSound: v.optional(v.string()),
     name: v.optional(v.string()),
     email: v.optional(v.string()),
     dayStartMinutes: v.optional(v.number()),
@@ -118,6 +177,22 @@ export const updateSettings = mutation({
   },
   handler: async (ctx, args) => {
     const { userId, ...settings } = args;
+
+    if (settings.email !== undefined) {
+      const email = normalizeEmail(settings.email);
+      if (!EMAIL_REGEX.test(email)) {
+        throw authError("INVALID_EMAIL", "Please enter a valid email address.");
+      }
+      const existingUsers = await findUsersByEmail(ctx, email);
+      if (existingUsers.some((u) => u._id !== userId)) {
+        throw authError(
+          "EMAIL_TAKEN",
+          "An account with this email already exists. Try signing in instead."
+        );
+      }
+      settings.email = email;
+    }
+
     await ctx.db.patch(userId, settings);
   },
 });

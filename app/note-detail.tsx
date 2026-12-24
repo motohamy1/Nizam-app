@@ -14,14 +14,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Dimensions,
   Modal,
   Platform,
+  Pressable,
   ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
   View,
-  Alert,
   StyleSheet,
   ActivityIndicator, type ScrollViewInstance } from 'react-native';
+import { Alert } from '@/utils/appAlert';
+import Animated, { FadeInDown, FadeOut } from 'react-native-reanimated';
 import { useMutation, useAction, useQuery } from 'convex/react';
 import { AudioPlayerCard } from '@/components/AudioPlayerCard';
 import { DynamicVoiceCard } from '@/components/DynamicVoiceCard';
@@ -35,6 +37,7 @@ import NoteBodyEditor, {
   NoteBodyEditorHandle,
 } from '@/components/NoteBodyEditor';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { OptionWheel } from '@/components/OptionWheel/OptionWheel';
 import { AIChatMessage } from '@/types/voiceNote';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeyboard } from '@/hooks/useKeyboard';
@@ -46,7 +49,8 @@ const NoteHeader = React.memo(({
   formattedNoteDate, 
   isArabic, 
   colors, 
-  styles 
+  styles,
+  contentStyle,
 }: { 
   title: string; 
   setTitle: (t: string) => void; 
@@ -54,10 +58,11 @@ const NoteHeader = React.memo(({
   isArabic: boolean; 
   colors: any; 
   styles: any;
+  contentStyle?: any;
 }) => {
   const [titleHeight, setTitleHeight] = React.useState(0);
   return (
-    <View style={{ paddingHorizontal: 24, paddingTop: 16 }}>
+    <View style={[{ paddingHorizontal: 24, paddingTop: 16 }, contentStyle]}>
       <TextInput
         style={[styles.titleInput, isArabic && { textAlign: 'right' }, { height: Math.max(44, titleHeight) }]}
         placeholder={isArabic ? 'عنوان الملاحظة' : 'Note Title'}
@@ -143,6 +148,11 @@ export default function NoteDetailScreen() {
   type ActiveMenuType = 'none' | 'typography' | 'fontFamily' | 'fontSize' | 'color';
   const [activeMenu, setActiveMenu] = useState<ActiveMenuType>('none');
   const { keyboardHeight, isKeyboardVisible } = useKeyboard();
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (isKeyboardVisible) setAiMenuOpen(false);
+  }, [isKeyboardVisible]);
 
   const keepCaretVisible = useCallback((y: number | null) => {
     if (y === null && activeLineYRef.current) y = activeLineYRef.current.y;
@@ -207,7 +217,7 @@ export default function NoteDetailScreen() {
   const {
     isRecording,
     duration: recordingDuration,
-    audioLevel,
+    audioLevelShared,
     startRecording,
     stopRecording,
     cancelRecording,
@@ -359,6 +369,90 @@ export default function NoteDetailScreen() {
     day: 'numeric',
     year: 'numeric',
   });
+
+  // Top-bar action wheel (same curved wheel as the Spongy day selector).
+  type NoteActionKey = 'save' | 'remind' | 'voice' | 'delete';
+  const noteActions = useMemo<
+    { key: NoteActionKey; label: string; icon: string; color: string }[]
+  >(
+    () => [
+      {
+        key: 'save',
+        label: isArabic ? 'حفظ' : 'Save',
+        icon: 'checkmark-circle',
+        color: colors.success,
+      },
+      {
+        key: 'remind',
+        label: isArabic ? 'تذكير' : 'Remind',
+        icon: isScheduleVisible ? 'alarm' : 'alarm-outline',
+        color: colors.warning,
+      },
+      {
+        key: 'voice',
+        label: isRecording ? (isArabic ? 'إيقاف' : 'Stop') : isArabic ? 'تسجيل' : 'Record',
+        icon: isRecording ? 'stop-circle' : 'mic',
+        color: isRecording ? '#EF4444' : '#6366F1',
+      },
+      {
+        key: 'delete',
+        label: isArabic ? 'حذف' : 'Delete',
+        icon: 'trash-outline',
+        color: colors.danger,
+      },
+    ],
+    [isArabic, isScheduleVisible, isRecording, colors.success, colors.warning, colors.danger]
+  );
+  const [noteActionIndex, setNoteActionIndex] = useState(1);
+  const activeNoteAction = noteActions[noteActionIndex] || noteActions[0];
+
+  const handleDeleteWithConfirm = () => {
+    if (!id) {
+      router.back();
+      return;
+    }
+    Alert.alert(
+      isArabic ? 'حذف الملاحظة' : 'Delete note',
+      isArabic
+        ? 'متأكد إنك عايز تحذف الملاحظة دي؟'
+        : 'Are you sure you want to delete this note?',
+      [
+        { text: isArabic ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        {
+          text: isArabic ? 'حذف' : 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            handleDeleteNote();
+          },
+        },
+      ]
+    );
+  };
+
+  const runNoteAction = (index: number) => {
+    const action = noteActions[index];
+    if (!action) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    switch (action.key) {
+      case 'save':
+        handleSaveNote();
+        break;
+      case 'remind':
+        if (isScheduleVisible && dateTimeConfirmed) {
+          setDateTimeConfirmed(false);
+        } else {
+          setScheduleVisible(!isScheduleVisible);
+          setDateTimeConfirmed(false);
+        }
+        break;
+      case 'voice':
+        handleToggleRecording();
+        break;
+      case 'delete':
+        handleDeleteWithConfirm();
+        break;
+    }
+  };
 
   const handleToggleRecording = async () => {
     if (isRecording) {
@@ -773,6 +867,57 @@ export default function NoteDetailScreen() {
     return cells;
   };
 
+  const aiPresets: {
+    key: string;
+    label: string;
+    hint: string;
+    icon: string;
+    color: string;
+    run: () => void;
+  }[] = [
+    {
+      key: 'summarize',
+      label: isArabic ? 'تلخيص' : 'Summarize',
+      hint: isArabic ? 'ملخص سريع للنقطة' : 'Quick note summary',
+      icon: 'sparkles',
+      color: isDark ? '#C4B5FD' : '#6C38E9',
+      run: handleSummarizeNote,
+    },
+    {
+      key: 'tasks',
+      label: isArabic ? 'استخراج المهام' : 'Extract Tasks',
+      hint: isArabic ? 'مهام قابلة للتنفيذ' : 'Action items from the note',
+      icon: 'checkbox-outline',
+      color: isDark ? '#AFE607' : '#547600',
+      run: handleExtractTasks,
+    },
+    {
+      key: 'explain',
+      label: isArabic ? 'شرح' : 'Explain',
+      hint: isArabic ? 'توضيح مبسّط للمحتوى' : 'Simple breakdown of ideas',
+      icon: 'bulb-outline',
+      color: isDark ? '#FFB986' : '#9D5200',
+      run: handleExplainNote,
+    },
+    {
+      key: 'chat',
+      label: isArabic ? 'دردشة مع الذكاء الاصطناعي' : 'Chat AI',
+      hint: isArabic ? 'اسأل عن أي حاجة في الملاحظة' : 'Ask anything about the note',
+      icon: 'chatbubbles-outline',
+      color: isDark ? '#AFE607' : colors.text,
+      run: () => setAIChatVisible(true),
+    },
+  ];
+
+  const noteActionLabels = useMemo(() => noteActions.map((a) => a.label), [noteActions]);
+  const noteActionIcons = useMemo(() => noteActions.map((a) => a.icon), [noteActions]);
+
+  const fabBottom = Math.max(insets.bottom, 10) + 66;
+  const fabSideStyle = isArabic ? { left: 18 } : { right: 18 };
+  const menuSideStyle = isArabic ? { left: 16 } : { right: 16 };
+  const menuBg = isDark ? 'rgba(23, 19, 32, 0.98)' : 'rgba(255, 255, 255, 0.98)';
+  const menuBorder = isDark ? 'rgba(139, 92, 246, 0.35)' : 'rgba(108, 56, 233, 0.16)';
+
   return (
     <KeyboardScreenContainer
       style={{
@@ -786,7 +931,7 @@ export default function NoteDetailScreen() {
           style={{ flex: 1, backgroundColor: noteBg }}
           contentContainerStyle={{ 
             paddingTop: insets.top + 8,
-            paddingBottom: isKeyboardVisible ? 32 : Math.max(insets.bottom + 20, 80),
+            paddingBottom: isKeyboardVisible ? 32 : Math.max(insets.bottom + 96, 150),
             flexGrow: 1,
             backgroundColor: noteBg,
           }}
@@ -801,71 +946,61 @@ export default function NoteDetailScreen() {
           showsVerticalScrollIndicator={false}
           keyboardDismissMode="interactive"
         >
-          {/* Header Action Bar - Scrolls naturally with content, no fixed background layer */}
-          <View style={[styles.detailHeader, { paddingHorizontal: 20, paddingBottom: 6, paddingTop: 6, backgroundColor: 'transparent' }, isArabic && { flexDirection: 'row-reverse' }]}>
-            <TouchableOpacity style={styles.detailHeaderBtn} onPress={handleSaveNote}>
-              <Ionicons name={isArabic ? 'chevron-forward' : 'chevron-back'} size={24} color={colors.text} style={styles.detailHeaderBtnIcon} />
-            </TouchableOpacity>
-            
-            <View style={styles.detailHeaderRight}>
-              <TouchableOpacity 
-                style={[styles.detailHeaderBtn, isScheduleVisible && { backgroundColor: colors.warning + '20' }]} 
-                onPress={() => {
-                  if (isScheduleVisible && dateTimeConfirmed) {
-                    setDateTimeConfirmed(false);
-                  } else {
-                    setScheduleVisible(!isScheduleVisible);
-                    setDateTimeConfirmed(false);
-                  }
-                }}
-              >
-                <Ionicons 
-                  name={isScheduleVisible ? 'alarm' : 'alarm-outline'} 
-                  size={22} 
-                  color={isScheduleVisible ? colors.warning : colors.text} 
-                />
-              </TouchableOpacity>
-
-              {/* Voice Record Button in Header */}
-              <TouchableOpacity 
-                style={[
-                  styles.detailHeaderBtn,
-                  isRecording && { backgroundColor: 'rgba(239, 68, 68, 0.18)' },
-                  !isRecording && { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.15)' : 'rgba(99, 102, 241, 0.1)' },
-                ]} 
-                onPress={handleToggleRecording}
-              >
-                <Ionicons
-                  name={isRecording ? 'stop-circle' : 'mic'}
-                  size={20}
-                  color={isRecording ? '#EF4444' : '#6366F1'}
-                />
-              </TouchableOpacity>
-
+          {/* Top area: back button + curved action wheel (mirrors the Spongy day wheel) */}
+          <View style={styles.noteTopArea}>
+            <View style={[styles.detailHeader, { paddingHorizontal: 20, paddingBottom: 6, paddingTop: 6, backgroundColor: 'transparent' }, isArabic && { flexDirection: 'row-reverse' }]}>
               <TouchableOpacity style={styles.detailHeaderBtn} onPress={handleSaveNote}>
-                <Ionicons name="checkmark" size={24} color={colors.success} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.detailHeaderBtn}
-                onPress={() => {
-                  if (id) handleDeleteNote();
-                  else router.back();
-                }}
-              >
-                <Ionicons name="trash-outline" size={20} color={colors.danger} />
+                <Ionicons name={isArabic ? 'chevron-forward' : 'chevron-back'} size={24} color={colors.text} style={styles.detailHeaderBtnIcon} />
               </TouchableOpacity>
             </View>
-          </View>
 
-          {/* Note Title & Date */}
-          <NoteHeader 
-            title={title}
-            setTitle={setTitle}
-            formattedNoteDate={formattedNoteDate}
-            isArabic={isArabic}
-            colors={colors}
-            styles={styles}
-          />
+            <NoteHeader
+              title={title}
+              setTitle={setTitle}
+              formattedNoteDate={formattedNoteDate}
+              isArabic={isArabic}
+              colors={colors}
+              styles={styles}
+              contentStyle={{
+                paddingLeft: isArabic ? 136 : 24,
+                paddingRight: isArabic ? 24 : 136,
+                paddingTop: 8,
+              }}
+            />
+
+            <View
+              pointerEvents="box-none"
+              style={[styles.noteWheelWrap, isArabic ? { left: -4 } : { right: -4 }]}
+            >
+              <OptionWheel
+                items={noteActionLabels}
+                icons={noteActionIcons}
+                defaultSelected={1}
+                onChange={(idx) => {
+                  setNoteActionIndex(idx);
+                }}
+                onCommit={(idx) => {
+                  setNoteActionIndex(idx);
+                  runNoteAction(idx);
+                }}
+                side={isArabic ? 'left' : 'right'}
+                width={124}
+                height={140}
+                fontSize={0.88}
+                spacing={1.42}
+                curve={1}
+                tilt={10}
+                blur={1}
+                fade={0.34}
+                minOpacity={0.08}
+                inset={14}
+                showIndicator
+                indicatorColor={activeNoteAction?.color || colors.primary}
+                textColor={colors.textMuted}
+                activeColor={activeNoteAction?.color || colors.text}
+              />
+            </View>
+          </View>
 
           {/* Inline Active Voice Recording Studio */}
           {isRecording && (
@@ -889,7 +1024,7 @@ export default function NoteDetailScreen() {
                   {formatRecordingTime(recordingDuration)}
                 </Text>
                 <View style={{ flex: 1, height: 36, overflow: 'hidden' }}>
-                  <VoiceWaveform isListening={isRecording} audioLevel={audioLevel} />
+                  <VoiceWaveform isListening={isRecording} audioLevelShared={audioLevelShared} />
                 </View>
               </View>
               <View style={{ flexDirection: isArabic ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
@@ -1179,7 +1314,7 @@ export default function NoteDetailScreen() {
           </View>
         </ScrollView>
 
-        {/* BOTTOM TOOLBAR / ACCESSORY BAR */}
+        {/* Bottom toolbar: formatting tools only; AI presets live in the floating sparkle menu */}
         <View
           style={{
             backgroundColor: noteBg,
@@ -1344,172 +1479,17 @@ export default function NoteDetailScreen() {
                   style={[
                     styles.toolbarIconBtn,
                     {
-                      flexDirection: 'row',
-                      gap: 4,
-                      width: 'auto',
-                      paddingHorizontal: 8,
-                      backgroundColor: isDark ? 'rgba(99, 102, 241, 0.2)' : 'rgba(99, 102, 241, 0.12)',
-                      borderRadius: 8,
+                      backgroundColor: 'transparent',
                     },
                   ]}
                 >
-                  <Ionicons name="sparkles" size={13} color="#6366F1" />
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#6366F1' }}>AI</Text>
+                  <Ionicons name="sparkles" size={18} color={isDark ? '#AFE607' : '#6C38E9'} />
                 </TouchableOpacity>
               </ScrollView>
             </View>
           ) : (
-            /* COMFORTABLE DUAL-TIER TOOLBAR WHEN KEYBOARD IS CLOSED */
+            /* FORMATTING TOOLBAR WHEN KEYBOARD IS CLOSED */
             <View style={{ paddingBottom: Math.max(insets.bottom, 10) }}>
-              {/* Row 1: AI Presets Bar */}
-              <View style={{ paddingVertical: 8, paddingHorizontal: 12 }}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  keyboardShouldPersistTaps="always"
-                  contentContainerStyle={{
-                    gap: 8,
-                    flexDirection: isArabic ? 'row-reverse' : 'row',
-                    alignItems: 'center',
-                  }}
-                >
-                  <TouchableOpacity
-                    onPress={() => {
-                      try {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      } catch (_) {}
-                      handleSummarizeNote();
-                    }}
-                    disabled={isAILoading}
-                    style={{
-                      flexDirection: isArabic ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 12,
-                      backgroundColor: isDark ? 'rgba(139, 92, 246, 0.18)' : 'rgba(108, 56, 233, 0.1)',
-                      borderWidth: 1,
-                      borderColor: isDark ? 'rgba(139, 92, 246, 0.35)' : 'rgba(108, 56, 233, 0.25)',
-                    }}
-                  >
-                    <Ionicons name="sparkles" size={13} color={isDark ? '#AFE607' : '#6C38E9'} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDark ? '#FFFFFF' : '#6C38E9' }}>
-                      {t.aiSummarize || 'Summarize'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => {
-                      try {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      } catch (_) {}
-                      handleExtractTasks();
-                    }}
-                    disabled={isAILoading}
-                    style={{
-                      flexDirection: isArabic ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 12,
-                      backgroundColor: isDark ? 'rgba(175, 230, 7, 0.14)' : 'rgba(84, 118, 0, 0.1)',
-                      borderWidth: 1,
-                      borderColor: isDark ? 'rgba(175, 230, 7, 0.35)' : 'rgba(84, 118, 0, 0.25)',
-                    }}
-                  >
-                    <Ionicons name="checkbox-outline" size={13} color={isDark ? '#AFE607' : '#547600'} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDark ? '#AFE607' : '#547600' }}>
-                      {t.aiExtractTasks || 'Extract Tasks'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => {
-                      try {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      } catch (_) {}
-                      handleExplainNote();
-                    }}
-                    disabled={isAILoading}
-                    style={{
-                      flexDirection: isArabic ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 12,
-                      backgroundColor: isDark ? 'rgba(255, 185, 134, 0.14)' : 'rgba(245, 158, 11, 0.1)',
-                      borderWidth: 1,
-                      borderColor: isDark ? 'rgba(255, 185, 134, 0.35)' : 'rgba(245, 158, 11, 0.25)',
-                    }}
-                  >
-                    <Ionicons name="bulb-outline" size={13} color={isDark ? '#FFB986' : '#9D5200'} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDark ? '#FFB986' : '#9D5200' }}>
-                      {t.aiExplain || 'Explain'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => {
-                      try {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      } catch (_) {}
-                      setAIChatVisible(true);
-                    }}
-                    style={{
-                      flexDirection: isArabic ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 12,
-                      backgroundColor: isDark ? 'rgba(139, 92, 246, 0.14)' : 'rgba(0, 0, 0, 0.05)',
-                      borderWidth: 1,
-                      borderColor: isDark ? 'rgba(139, 92, 246, 0.3)' : 'rgba(0, 0, 0, 0.08)',
-                    }}
-                  >
-                    <Ionicons name="chatbubbles-outline" size={13} color={isDark ? '#AFE607' : colors.text} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDark ? '#FFFFFF' : colors.text }}>
-                      {t.aiAsk || 'Chat AI'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={handleToggleRecording}
-                    style={{
-                      flexDirection: isArabic ? 'row-reverse' : 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 12,
-                      backgroundColor: isRecording
-                        ? 'rgba(239, 68, 68, 0.25)'
-                        : isDark
-                        ? 'rgba(239, 68, 68, 0.18)'
-                        : 'rgba(239, 68, 68, 0.1)',
-                      borderWidth: 1,
-                      borderColor: isRecording
-                        ? '#EF4444'
-                        : isDark
-                        ? 'rgba(239, 68, 68, 0.35)'
-                        : 'rgba(239, 68, 68, 0.2)',
-                    }}
-                  >
-                    <Ionicons
-                      name={isRecording ? 'stop-circle' : 'mic-outline'}
-                      size={13}
-                      color="#EF4444"
-                    />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#EF4444' }}>
-                      {isRecording ? (isArabic ? 'إيقاف وحفظ' : 'Stop & Save') : t.voiceRecord}
-                    </Text>
-                  </TouchableOpacity>
-                </ScrollView>
-              </View>
-
               {/* Row 2: Rich Formatting Toolbar */}
               <View style={[styles.toolbarWrapper, { backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 0 }]}>
                 <ScrollView
@@ -1677,6 +1657,154 @@ export default function NoteDetailScreen() {
             </View>
           )}
         </View>
+
+        {/* Floating AI sparkle button + preset menu (floats over the page) */}
+        {!isKeyboardVisible && (
+          <>
+            {aiMenuOpen && (
+              <Pressable
+                style={[StyleSheet.absoluteFill, { zIndex: 30 }]}
+                onPress={() => setAiMenuOpen(false)}
+              />
+            )}
+
+            {aiMenuOpen && (
+              <Animated.View
+                entering={FadeInDown.duration(170)}
+                exiting={FadeOut.duration(120)}
+                style={[
+                  {
+                    position: 'absolute',
+                    zIndex: 35,
+                    bottom: fabBottom + 62,
+                    width: 236,
+                    maxWidth: '72%',
+                    padding: 8,
+                    borderRadius: 22,
+                    borderWidth: 1,
+                    backgroundColor: menuBg,
+                    borderColor: menuBorder,
+                    shadowColor: '#8B53FE',
+                    shadowOffset: { width: 0, height: 10 },
+                    shadowOpacity: isDark ? 0.35 : 0.16,
+                    shadowRadius: 20,
+                    elevation: 14,
+                  },
+                  menuSideStyle,
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '800',
+                    letterSpacing: 0.4,
+                    color: colors.textMuted,
+                    paddingHorizontal: 10,
+                    paddingTop: 4,
+                    paddingBottom: 6,
+                    textAlign: isArabic ? 'right' : 'left',
+                  }}
+                >
+                  {isArabic ? 'إجراءات ذكية' : 'AI ACTIONS'}
+                </Text>
+                {aiPresets.map((preset) => (
+                  <TouchableOpacity
+                    key={preset.key}
+                    activeOpacity={0.82}
+                    disabled={isAILoading}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      setAiMenuOpen(false);
+                      preset.run();
+                    }}
+                    style={{
+                      flexDirection: isArabic ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 9,
+                      borderRadius: 14,
+                      opacity: isAILoading ? 0.5 : 1,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 28,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Ionicons name={preset.icon as any} size={18} color={preset.color} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 13,
+                          fontWeight: '800',
+                          color: colors.text,
+                          textAlign: isArabic ? 'right' : 'left',
+                        }}
+                      >
+                        {preset.label}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: '600',
+                          color: colors.textMuted,
+                          marginTop: 1,
+                          textAlign: isArabic ? 'right' : 'left',
+                        }}
+                      >
+                        {preset.hint}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </Animated.View>
+            )}
+
+            <TouchableOpacity
+              activeOpacity={0.86}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setAiMenuOpen((prev) => !prev);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={isArabic ? 'إجراءات الذكاء الاصطناعي' : 'AI actions'}
+              style={[
+                {
+                  position: 'absolute',
+                  zIndex: 36,
+                  bottom: fabBottom,
+                  width: 56,
+                  height: 56,
+                  borderRadius: 28,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                },
+                fabSideStyle,
+              ]}
+            >
+              {isAILoading ? (
+                <ActivityIndicator size="small" color={isDark ? '#AFE607' : '#6C38E9'} />
+              ) : (
+                <Ionicons
+                  name={aiMenuOpen ? 'close' : 'sparkles'}
+                  size={aiMenuOpen ? 26 : 30}
+                  color={isDark ? '#AFE607' : '#6C38E9'}
+                  style={{
+                    textShadowColor: isDark ? 'rgba(0, 0, 0, 0.6)' : 'rgba(255, 255, 255, 0.7)',
+                    textShadowOffset: { width: 0, height: 2 },
+                    textShadowRadius: 8,
+                  }}
+                />
+              )}
+            </TouchableOpacity>
+          </>
+        )}
       </View>
 
       {/* AI Summary / Extracted Tasks Result Bottom Sheet Modal */}
