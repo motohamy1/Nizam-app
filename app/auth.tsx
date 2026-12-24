@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar } from 'react-native';
 import { KeyboardAwareFormScrollView } from '@/components/keyboard';
-import { useMutation } from 'convex/react';
+import { useAction } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import useTheme from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
@@ -37,9 +37,52 @@ const AuthScreen = () => {
   const { colors, isDarkMode } = useTheme();
   const { userId: currentUserId, user, linkAccount, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const signUpMutation = useMutation(api.auth.signUp);
-  const signInMutation = useMutation(api.auth.signIn);
+  const signUpMutation = useAction(api.authNode.signUp);
+  const signInMutation = useAction(api.authNode.signIn);
   const router = useRouter();
+
+  // Server sends error codes (ConvexError) so the UI can localize them.
+  const AUTH_ERRORS: Record<string, { en: string; ar: string }> = {
+    USER_EXISTS: {
+      en: "An account with this email already exists. Try signing in instead.",
+      ar: "يوجد حساب بهذا البريد بالفعل. جرّب تسجيل الدخول.",
+    },
+    INVALID_CREDENTIALS: {
+      en: "Invalid email or password.",
+      ar: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+    },
+    INVALID_EMAIL: {
+      en: "Please enter a valid email address.",
+      ar: "من فضلك أدخل بريدًا إلكترونيًا صحيحًا.",
+    },
+    WEAK_PASSWORD: {
+      en: "Password must be at least 6 characters.",
+      ar: "كلمة المرور لازم تكون 6 أحرف على الأقل.",
+    },
+    INVALID_NAME: {
+      en: "Please enter your full name.",
+      ar: "من فضلك أدخل الاسم الكامل.",
+    },
+    LEGACY_PASSWORD: {
+      en: "This account uses an old password format. Update the app once to sign in, or sign up again with a new email.",
+      ar: "الحساب ده معمول بنسخة قديمة. حدّث التطبيق مرة عشان تعرف تسجل دخول، أو اعمل حساب جديد بإيميل تاني.",
+    },
+  };
+
+  const describeAuthError = (error: any): string => {
+    // ConvexError payload arrives on `error.data`
+    const code: string | undefined =
+      typeof error?.data === 'string'
+        ? error.data
+        : typeof error?.message === 'string' && AUTH_ERRORS[error.message.split('\n')[0]]
+          ? error.message.split('\n')[0]
+          : undefined;
+
+    if (code && AUTH_ERRORS[code]) {
+      return isArabic ? AUTH_ERRORS[code].ar : AUTH_ERRORS[code].en;
+    }
+    return resolveAuthErrorMessage(error, t);
+  };
 
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
@@ -116,7 +159,7 @@ const AuthScreen = () => {
         router.replace('/(tabs)');
       }
     } catch (err: any) {
-      setError(resolveAuthErrorMessage(err, t));
+      setError(describeAuthError(err));
     } finally {
       setLoading(false);
     }

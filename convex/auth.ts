@@ -1,9 +1,37 @@
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+} from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
-import * as bcrypt from "bcryptjs";
+import type { Id } from "./_generated/dataModel";
+import {
+  hashPassword,
+  isLegacyBcryptHash,
+  validateSignUp,
+  verifyPassword,
+} from "./password";
 
-// User-facing errors are thrown as ConvexError so the client receives a clean
-// `{ code, message }` payload instead of a raw server stack trace.
+/**
+ * Auth layout
+ * -----------
+ * `signUp` / `signIn` are PUBLIC mutations that run in Convex's default V8
+ * runtime and hash with WebCrypto PBKDF2 (see convex/password.ts).
+ *
+ * They used to call bcryptjs, which is pure JavaScript: a cost-10 hash/compare
+ * takes longer than the 1s mutation limit, so every attempt died with a
+ * generic "Server Error" (the deployment log said
+ * "Function execution timed out (maximum duration: 1s)").
+ *
+ * `convex/authNode.ts` exposes the same two operations as Node-runtime actions
+ * (used by the current app build). Both paths share the PBKDF2 format; the
+ * Node actions can additionally verify legacy bcrypt hashes and upgrade them.
+ */
+
+// User-facing errors from updateSettings are thrown as ConvexError so the
+// client receives a clean `{ code, message }` payload instead of a stack trace.
 type AuthErrorCode =
   | "MISSING_FIELDS"
   | "INVALID_EMAIL"
@@ -16,12 +44,15 @@ const authError = (code: AuthErrorCode, message: string) =>
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const normalizeEmail = (email: string) => email.trim().toLowerCase();
+/** Emails are matched case-insensitively and without surrounding spaces. */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
 
 // Emails are stored normalized, but older accounts may have been saved with
 // mixed case/whitespace. Fall back to a case-insensitive scan when the index
 // misses so those users can still sign in.
-async function findUsersByEmail(ctx: MutationCtx, rawEmail: string) {
+async function findUsersByEmail(ctx: QueryCtx | MutationCtx, rawEmail: string) {
   const email = normalizeEmail(rawEmail);
   if (!email) return [];
 
@@ -37,6 +68,52 @@ async function findUsersByEmail(ctx: MutationCtx, rawEmail: string) {
   );
 }
 
+/**
+ * Creates a full account, or upgrades the caller's anonymous user in place so
+ * its tasks/notes stay attached. Malformed or stale anonymous ids are ignored.
+ */
+async function insertOrUpgradeUser(
+  ctx: MutationCtx,
+  args: {
+    email: string;
+    passwordHash: string;
+    name: string;
+    anonymousId?: string;
+  }
+): Promise<Id<"users">> {
+  const email = normalizeEmail(args.email);
+
+  const existingUsers = await findUsersByEmail(ctx, email);
+  if (existingUsers.length > 0) {
+    throw new ConvexError("USER_EXISTS");
+  }
+
+  if (args.anonymousId) {
+    const anonId = ctx.db.normalizeId("users", args.anonymousId);
+    if (anonId) {
+      const user = await ctx.db.get(anonId);
+      if (user && user.isAnonymous) {
+        await ctx.db.patch(anonId, {
+          email,
+          password: args.passwordHash,
+          name: args.name,
+          isAnonymous: false,
+        });
+        return anonId;
+      }
+    }
+  }
+
+  return await ctx.db.insert("users", {
+    email,
+    password: args.passwordHash,
+    name: args.name,
+    language: "en",
+    notificationsEnabled: true,
+    isAnonymous: false,
+  });
+}
+
 export const createAnonymousUser = mutation({
   args: {},
   handler: async (ctx) => {
@@ -48,62 +125,36 @@ export const createAnonymousUser = mutation({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Public sign up / sign in (V8 runtime, fast WebCrypto PBKDF2)
+// ---------------------------------------------------------------------------
+
 export const signUp = mutation({
   args: {
     email: v.string(),
     password: v.string(),
     name: v.string(),
-    anonymousId: v.optional(v.id("users")),
+    // Kept as a plain string: guests may hold a local "guest_..." id.
+    anonymousId: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Id<"users">> => {
     const email = normalizeEmail(args.email);
     const name = args.name.trim();
 
-    if (!email || !args.password || !name) {
-      throw authError("MISSING_FIELDS", "Please fill in all required fields.");
-    }
-    if (!EMAIL_REGEX.test(email)) {
-      throw authError("INVALID_EMAIL", "Please enter a valid email address.");
-    }
-    if (args.password.length < 6) {
-      throw authError("WEAK_PASSWORD", "Password must be at least 6 characters.");
-    }
+    const validationError = validateSignUp(email, args.password, name);
+    if (validationError) throw new ConvexError(validationError);
 
     const existingUsers = await findUsersByEmail(ctx, email);
-    if (existingUsers.length > 0) {
-      throw authError(
-        "EMAIL_TAKEN",
-        "An account with this email already exists. Try signing in instead."
-      );
-    }
+    if (existingUsers.length > 0) throw new ConvexError("USER_EXISTS");
 
-    const hashedPassword = bcrypt.hashSync(args.password, 10);
+    const passwordHash = await hashPassword(args.password);
 
-    if (args.anonymousId) {
-      // Upgrade existing anonymous user
-      const user = await ctx.db.get(args.anonymousId);
-      if (user && user.isAnonymous) {
-        await ctx.db.patch(args.anonymousId, {
-          email,
-          password: hashedPassword,
-          name,
-          isAnonymous: false,
-        });
-        return args.anonymousId;
-      }
-    }
-
-    // Create new full user
-    const userId = await ctx.db.insert("users", {
+    return await insertOrUpgradeUser(ctx, {
       email,
-      password: hashedPassword,
+      passwordHash,
       name,
-      language: "en",
-      notificationsEnabled: true,
-      isAnonymous: false,
+      anonymousId: args.anonymousId,
     });
-
-    return userId;
   },
 });
 
@@ -112,34 +163,82 @@ export const signIn = mutation({
     email: v.string(),
     password: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Id<"users">> => {
     const email = normalizeEmail(args.email);
     if (!email || !args.password) {
-      throw authError("MISSING_FIELDS", "Please enter your email and password.");
+      throw new ConvexError("INVALID_CREDENTIALS");
     }
 
     const candidates = await findUsersByEmail(ctx, email);
-    let matchedUserId: (typeof candidates)[number]["_id"] | null = null;
+    let sawLegacyHash = false;
 
     for (const candidate of candidates) {
       if (!candidate.password) continue;
-      let isValid = false;
-      try {
-        isValid = bcrypt.compareSync(args.password, candidate.password);
-      } catch {
-        isValid = false;
+
+      // Accounts created before the PBKDF2 switch hold bcrypt hashes, which
+      // cannot be verified inside the 1s V8 limit. The Node action
+      // (api.authNode.signIn) verifies them and upgrades the hash.
+      if (isLegacyBcryptHash(candidate.password)) {
+        sawLegacyHash = true;
+        continue;
       }
+
+      const isValid = await verifyPassword(args.password, candidate.password);
       if (isValid) {
-        matchedUserId = candidate._id;
-        break;
+        return candidate._id;
       }
     }
 
-    if (!matchedUserId) {
-      throw authError("INVALID_CREDENTIALS", "Incorrect email or password.");
+    if (sawLegacyHash) {
+      throw new ConvexError("LEGACY_PASSWORD");
     }
 
-    return matchedUserId;
+    throw new ConvexError("INVALID_CREDENTIALS");
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Internal halves used by the Node actions in convex/authNode.ts
+// ---------------------------------------------------------------------------
+
+export const getUserCredentialsByEmail = internalQuery({
+  args: { email: v.string() },
+  handler: async (ctx, args) => {
+    const users = await findUsersByEmail(ctx, args.email);
+    const user =
+      users.find(
+        (u) => typeof u.password === "string" && u.password.length > 0
+      ) ?? users[0];
+    if (!user) return null;
+
+    return {
+      _id: user._id,
+      password: user.password ?? null,
+      isAnonymous: user.isAnonymous ?? false,
+    };
+  },
+});
+
+export const createUserFromSignUp = internalMutation({
+  args: {
+    email: v.string(),
+    passwordHash: v.string(),
+    name: v.string(),
+    anonymousId: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<Id<"users">> => {
+    return await insertOrUpgradeUser(ctx, args);
+  },
+});
+
+/** Used by the Node sign-in to replace a legacy bcrypt hash after verifying it. */
+export const setPasswordHash = internalMutation({
+  args: {
+    userId: v.id("users"),
+    passwordHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.userId, { password: args.passwordHash });
   },
 });
 
