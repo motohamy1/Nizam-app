@@ -25,6 +25,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.motohamy.nizamapp",
+      "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.POST_NOTIFICATIONS",
@@ -85,16 +86,27 @@
       "expo-document-picker",
       "expo-asset",
       [
+        "react-native-notify-kit",
+        {
+          "android": {
+            "icons": [
+              {
+                "name": "ic_notification",
+                "path": "./assets/images/adaptive-icon-monochrome.png",
+                "type": "small"
+              }
+            ]
+          }
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {
             "enableProguardInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": false,
             "enableMinifyInReleaseBuilds": true,
-            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.** { *; }\n-keep class * extends androidx.startup.Initializer { <init>(); }\n-keep class io.invertase.notifee.** { *; }\n-keep class app.notifee.core.** { *; }\n-dontwarn io.invertase.notifee.**\n-dontwarn app.notifee.core.**",
-            "extraMavenRepos": [
-              "../../node_modules/@notifee/react-native/android/libs"
-            ]
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.** { *; }\n-keep class * extends androidx.startup.Initializer { <init>(); }\n-keep class io.invertase.notifee.** { *; }\n-keep class app.notifee.core.** { *; }\n-keep class app.notifee.core.InitProvider { *; }\n-keep class app.notifee.core.WarmupHelper { *; }\n-keepclassmembers class * { @org.greenrobot.eventbus.Subscribe <methods>; }\n-keep enum org.greenrobot.eventbus.ThreadMode { *; }\n-dontwarn io.invertase.notifee.**\n-dontwarn app.notifee.core.**"
           }
         }
       ]

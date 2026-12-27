@@ -53,7 +53,7 @@ export function getNotifee(): any | null {
   if (Platform.OS !== 'android') return null;
   if (cachedNotifee !== undefined) return cachedNotifee;
   try {
-    const mod = require('@notifee/react-native');
+    const mod = require('react-native-notify-kit');
     cachedNotifee = mod?.default ?? mod ?? null;
     cachedTypes = mod ?? null;
   } catch {
@@ -142,6 +142,7 @@ export async function displayActiveTimerNotifee(
       },
       android: {
         channelId: payload.channelId,
+        smallIcon: NOTIFEE_SMALL_ICON,
         color: NOTIFEE_BRAND_COLOR,
         ongoing: true,
         autoCancel: false,
@@ -213,6 +214,7 @@ export async function displayRichNotificationNotifee(
       data: payload.data,
       android: {
         channelId: payload.channelId,
+        smallIcon: NOTIFEE_SMALL_ICON,
         color: NOTIFEE_BRAND_COLOR,
         autoCancel: true,
         onlyAlertOnce: payload.onlyAlertOnce ?? true,

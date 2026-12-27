@@ -5,22 +5,15 @@ import { Doc, Id } from "./_generated/dataModel";
 import { taskStatusValidator } from "./schema";
 import { insertWithLocalId } from "./idempotency";
 import { insertPassiveActivityLog } from "./spongy";
-
-const MAX_TIMER_SEGMENTS = 64;
-type TimerSegment = { startedAt: number; endedAt?: number };
+import {
+  MAX_TIMER_SEGMENTS,
+  openSegment as domainOpenSegment,
+  closeSegment as domainCloseSegment,
+  type TimerSegment,
+} from "./timerDomain";
 
 function openSegment(prev: TimerSegment[] | undefined, now: number): TimerSegment[] {
-  const next: TimerSegment[] = Array.isArray(prev)
-    ? prev.map((s) => ({
-        startedAt: s.startedAt,
-        ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
-      }))
-    : [];
-  if (next.length > 0 && next[next.length - 1].endedAt === undefined) {
-    next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
-  }
-  next.push({ startedAt: now });
-  return next.slice(-MAX_TIMER_SEGMENTS);
+  return domainOpenSegment(prev, now).segments;
 }
 
 function closeSegment(
@@ -28,23 +21,7 @@ function closeSegment(
   fallbackStart: number | undefined,
   now: number
 ): TimerSegment[] {
-  const next: TimerSegment[] = Array.isArray(prev)
-    ? prev.map((s) => ({
-        startedAt: s.startedAt,
-        ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
-      }))
-    : [];
-  if (next.length > 0) {
-    const last = next[next.length - 1];
-    if (last.endedAt === undefined) {
-      last.endedAt = Math.max(last.startedAt, now);
-    }
-    return next.slice(-MAX_TIMER_SEGMENTS);
-  }
-  if (typeof fallbackStart === "number") {
-    return [{ startedAt: Math.min(fallbackStart, now), endedAt: now }];
-  }
-  return [];
+  return domainCloseSegment(prev, fallbackStart, now).segments;
 }
 
 
@@ -341,29 +318,40 @@ export const updateStatus = mutation({
     if (args.status === "done" && todo.status !== "done" && todo.userId) {
       try {
         const dayKey = todo.originDayKey || new Date(now).toISOString().slice(0, 10);
-        const durationMs = Math.max(
-          60000,
-          args.actualDurationMs ?? patch.actualDurationMs ?? todo.actualDurationMs ?? todo.timerDuration ?? 15 * 60000
+        const existingLinked = await ctx.db
+          .query("activityLogs")
+          .withIndex("by_user_dayKey", (q) =>
+            q.eq("userId", todo.userId!).eq("dayKey", dayKey)
+          )
+          .take(60);
+        const hasLinkedLog = existingLinked.some(
+          (l) => !l.isDeleted && l.linkedTodoId === todo._id
         );
-        const hasExactWindow =
-          typeof todo.timerFirstStartTime === "number" && todo.timerFirstStartTime < now;
-        await insertPassiveActivityLog(ctx, {
-          userId: todo.userId,
-          dayKey,
-          title: todo.text,
-          bucket: "planned_focus",
-          actor: "user",
-          startTime: hasExactWindow ? todo.timerFirstStartTime : undefined,
-          endTime: hasExactWindow ? now : undefined,
-          durationMs,
-          isFuzzyDuration: !hasExactWindow,
-          localId: `auto_todo_done_${todo._id}_${dayKey}`,
-          linkedTodoId: todo._id,
-          linkedGoalId: todo.goalId,
-          linkedCategoryId: todo.categoryId,
-          linkedSubCategoryId: todo.subCategoryId,
-          linkStatus: todo.goalId || todo.categoryId ? "explicit" : "none",
-        });
+        if (!hasLinkedLog) {
+          const durationMs = Math.max(
+            60000,
+            args.actualDurationMs ?? patch.actualDurationMs ?? todo.actualDurationMs ?? todo.timerDuration ?? 15 * 60000
+          );
+          const hasExactWindow =
+            typeof todo.timerFirstStartTime === "number" && todo.timerFirstStartTime < now;
+          await insertPassiveActivityLog(ctx, {
+            userId: todo.userId,
+            dayKey,
+            title: todo.text,
+            bucket: "planned_focus",
+            actor: "user",
+            startTime: hasExactWindow ? todo.timerFirstStartTime : undefined,
+            endTime: hasExactWindow ? now : undefined,
+            durationMs,
+            isFuzzyDuration: !hasExactWindow,
+            localId: `auto_todo_done_${todo._id}_${dayKey}`,
+            linkedTodoId: todo._id,
+            linkedGoalId: todo.goalId,
+            linkedCategoryId: todo.categoryId,
+            linkedSubCategoryId: todo.subCategoryId,
+            linkStatus: todo.goalId || todo.categoryId ? "explicit" : "none",
+          });
+        }
       } catch (e) {
         console.warn("Passive todo log skipped:", e);
       }

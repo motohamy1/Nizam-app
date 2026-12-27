@@ -575,6 +575,17 @@ export default defineSchema({
           targetTimeMs: v.optional(v.number()),
           undone: v.boolean(),
           canUndo: v.boolean(),
+          undoSnapshot: v.optional(v.string()),
+        })
+      )
+    ),
+    toolTrace: v.optional(
+      v.array(
+        v.object({
+          tool: v.string(),
+          ok: v.boolean(),
+          targetId: v.optional(v.string()),
+          summary: v.string(),
         })
       )
     ),

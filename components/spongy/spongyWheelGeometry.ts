@@ -50,6 +50,101 @@ export function polarPoint(
   return { x, y };
 }
 
+/**
+ * Builds a single closed SVG annular rounded-rectangle capsule path.
+ * - Guarantees zero self-intersection and zero broken triangles even for tiny
+ *   live slices (10s - 2m) via minimum arc length guard & clamped corner radii.
+ * - Supports flat inner seams (`roundStart=false` or `roundEnd=false`) so
+ *   adjacent slices of the same task (`work` -> `pause` -> `planned_remaining`)
+ *   join into ONE continuous smooth pill on the Nizamy wheel.
+ */
+export function buildRoundedArcCapsulePath(
+  cx: number,
+  cy: number,
+  rIn: number,
+  rOut: number,
+  startDeg: number,
+  endDeg: number,
+  cornerRadius: number,
+  roundStart: boolean,
+  roundEnd: boolean,
+  isArabic: boolean
+): string {
+  'worklet';
+  const spanDeg = startDeg - endDeg;
+  if (spanDeg <= 0.005 || rOut <= rIn + 0.5) return 'M 0 0';
+
+  const thick = rOut - rIn;
+  const rMid = (rIn + rOut) / 2;
+  const midArcPx = (spanDeg * Math.PI / 180) * rMid;
+  const innerArcPx = (spanDeg * Math.PI / 180) * rIn;
+
+  // Clamp corner radius safely so Bézier corners never cross or invert
+  const maxByThick = thick * 0.46;
+  const maxBySpan = innerArcPx * 0.46;
+  const effStartR = roundStart ? Math.max(0, Math.min(cornerRadius, maxByThick, maxBySpan)) : 0;
+  const effEndR = roundEnd ? Math.max(0, Math.min(cornerRadius, maxByThick, maxBySpan)) : 0;
+
+  const degPerRad = 180 / Math.PI;
+  const startOutDelta = (effStartR / rOut) * degPerRad;
+  const startInDelta = (effStartR / rIn) * degPerRad;
+  const endOutDelta = (effEndR / rOut) * degPerRad;
+  const endInDelta = (effEndR / rIn) * degPerRad;
+
+  const outStartDeg = Math.max(endDeg, startDeg - startOutDelta);
+  const outEndDeg = Math.min(outStartDeg, endDeg + endOutDelta);
+  const inEndDeg = Math.max(endDeg, Math.min(startDeg, endDeg + endInDelta));
+  const inStartDeg = Math.max(inEndDeg, startDeg - startInDelta);
+
+  const sweepOuter = isArabic ? 1 : 0;
+  const sweepInner = isArabic ? 0 : 1;
+  const largeOuter = outStartDeg - outEndDeg > 180 ? 1 : 0;
+  const largeInner = inStartDeg - inEndDeg > 180 ? 1 : 0;
+
+  // Key control & anchor points around the annular rectangle
+  const pOutStart = polarPoint(cx, cy, rOut, outStartDeg, isArabic);
+  const pOutEnd = polarPoint(cx, cy, rOut, outEndDeg, isArabic);
+  const pOutEndCorner = polarPoint(cx, cy, rOut, endDeg, isArabic);
+  const pEndCapOut = polarPoint(cx, cy, rOut - effEndR, endDeg, isArabic);
+  const pEndCapIn = polarPoint(cx, cy, rIn + effEndR, endDeg, isArabic);
+  const pInEndCorner = polarPoint(cx, cy, rIn, endDeg, isArabic);
+  const pInEnd = polarPoint(cx, cy, rIn, inEndDeg, isArabic);
+  const pInStart = polarPoint(cx, cy, rIn, inStartDeg, isArabic);
+  const pInStartCorner = polarPoint(cx, cy, rIn, startDeg, isArabic);
+  const pStartCapIn = polarPoint(cx, cy, rIn + effStartR, startDeg, isArabic);
+  const pStartCapOut = polarPoint(cx, cy, rOut - effStartR, startDeg, isArabic);
+  const pOutStartCorner = polarPoint(cx, cy, rOut, startDeg, isArabic);
+
+  if (midArcPx < 0.01) return 'M 0 0';
+
+  let d = `M ${pOutStart.x.toFixed(2)} ${pOutStart.y.toFixed(2)}`;
+  // Outer arc from start -> end
+  if (outStartDeg - outEndDeg > 0.005) {
+    d += ` A ${rOut.toFixed(2)} ${rOut.toFixed(2)} 0 ${largeOuter} ${sweepOuter} ${pOutEnd.x.toFixed(2)} ${pOutEnd.y.toFixed(2)}`;
+  }
+  // End outer corner + end radial cap + end inner corner
+  if (effEndR > 0.05) {
+    d += ` Q ${pOutEndCorner.x.toFixed(2)} ${pOutEndCorner.y.toFixed(2)} ${pEndCapOut.x.toFixed(2)} ${pEndCapOut.y.toFixed(2)}`;
+  }
+  d += ` L ${pEndCapIn.x.toFixed(2)} ${pEndCapIn.y.toFixed(2)}`;
+  if (effEndR > 0.05) {
+    d += ` Q ${pInEndCorner.x.toFixed(2)} ${pInEndCorner.y.toFixed(2)} ${pInEnd.x.toFixed(2)} ${pInEnd.y.toFixed(2)}`;
+  }
+  // Inner arc from end -> start
+  if (inStartDeg - inEndDeg > 0.005) {
+    d += ` A ${rIn.toFixed(2)} ${rIn.toFixed(2)} 0 ${largeInner} ${sweepInner} ${pInStart.x.toFixed(2)} ${pInStart.y.toFixed(2)}`;
+  }
+  // Start inner corner + start radial cap + start outer corner
+  if (effStartR > 0.05) {
+    d += ` Q ${pInStartCorner.x.toFixed(2)} ${pInStartCorner.y.toFixed(2)} ${pStartCapIn.x.toFixed(2)} ${pStartCapIn.y.toFixed(2)}`;
+  }
+  d += ` L ${pStartCapOut.x.toFixed(2)} ${pStartCapOut.y.toFixed(2)}`;
+  if (effStartR > 0.05) {
+    d += ` Q ${pOutStartCorner.x.toFixed(2)} ${pOutStartCorner.y.toFixed(2)} ${pOutStart.x.toFixed(2)} ${pOutStart.y.toFixed(2)}`;
+  }
+  return `${d} Z`;
+}
+
 export function computeWheelGeometry(
   width: number,
   height: number,

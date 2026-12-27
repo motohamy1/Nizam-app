@@ -65,6 +65,8 @@ export interface WheelRailSegment {
   lane: number;
   laneCount: number;
   taskId?: string;
+  roundStart?: boolean;
+  roundEnd?: boolean;
 }
 
 export type WheelActionMarkerKind =
@@ -1043,10 +1045,15 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
 
     let segIdx = 0;
     for (const group of model.groups) {
-      for (const slice of group.slices) {
-        const startHp = Math.max(0, tsToHourPos(slice.startMs));
-        const endHp = Math.min(maxHourPos, tsToHourPos(slice.endMs));
-        if (endHp <= startHp + 0.002) continue;
+      const validSlices = group.slices
+        .map((slice) => ({
+          slice,
+          startHp: Math.max(0, tsToHourPos(slice.startMs)),
+          endHp: Math.min(maxHourPos, tsToHourPos(slice.endMs)),
+        }))
+        .filter((x) => x.endHp > x.startHp + 0.002);
+
+      validSlices.forEach(({ slice, startHp, endHp }, vIdx) => {
         let state: Exclude<WheelRailState, 'idle'>;
         if (slice.kind === 'work') {
           state = isRunning || isPaused ? 'focus_live' : 'focus';
@@ -1064,8 +1071,10 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
           lane: laneInfo.lane,
           laneCount: laneInfo.laneCount,
           taskId: tid,
+          roundStart: vIdx === 0,
+          roundEnd: vIdx === validSlices.length - 1,
         });
-      }
+      });
     }
 
     // Build visible slot card for each active, paused, or scheduled countdown task
@@ -1298,6 +1307,8 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
           bots: best.bots,
           lane: 0,
           laneCount: 1,
+          roundStart: true,
+          roundEnd: true,
         });
         lastBotsKey = botsKey;
       }

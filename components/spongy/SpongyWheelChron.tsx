@@ -30,7 +30,11 @@ import useTheme from '@/hooks/useTheme';
 import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import type { CrewBotKey } from './FreeCrewDock';
 import { MONO_FONT, getSpongyPalette, type SpongyPalette } from './spongyTheme';
-import { polarPoint, type WheelGeometry } from './spongyWheelGeometry';
+import {
+  buildRoundedArcCapsulePath,
+  polarPoint,
+  type WheelGeometry,
+} from './spongyWheelGeometry';
 import type {
   WheelActionMarker,
   WheelChronSlot,
@@ -159,20 +163,6 @@ function buildRailArcPath(
   const largeArc = startDeg - endDeg > 180 ? 1 : 0;
   const sweep = isArabic ? 1 : 0;
   return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${largeArc} ${sweep} ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
-}
-
-function buildRadialCapPath(
-  cx: number,
-  cy: number,
-  rInner: number,
-  rOuter: number,
-  deg: number,
-  isArabic: boolean
-): string {
-  'worklet';
-  const p1 = polarPoint(cx, cy, rInner, deg, isArabic);
-  const p2 = polarPoint(cx, cy, rOuter, deg, isArabic);
-  return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} L ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
 }
 
 function formatLiveClock(ms: number): string {
@@ -613,119 +603,126 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
         : laneW / 2 + laneGap / 2
       : 0;
     const barWidth = isDual ? laneW : spec.thickness * railScale;
-    const lineWidth = Math.max(4, barWidth * 0.5);
-    const borderStroke = isDual ? 1.5 : 1.9;
-    const halfSpan = barWidth / 2 - borderStroke / 2;
+    const halfBar = barWidth / 2;
+    const cornerRadius = isDual ? 4.5 : 6;
+    const lineWidth = Math.max(4, barWidth * 0.44);
+    const borderStroke = isDual ? 1.5 : 1.8;
+    const MIN_CAPSULE_ARC_PX = 8;
+    const baseRoundStart = segment.roundStart !== false;
+    const baseRoundEnd = segment.roundEnd !== false;
+
+    const resolveCapsuleRange = (posVal: number, r: number) => {
+      'worklet';
+      const startDegRaw = focalDeg - (segment.startHourPos - posVal) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - posVal) * stepDeg;
+      const rawSpanDeg = startDegRaw - endDegRaw;
+      const rawArcPx = (rawSpanDeg * Math.PI / 180) * r;
+
+      let sDeg = startDegRaw;
+      let eDeg = endDegRaw;
+      // Minimum visual pill guard: prevent ultra-short live slices (e.g. 10s-2m)
+      // from collapsing into a sharp jagged triangle/shard
+      if (rawSpanDeg > 0 && rawArcPx < MIN_CAPSULE_ARC_PX && baseRoundStart && baseRoundEnd) {
+        const minDeg = (MIN_CAPSULE_ARC_PX / r) * (180 / Math.PI);
+        const mid = (startDegRaw + endDegRaw) / 2;
+        sDeg = mid + minDeg / 2;
+        eDeg = mid - minDeg / 2;
+      }
+
+      const clippedStart = sDeg > maxVisibleDeg;
+      const clippedEnd = eDeg < minVisibleDeg;
+      const clampedStartDeg = Math.min(maxVisibleDeg, sDeg);
+      const clampedEndDeg = Math.max(minVisibleDeg, eDeg);
+      return {
+        clampedStartDeg,
+        clampedEndDeg,
+        effRoundStart: baseRoundStart && !clippedStart,
+        effRoundEnd: baseRoundEnd && !clippedEnd,
+        arcPx: ((clampedStartDeg - clampedEndDeg) * Math.PI / 180) * r,
+      };
+    };
 
     const glowProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (clampedStartDeg - clampedEndDeg <= 0.02) {
-        return { d: 'M 0 0', strokeOpacity: 0 };
-      }
       const r = rProgressRail + laneOffset + radialPulse.value;
-      const pulseBoost = isLive ? livePulse.value * 0.16 : 0;
+      const range = resolveCapsuleRange(position.value, r);
+      if (range.clampedStartDeg - range.clampedEndDeg <= 0.01) {
+        return { d: 'M 0 0', fillOpacity: 0 };
+      }
+      const glowPad = isDual ? 2.5 : 4;
+      const pulseBoost = isLive ? livePulse.value * 0.14 : 0;
       return {
-        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
-        strokeOpacity: Math.min(1, (spec.glowOpacity + pulseBoost) * dimFactor),
+        d: buildRoundedArcCapsulePath(
+          cx,
+          cy,
+          r - halfBar - glowPad,
+          r + halfBar + glowPad,
+          range.clampedStartDeg,
+          range.clampedEndDeg,
+          cornerRadius + glowPad * 0.6,
+          range.effRoundStart,
+          range.effRoundEnd,
+          isArabic
+        ),
+        fillOpacity: Math.min(1, (spec.glowOpacity + pulseBoost) * 0.65 * dimFactor),
       };
     });
 
     const barProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (clampedStartDeg - clampedEndDeg <= 0.02) {
-        return { d: 'M 0 0', strokeOpacity: 0 };
-      }
       const r = rProgressRail + laneOffset + radialPulse.value;
+      const range = resolveCapsuleRange(position.value, r);
+      if (range.clampedStartDeg - range.clampedEndDeg <= 0.01) {
+        return { d: 'M 0 0', fillOpacity: 0, strokeOpacity: 0 };
+      }
+      const inset = isHollowPlanned ? borderStroke / 2 : 0;
+      const d = buildRoundedArcCapsulePath(
+        cx,
+        cy,
+        r - halfBar + inset,
+        r + halfBar - inset,
+        range.clampedStartDeg,
+        range.clampedEndDeg,
+        Math.max(2, cornerRadius - inset * 0.5),
+        range.effRoundStart,
+        range.effRoundEnd,
+        isArabic
+      );
       if (isHollowPlanned) {
         return {
-          d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
-          strokeOpacity: 0.07 * dimFactor,
+          d,
+          fillOpacity: 0.08 * dimFactor,
+          strokeOpacity: 0.92 * dimFactor,
         };
       }
       const pulseBoost = isLive ? livePulse.value * 0.1 : 0;
       return {
-        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
-        strokeOpacity: Math.min(1, (spec.baseOpacity + pulseBoost) * dimFactor),
+        d,
+        fillOpacity: Math.min(1, (spec.baseOpacity + pulseBoost) * dimFactor),
+        strokeOpacity: 0,
       };
     });
 
     const lineProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (clampedStartDeg - clampedEndDeg <= 0.02) {
+      const r = rProgressRail + laneOffset + radialPulse.value;
+      const range = resolveCapsuleRange(position.value, r);
+      // Skip inner dash texture on very short pills so dashes never poke past rounded corners
+      if (isHollowPlanned || range.arcPx < 18) {
         return { d: 'M 0 0', strokeOpacity: 0, strokeDashoffset: 0 };
       }
-      const r = rProgressRail + laneOffset + radialPulse.value;
+      const padDegStart = range.effRoundStart ? ((cornerRadius + 2) / r) * (180 / Math.PI) : 0;
+      const padDegEnd = range.effRoundEnd ? ((cornerRadius + 2) / r) * (180 / Math.PI) : 0;
+      const ls = range.clampedStartDeg - padDegStart;
+      const le = range.clampedEndDeg + padDegEnd;
+      if (ls - le <= 0.05) {
+        return { d: 'M 0 0', strokeOpacity: 0, strokeDashoffset: 0 };
+      }
       const hourArcPx = ((stepDeg * Math.PI) / 180) * r;
-      const clampedStartHourPos = position.value - (clampedStartDeg - focalDeg) / stepDeg;
+      const clampedStartHourPos = position.value - (ls - focalDeg) / stepDeg;
       const rawOffset = (clampedStartHourPos * hourArcPx) % RAIL_LINE_PERIOD;
       const dashOffset = rawOffset < 0 ? rawOffset + RAIL_LINE_PERIOD : rawOffset;
       return {
-        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
+        d: buildRailArcPath(cx, cy, r, ls, le, isArabic),
         strokeOpacity: Math.min(1, spec.lineOpacity * dimFactor),
         strokeDashoffset: dashOffset,
-      };
-    });
-
-    // Dedicated hollow-capsule borders (outer + inner arc + start/end caps)
-    const outerEdgeProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
-        return { d: 'M 0 0', strokeOpacity: 0 };
-      }
-      const r = rProgressRail + laneOffset + halfSpan + radialPulse.value;
-      return {
-        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
-        strokeOpacity: 0.92 * dimFactor,
-      };
-    });
-
-    const innerEdgeProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
-        return { d: 'M 0 0', strokeOpacity: 0 };
-      }
-      const r = rProgressRail + laneOffset - halfSpan + radialPulse.value;
-      return {
-        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
-        strokeOpacity: 0.92 * dimFactor,
-      };
-    });
-
-    const capsProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
-      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
-      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
-      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
-        return { d: 'M 0 0', strokeOpacity: 0 };
-      }
-      const rIn = rProgressRail + laneOffset - halfSpan + radialPulse.value;
-      const rOut = rProgressRail + laneOffset + halfSpan + radialPulse.value;
-      let path = '';
-      if (startDegRaw <= maxVisibleDeg && startDegRaw >= minVisibleDeg) {
-        path += buildRadialCapPath(cx, cy, rIn, rOut, startDegRaw, isArabic);
-      }
-      if (endDegRaw <= maxVisibleDeg && endDegRaw >= minVisibleDeg) {
-        path += (path ? ' ' : '') + buildRadialCapPath(cx, cy, rIn, rOut, endDegRaw, isArabic);
-      }
-      return {
-        d: path || 'M 0 0',
-        strokeOpacity: path ? 0.92 * dimFactor : 0,
       };
     });
 
@@ -734,44 +731,18 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
         {spec.hasGlow && !isHollowPlanned && !isPausedGap && (
           <AnimatedPath
             animatedProps={glowProps}
-            fill="none"
-            stroke={`url(#${glowGradId})`}
-            strokeWidth={barWidth + (isDual ? 4 : 7)}
-            strokeLinecap="butt"
+            fill={`url(#${glowGradId})`}
+            stroke="none"
           />
         )}
         <AnimatedPath
           animatedProps={barProps}
-          fill="none"
-          stroke={`url(#${barGradId})`}
-          strokeWidth={barWidth}
-          strokeLinecap="butt"
+          fill={`url(#${barGradId})`}
+          stroke={isHollowPlanned ? `url(#${barGradId})` : 'none'}
+          strokeWidth={isHollowPlanned ? borderStroke : 0}
+          strokeLinejoin="round"
         />
-        {isHollowPlanned ? (
-          <>
-            <AnimatedPath
-              animatedProps={outerEdgeProps}
-              fill="none"
-              stroke={`url(#${barGradId})`}
-              strokeWidth={borderStroke}
-              strokeLinecap="butt"
-            />
-            <AnimatedPath
-              animatedProps={innerEdgeProps}
-              fill="none"
-              stroke={`url(#${barGradId})`}
-              strokeWidth={borderStroke}
-              strokeLinecap="butt"
-            />
-            <AnimatedPath
-              animatedProps={capsProps}
-              fill="none"
-              stroke={`url(#${barGradId})`}
-              strokeWidth={borderStroke}
-              strokeLinecap="butt"
-            />
-          </>
-        ) : (
+        {!isHollowPlanned && (
           <AnimatedPath
             animatedProps={lineProps}
             fill="none"
@@ -1481,10 +1452,12 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
             onPress={onPress}
           />
         )}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.anchorPin, { backgroundColor: pinColor }, pinStyle]}
-        />
+        {!slot.isNow && (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.anchorPin, { backgroundColor: pinColor }, pinStyle]}
+          />
+        )}
         <Animated.View
           style={[
             styles.tokenWrap,

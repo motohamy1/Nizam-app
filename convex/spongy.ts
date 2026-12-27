@@ -592,6 +592,7 @@ async function activateActivityLogHelper(
     timerDirection: direction,
     timerStartTime: startTs,
     timerFirstStartTime: startTs,
+    timerSegments: [{ startedAt: startTs }],
     projectId: log.linkedProjectId,
     categoryId: log.linkedCategoryId,
     subCategoryId: log.linkedSubCategoryId,
@@ -717,6 +718,38 @@ async function undoReceiptItemHelper(
 
   const item = msg.receiptItems.find((r) => r.id === receiptItemId);
   if (!item || item.undone || !item.canUndo) return { success: false };
+
+  if (item.undoSnapshot) {
+    try {
+      const snap = JSON.parse(item.undoSnapshot) as {
+        table?: string;
+        id?: string;
+        patch?: Record<string, any>;
+        deleteLogId?: string;
+      };
+      if (snap.deleteLogId) {
+        const lid = ctx.db.normalizeId("activityLogs", snap.deleteLogId);
+        if (lid) await ctx.db.patch(lid, { isDeleted: true });
+      }
+      if (snap.table && snap.id && snap.patch) {
+        const cleanPatch: Record<string, any> = {};
+        for (const [k, v] of Object.entries(snap.patch)) {
+          cleanPatch[k] = v === null ? undefined : v;
+        }
+        const docId = ctx.db.normalizeId(snap.table as any, snap.id);
+        if (docId) {
+          await ctx.db.patch(docId, cleanPatch);
+        }
+      }
+      const updated = msg.receiptItems.map((r) =>
+        r.id === receiptItemId ? { ...r, undone: true } : r
+      );
+      await ctx.db.patch(msg._id, { receiptItems: updated });
+      return { success: true, summary: item.summary };
+    } catch (e) {
+      console.warn("undoSnapshot rollback warning:", e);
+    }
+  }
 
   if (item.targetId) {
     try {
@@ -1771,7 +1804,15 @@ export const getDayContextInternal = internalQuery({
         ? {
             recentMessages: recentMsgs.reverse().map((m) => ({
               role: m.role,
-              text: (m.transcript || m.text || "").slice(0, 200),
+              text: (m.transcript || m.text || "").slice(0, 400),
+              ...(m.toolTrace?.length ? { toolTrace: m.toolTrace } : {}),
+              ...(m.receiptItems?.length
+                ? {
+                    receipts: m.receiptItems
+                      .filter((r) => !r.undone)
+                      .map((r) => ({ kind: r.kind, summary: r.summary, targetId: r.targetId })),
+                  }
+                : {}),
             })),
           }
         : {}),
@@ -2621,6 +2662,16 @@ export const undoReceiptItem = mutation({
   handler: async (ctx, args) => {
     const res = await undoReceiptItemHelper(ctx, args.messageId, args.receiptItemId);
     return { success: res.success };
+  },
+});
+
+export const undoReceiptItemInternal = internalMutation({
+  args: {
+    messageId: v.id("spongyMessages"),
+    receiptItemId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    return await undoReceiptItemHelper(ctx, args.messageId, args.receiptItemId);
   },
 });
 

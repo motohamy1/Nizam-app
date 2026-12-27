@@ -473,6 +473,56 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           return;
         }
         if (isCountUp) {
+          if (model.groups.length > 1) {
+            model.groups.forEach((group) => {
+              const gOffsetRaw = offsetInWindowFromTimestamp(
+                group.startMs,
+                effectiveWindowStartMs,
+                totalMinutes
+              );
+              const gOffset = gOffsetRaw ?? (anchorAllOnTimeline ? 0 : offset);
+              if (gOffset === null) return;
+              const gStartDt = new Date(
+                gOffset === 0 && group.startMs < effectiveWindowStartMs
+                  ? effectiveWindowStartMs
+                  : group.startMs
+              );
+              const gDurMin = Math.max(15, (group.endMs - group.startMs) / 60000);
+              const partSuffix = ` (${group.partIndex + 1}/${group.totalParts})`;
+              const pauseNote =
+                group.pausedBeforeMs && group.pausedBeforeMs > 0
+                  ? isArabic
+                    ? `متوقف ${formatDurationCompact(group.pausedBeforeMs, true)}`
+                    : `Paused ${formatDurationCompact(group.pausedBeforeMs, false)}`
+                  : undefined;
+
+              scheduledItems.push({
+                id: `${todo._id}__p${group.partIndex}`,
+                source: 'todo',
+                rawItem: todo,
+                title: `${todo.text || 'Untitled Task'}${partSuffix}`,
+                subtitle: pauseNote || todo.description || (todo.location ? `📍 ${todo.location}` : undefined),
+                kind,
+                timeHour: gStartDt.getHours(),
+                timeMinute: gStartDt.getMinutes(),
+                durationMinutes: gDurMin,
+                startOffsetMin: gOffset,
+                isCompleted: todo.status === 'done',
+                startTimeMs: group.startMs,
+                endTimeMs: group.endMs,
+                expectedEndMs: model.expectedEndMs,
+                hasDuration: true,
+                isPoint: false,
+                isCountUp: true,
+                color: todo.status === 'done' ? '#10B981' : KIND_CONFIG[kind]?.defaultColor || colors.primary,
+                location: todo.location,
+                meetingLink: todo.meetingLink,
+                timelineModel: model,
+                timelineGroup: group,
+              });
+            });
+            return;
+          }
           const elapsedMin = model.workedMs / 60000;
           const duration = anchorAllOnTimeline ? elapsedMin : Math.max(15, Math.round(elapsedMin || 30));
           const isPoint = anchorAllOnTimeline && elapsedMin < 20;
