@@ -1,63 +1,57 @@
 import * as TaskManager from 'expo-task-manager';
-import { ConvexHttpClient } from 'convex/browser';
-import { api } from '../convex/_generated/api';
-import { Notifications, TIMER_ACTIONS, TimerNotificationData } from './notifications';
-import { Id } from '../convex/_generated/dataModel';
+import { Platform } from 'react-native';
+import { Notifications, type TimerNotificationData } from './notifications';
+import { executeNotificationAction } from './notificationActions';
+import { getNotifee, getNotifeeTypes } from './notifeeBridge';
 
 export const BACKGROUND_NOTIFICATION_TASK = 'BACKGROUND_NOTIFICATION_TASK';
 
-// Initialize Convex client for background execution
-const convexUrl = process.env.EXPO_PUBLIC_CONVEX_URL || "https://dummy-fallback.convex.cloud";
-const convex = new ConvexHttpClient(convexUrl);
-
 TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data, error }) => {
-  if (error) {
-    console.error('Background task error:', error);
+  if (error || !data) return;
+
+  const notificationData = data as any;
+  const actionIdentifier = String(notificationData.actionIdentifier || '');
+  const contentData = (notificationData.notification?.request?.content?.data ||
+    {}) as Partial<TimerNotificationData>;
+  const notificationId = notificationData.notification?.request?.identifier as string | undefined;
+
+  if (!actionIdentifier || actionIdentifier === Notifications?.DEFAULT_ACTION_IDENTIFIER) {
     return;
   }
-  
-  if (data) {
-    const notificationData = data as any;
-    const actionIdentifier = notificationData.actionIdentifier;
-    const actionData = notificationData.notification?.request?.content?.data as TimerNotificationData;
 
-    if (!actionData?.taskId) {
-      if (Notifications && notificationData.notification?.request?.identifier) {
-        await Notifications.dismissNotificationAsync(notificationData.notification.request.identifier);
-      }
-      return;
-    }
-
-    try {
-      const taskId = actionData.taskId as Id<"todos">;
-
-      // A temp id means the task was created offline and never synced; there
-      // is nothing to act on server-side.
-      if (typeof taskId !== 'string' || taskId.startsWith('temp_')) {
-        if (Notifications && notificationData.notification?.request?.identifier) {
-          await Notifications.dismissNotificationAsync(notificationData.notification.request.identifier);
-        }
-        return;
-      }
-      
-      // Verify if task still exists
-      const task = await convex.query(api.todos.getById, { id: taskId });
-      if (!task) {
-        if (Notifications) await Notifications.dismissNotificationAsync(notificationData.notification.request.identifier);
-        return;
-      }
-
-      if (actionIdentifier === TIMER_ACTIONS.PAUSE) {
-        await convex.mutation(api.todos.pauseTimer, { id: taskId });
-      } else if (actionIdentifier === TIMER_ACTIONS.RESUME) {
-        await convex.mutation(api.todos.startTimer, { id: taskId });
-      } else if (actionIdentifier === TIMER_ACTIONS.RESET) {
-        await convex.mutation(api.todos.updateStatus, { id: taskId, status: 'not_started' });
-      }
-      
-      if (Notifications) await Notifications.dismissNotificationAsync(notificationData.notification.request.identifier);
-    } catch (e) {
-      console.error('Failed to handle notification action:', e);
-    }
-  }
+  await executeNotificationAction({
+    actionId: actionIdentifier,
+    notificationId,
+    data: contentData,
+  });
 });
+
+// Register Notifee Android background event handler in global scope so
+// Chronometer Pause / Resume / Done / +5m and Reminder Snooze buttons work
+// even when the app process is backgrounded or killed.
+if (Platform.OS === 'android') {
+  const notifee = getNotifee();
+  const types = getNotifeeTypes();
+  if (notifee?.onBackgroundEvent && types?.EventType) {
+    notifee.onBackgroundEvent(async ({ type, detail }: any) => {
+      const actionId = detail?.pressAction?.id;
+      const notification = detail?.notification;
+      const notificationId = notification?.id as string | undefined;
+      const data = (notification?.data || {}) as Partial<TimerNotificationData>;
+
+      if (type === types.EventType.ACTION_PRESS && actionId) {
+        await executeNotificationAction({
+          actionId: String(actionId),
+          notificationId,
+          data,
+        });
+      } else if (type === types.EventType.DISMISSED) {
+        await executeNotificationAction({
+          actionId: 'dismiss',
+          notificationId,
+          data,
+        });
+      }
+    });
+  }
+}

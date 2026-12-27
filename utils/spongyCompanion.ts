@@ -1,6 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Notifications } from './notifications';
-import { Platform } from 'react-native';
 
 const COMPANION_NOTIF_ID = 'spongy-persistent-companion';
 const NUDGE_COUNT_KEY = 'spongy_nudge_count_v1';
@@ -17,65 +16,20 @@ export type CompanionState =
       autoCompleted?: boolean;
     };
 
+/**
+ * Legacy persistent "Voice Log" companion notification was retired because it
+ * fired unsolicited trigger:null alerts on every Convex snapshot update without
+ * a channelId or real action buttons. Live running timers now flow exclusively
+ * through the unified NotificationOrchestrator (Notifee Chronometer / iOS Live Activity).
+ */
 export async function syncSpongyCompanion(
-  state: CompanionState,
-  options: { enabled: boolean; isArabic: boolean; isDayOff?: boolean }
+  _state: CompanionState,
+  _options: { enabled: boolean; isArabic: boolean; isDayOff?: boolean }
 ) {
-  if (!Notifications) return;
-
-  if (!options.enabled || options.isDayOff) {
-    try {
-      if (Notifications.dismissNotificationAsync) {
-        await Notifications.dismissNotificationAsync(COMPANION_NOTIF_ID);
-      }
-    } catch {}
-    return;
-  }
-
-  let title = '';
-  let body = '';
-  const isAr = options.isArabic;
-
-  if (state.phase === 'pre_start') {
-    title = isAr ? 'سبونجي جاهز' : 'Spongy · Ready when you are';
-    body = isAr
-      ? 'ابدأ يومك · إجازة · ملاحظة صوتية'
-      : 'Start My Day · Day Off · Voice Note';
-  } else if (state.phase === 'idle') {
-    title = isAr
-      ? `تركيز اليوم: ${state.focusMinutes} د`
-      : `Today: ${state.focusMinutes}m focus`;
-    body = isAr ? 'تسجيل صوتي · بدء تركيز' : 'Voice Log · Start Focus';
-  } else {
-    title = state.autoCompleted
-      ? isAr
-        ? `${state.title} · انتهى المؤقت`
-        : `${state.title} · Timer ended`
-      : `${state.title} · ${state.elapsedLabel}`;
-    body = state.autoCompleted
-      ? isAr
-        ? 'اضغط + لازلت أعمل أو تم'
-        : '+ Still Working · Done · Voice Update'
-      : isAr
-      ? 'إيقاف مؤقت · تم · تحديث صوتي'
-      : 'Pause · Done · Voice Update';
-  }
-
+  if (!Notifications?.dismissNotificationAsync) return;
   try {
-    await Notifications.scheduleNotificationAsync({
-      identifier: COMPANION_NOTIF_ID,
-      content: {
-        title,
-        body,
-        sticky: Platform.OS === 'android',
-        priority: Notifications.AndroidNotificationPriority?.LOW,
-        data: { source: 'spongy_companion', phase: state.phase, dayKey: state.dayKey },
-      },
-      trigger: null,
-    });
-  } catch (e) {
-    console.warn('syncSpongyCompanion skipped:', e);
-  }
+    await Notifications.dismissNotificationAsync(COMPANION_NOTIF_ID);
+  } catch {}
 }
 
 export async function canSendProactiveNudge(

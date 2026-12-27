@@ -10,6 +10,7 @@ export interface WheelGeometry {
   cy: number;
   rTicks: number;
   rProgressRail: number;
+  rActionOrbit: number;
   rLabels: number;
   rTokens: number;
   focalDeg: number;
@@ -85,12 +86,14 @@ export function computeWheelGeometry(
 
   const rTicks = Math.round(540 * scale);
   const rProgressRail = rTicks + Math.round(25 * scale);
+  const rActionOrbit = rProgressRail + Math.round(24 * scale);
   const rLabels = rTicks - Math.round(50 * scale);
   const rTokens = rLabels - Math.round(66 * scale);
 
   const isCompactH = safeH < 720;
-  const focalDeg = isCompactH ? 14 : 18;
-  const stepDeg = isCompactH ? 12.5 : 12;
+  const focalDeg = isCompactH ? 15 : 19;
+  // True continuous chronometer scale: degrees per REAL hour.
+  const stepDeg = isCompactH ? 21 : 23;
 
   const minVisibleDeg = -16;
   const fadeStartLowDeg = 2;
@@ -124,6 +127,7 @@ export function computeWheelGeometry(
     cy,
     rTicks,
     rProgressRail,
+    rActionOrbit,
     rLabels,
     rTokens,
     focalDeg,

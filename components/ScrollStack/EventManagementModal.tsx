@@ -69,7 +69,7 @@ export const EventManagementModal: React.FC<EventManagementModalProps> = ({
   const isDarkMode = true;
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const formScrollRef = useRef<ScrollViewInstance>(null);
 
   const focusScroll = (input: any) => {

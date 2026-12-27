@@ -587,7 +587,6 @@ async function activateActivityLogHelper(
     type: "task",
     status: "in_progress",
     date: startTs,
-    dueDate: startTs,
     originDayKey: args.dayKey || log.dayKey,
     timerDuration: durationMs,
     timerDirection: direction,
@@ -1017,7 +1016,7 @@ export const getStreakRhythm = query({
 
     const plannedRestDay = memories.find((m) => m.kind === "rest_day")?.value || "";
     const companionEnabledMem = memories.find((m) => m.key === "companion_enabled");
-    const companionEnabled = companionEnabledMem ? companionEnabledMem.value !== "false" : true;
+    const companionEnabled = companionEnabledMem ? companionEnabledMem.value === "true" : false;
 
     return {
       rhythm,
@@ -2304,6 +2303,30 @@ export const reconcileOvertimeBridge = mutation({
     }
 
     return { success: true, netOvertimeMs, breakMs };
+  },
+});
+
+/**
+ * Confirms an auto-completed task as truly done. Keeps the task completed but
+ * clears `autoCompletedAt` so it leaves the Flexible Catch-Up queue.
+ */
+export const confirmAutoCompleted = mutation({
+  args: {
+    userId: v.union(v.id("users"), v.string()),
+    todoId: v.id("todos"),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const todo = await ctx.db.get(args.todoId);
+    if (!todo) return { success: false };
+    const now = args.nowMs ?? Date.now();
+    await ctx.db.patch(todo._id, {
+      status: "done",
+      isCompleted: true,
+      completedAt: todo.completedAt ?? now,
+      autoCompletedAt: undefined,
+    });
+    return { success: true };
   },
 });
 

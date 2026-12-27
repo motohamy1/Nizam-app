@@ -22,6 +22,20 @@ export default defineSchema({
     language: v.optional(v.string()), // "en", "ar"
     notificationsEnabled: v.optional(v.boolean()),
     notificationSound: v.optional(v.string()),
+    notificationPreferences: v.optional(
+      v.object({
+        timers: v.optional(v.boolean()),
+        reminders: v.optional(v.boolean()),
+        dailyNudges: v.optional(v.boolean()),
+        streakRescue: v.optional(v.boolean()),
+        prayerQuietMode: v.optional(v.boolean()),
+        quietHoursStart: v.optional(v.number()),
+        quietHoursEnd: v.optional(v.number()),
+      })
+    ),
+    lastActiveAt: v.optional(v.number()),
+    timezoneOffsetMins: v.optional(v.number()),
+    timezone: v.optional(v.string()),
     profilePictureUrl: v.optional(v.string()),
     profilePictureId: v.optional(v.id("_storage")),
     dayStartMinutes: v.optional(v.number()),
@@ -39,6 +53,15 @@ export default defineSchema({
     timerStartTime: v.optional(v.number()), 
     timerFirstStartTime: v.optional(v.number()), 
     timeLeftAtPause: v.optional(v.number()), 
+    timerPausedAt: v.optional(v.number()),
+    timerSegments: v.optional(
+      v.array(
+        v.object({
+          startedAt: v.number(),
+          endedAt: v.optional(v.number()),
+        })
+      )
+    ),
     dueDate: v.optional(v.number()), 
     projectId: v.optional(v.string()), 
     categoryId: v.optional(v.id("projectCategories")),
@@ -96,6 +119,8 @@ export default defineSchema({
       )
     ),
   }).index("by_user", ["userId"])
+    .index("by_user_type", ["userId", "type"])
+    .index("by_user_status", ["userId", "status"])
     .index("by_parent", ["parentId"])
     .index("by_goal", ["goalId"])
     .index("by_category", ["categoryId"])
@@ -163,6 +188,7 @@ export default defineSchema({
     isCompleted: v.boolean(),
     localId: v.optional(v.string()),
   }).index("by_user", ["userId"])
+    .index("by_project", ["projectId"])
     .index("by_local_id", ["localId"]),
 
   taskChecklists: defineTable({
@@ -577,4 +603,37 @@ export default defineSchema({
     .index("by_user_dayKey", ["userId", "dayKey"])
     .index("by_user", ["userId"])
     .index("by_local_id", ["localId"]),
+
+  pushTokens: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    token: v.string(),
+    platform: v.string(), // "ios" | "android" | "web"
+    deviceName: v.optional(v.string()),
+    timezoneOffsetMins: v.optional(v.number()),
+    timezone: v.optional(v.string()),
+    isActive: v.boolean(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_token", ["token"]),
+
+  notificationEvents: defineTable({
+    userId: v.union(v.id("users"), v.string()),
+    kind: v.string(), // "adaptive_nudge" | "streak_rescue" | "timer_done" | "reminder" | "overdue" | "runaway_timer"
+    action: v.union(
+      v.literal("sent"),
+      v.literal("opened"),
+      v.literal("dismissed"),
+      v.literal("action_tapped"),
+      v.literal("suppressed")
+    ),
+    actionId: v.optional(v.string()),
+    taskId: v.optional(v.string()),
+    localHour: v.number(),
+    dayKey: v.string(),
+    reason: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_user_and_createdAt", ["userId", "createdAt"])
+    .index("by_user_and_dayKey", ["userId", "dayKey"]),
     });

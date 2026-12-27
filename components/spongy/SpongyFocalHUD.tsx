@@ -4,9 +4,18 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
+import { computeTaskTimelineSlices } from '@/utils/taskTimeline';
 import type { SpongyBucket, SpongyCatchUpItem, SpongyReceiptItem } from '@/hooks/useSpongyOrchestrator';
 import type { CrewBotKey } from './FreeCrewDock';
-import { MONO_FONT, actorColor, getSpongyPalette } from './spongyTheme';
+import {
+  MONO_FONT,
+  actorColor,
+  format24hTime,
+  formatClockHHMMSS,
+  formatDurationCompact,
+  getSpongyPalette,
+} from './spongyTheme';
 import type { WheelGeometry } from './spongyWheelGeometry';
 import type { WheelChronSlot } from './spongyWheelSlots';
 import { LiquidSwipePanel } from './LiquidDrag';
@@ -28,6 +37,7 @@ interface SpongyFocalHUDProps {
   onUndoReceipt: (messageId: string, receiptItem: SpongyReceiptItem) => void;
   onConfirmLink: (suggestion: any, messageId: string) => void;
   onStillWorking: (todoId: string) => void;
+  onConfirmAutoDone?: (todoId: string) => void;
   onCatchUpLog30m: (item: SpongyCatchUpItem) => void;
   onCatchUpLater: (item: SpongyCatchUpItem) => void;
   onCatchUpTomorrow: (item: SpongyCatchUpItem) => void;
@@ -39,6 +49,147 @@ interface SpongyFocalHUDProps {
   onOpenTaskDetails?: (todoId: any) => void;
   onOpenChat: () => void;
 }
+
+const TaskTelemetryBlock: React.FC<{
+  todo: any;
+  isArabic: boolean;
+  isDarkMode: boolean;
+}> = ({ todo, isArabic, isDarkMode }) => {
+  const palette = getSpongyPalette(isDarkMode);
+  const status: string = todo?.status || 'not_started';
+  const isRunning = status === 'in_progress';
+  const isPaused = status === 'paused';
+  const now = useSharedSecondTick(isRunning);
+  const model = computeTaskTimelineSlices(todo, now);
+
+  const greenHex = isDarkMode ? '#4ADE80' : '#16A34A';
+  const slateHex = isDarkMode ? '#94A3B8' : '#64748B';
+  const isPlanned = !isRunning && !isPaused;
+  const readout = model.isCountdown
+    ? formatClockHHMMSS(isRunning || isPaused ? model.remainingMs : model.durationMs)
+    : formatClockHHMMSS(model.workedMs);
+  const etaLabel =
+    model.isCountdown && model.expectedEndMs > 0
+      ? format24hTime(model.expectedEndMs)
+      : null;
+
+  const lastGroup = model.groups[model.groups.length - 1];
+  const slices = lastGroup?.slices ?? [];
+  const totalSpanMs = lastGroup ? Math.max(1, lastGroup.endMs - lastGroup.startMs) : 1;
+
+  const pausedSinceMs =
+    isPaused && typeof todo?.timerPausedAt === 'number'
+      ? Math.max(0, now - todo.timerPausedAt)
+      : 0;
+
+  return (
+    <View
+      style={[
+        styles.telemetryBox,
+        {
+          backgroundColor: palette.surfaceHigh,
+          borderColor: isPlanned ? greenHex : palette.border,
+        },
+      ]}
+    >
+      <View style={[styles.telemetryTopRow, isArabic && styles.rowRtl]}>
+        <View
+          style={[
+            styles.telemetryBadge,
+            {
+              backgroundColor: isRunning
+                ? palette.lime
+                : isPaused
+                ? isDarkMode
+                  ? '#475569'
+                  : '#64748B'
+                : 'transparent',
+              borderColor: greenHex,
+              borderWidth: isPlanned ? 1 : 0,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.telemetryBadgeText,
+              {
+                color: isRunning
+                  ? palette.onLime
+                  : isPaused
+                  ? '#F8FAFC'
+                  : greenHex,
+              },
+            ]}
+          >
+            {isRunning
+              ? isArabic
+                ? 'نشط'
+                : 'LIVE'
+              : isPaused
+              ? isArabic
+                ? 'متوقف'
+                : 'PAUSED'
+              : isArabic
+              ? 'مخطط'
+              : 'PLANNED'}
+          </Text>
+        </View>
+        <Text
+          style={[
+            styles.telemetryClock,
+            { color: isRunning ? greenHex : palette.ink },
+          ]}
+        >
+          {readout}
+        </Text>
+        {etaLabel ? (
+          <Text style={[styles.telemetryEta, { color: palette.inkMuted }]}>
+            {isArabic ? `← ${etaLabel}` : `→ ${etaLabel}`}
+          </Text>
+        ) : null}
+      </View>
+
+      <View
+        style={[
+          styles.telemetryTrack,
+          {
+            borderColor: isPaused ? slateHex : greenHex,
+            flexDirection: isArabic ? 'row-reverse' : 'row',
+          },
+        ]}
+      >
+        {slices.length > 0 ? (
+          slices.map((s, idx) => {
+            const flex = Math.max(0.02, (s.endMs - s.startMs) / totalSpanMs);
+            if (s.kind === 'planned_remaining') {
+              return <View key={`ts_${idx}`} style={{ flex, backgroundColor: 'transparent' }} />;
+            }
+            return (
+              <View
+                key={`ts_${idx}`}
+                style={{
+                  flex,
+                  backgroundColor: s.kind === 'pause' ? slateHex : greenHex,
+                  opacity: s.kind === 'pause' ? 0.65 : 1,
+                }}
+              />
+            );
+          })
+        ) : (
+          <View style={{ flex: 1, backgroundColor: 'transparent' }} />
+        )}
+      </View>
+
+      {isPaused && (pausedSinceMs >= 60000 || etaLabel) && (
+        <Text style={[styles.telemetryNote, { color: palette.inkMuted, textAlign: isArabic ? 'right' : 'left' }]}>
+          {isArabic
+            ? `متوقف ${pausedSinceMs >= 60000 ? formatDurationCompact(pausedSinceMs, true) : ''}${etaLabel ? ` · النهاية المتوقعة ${etaLabel}` : ''}`
+            : `Paused${pausedSinceMs >= 60000 ? ` ${formatDurationCompact(pausedSinceMs, false)}` : ''}${etaLabel ? ` · shifted to ${etaLabel}` : ''}`}
+        </Text>
+      )}
+    </View>
+  );
+};
 
 export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   visible,
@@ -57,6 +208,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   onUndoReceipt,
   onConfirmLink,
   onStillWorking,
+  onConfirmAutoDone,
   onCatchUpLog30m,
   onCatchUpLater,
   onCatchUpTomorrow,
@@ -196,6 +348,15 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
               {slot.subtitle}
             </Text>
 
+            {/* Live Task Telemetry + Hollow/Green/Gray Progress Bar */}
+            {slot.todo && (slot.kind === 'live' || slot.kind === 'planned') && !slot.todo.autoCompletedAt && (
+              <TaskTelemetryBlock
+                todo={slot.runningTodo || slot.todo}
+                isArabic={isArabic}
+                isDarkMode={isDarkMode}
+              />
+            )}
+
             {/* Attached App / AI Action Markers from Outer Rail */}
             {slot.actionMarkers && slot.actionMarkers.length > 0 && (
               <View style={[styles.markerList, alignStyle]}>
@@ -330,8 +491,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       onPauseTask(slot.runningTodo);
                       onClose();
                     }}
-                    style={[styles.pill, { backgroundColor: palette.cream }]}
+                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.cream }]}
                   >
+                    <Ionicons name="pause" size={11} color={palette.onCream} />
                     <Text style={[styles.pillText, { color: palette.onCream }]}>
                       {isArabic ? 'إيقاف' : 'Pause'}
                     </Text>
@@ -343,8 +505,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       onCompleteTask(slot.runningTodo);
                       onClose();
                     }}
-                    style={[styles.pill, { backgroundColor: palette.lime }]}
+                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
                   >
+                    <Ionicons name="checkmark" size={12} color={palette.onLime} />
                     <Text style={[styles.pillText, { color: palette.onLime }]}>
                       {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
@@ -360,9 +523,11 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       style={[
                         styles.pill,
                         styles.pillGhost,
+                        styles.pillIconRow,
                         { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                       ]}
                     >
+                      <Ionicons name="options-outline" size={11} color={palette.ink} />
                       <Text style={[styles.pillText, { color: palette.ink }]}>
                         {isArabic ? 'التفاصيل' : 'Details'}
                       </Text>
@@ -380,8 +545,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       onStartTaskFocus(slot.todo);
                       onClose();
                     }}
-                    style={[styles.pill, { backgroundColor: palette.lime }]}
+                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
                   >
+                    <Ionicons name="play" size={11} color={palette.onLime} />
                     <Text style={[styles.pillText, { color: palette.onLime }]}>
                       {isArabic ? 'متابعة' : 'Continue'}
                     </Text>
@@ -396,9 +562,11 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                     style={[
                       styles.pill,
                       styles.pillGhost,
+                      styles.pillIconRow,
                       { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                     ]}
                   >
+                    <Ionicons name="checkmark" size={12} color={palette.ink} />
                     <Text style={[styles.pillText, { color: palette.ink }]}>
                       {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
@@ -414,9 +582,11 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       style={[
                         styles.pill,
                         styles.pillGhost,
+                        styles.pillIconRow,
                         { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                       ]}
                     >
+                      <Ionicons name="options-outline" size={11} color={palette.ink} />
                       <Text style={[styles.pillText, { color: palette.ink }]}>
                         {isArabic ? 'التفاصيل' : 'Details'}
                       </Text>
@@ -426,19 +596,36 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
               )}
 
               {slot.kind === 'live' && !slot.runningTodo && slot.todo?.autoCompletedAt && (
-                <TouchableOpacity
-                  activeOpacity={0.84}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    onStillWorking(slot.todo._id);
-                    onClose();
-                  }}
-                  style={[styles.pill, { backgroundColor: palette.cream }]}
-                >
-                  <Text style={[styles.pillText, { color: palette.onCream }]}>
-                    {isArabic ? '+ لازلت أعمل' : '+ Still Working'}
-                  </Text>
-                </TouchableOpacity>
+                <>
+                  {onConfirmAutoDone && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        onConfirmAutoDone(slot.todo._id);
+                        onClose();
+                      }}
+                      style={[styles.pill, { backgroundColor: palette.lime }]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.onLime }]}>
+                        {isArabic ? 'تم' : 'Done'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      onStillWorking(slot.todo._id);
+                      onClose();
+                    }}
+                    style={[styles.pill, { backgroundColor: palette.cream }]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.onCream }]}>
+                      {isArabic ? '+ لازلت أعمل' : '+ Still Working'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
               )}
 
               {(slot.kind === 'unlogged' ||
@@ -502,8 +689,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                         onPauseTask(slot.todo);
                         onClose();
                       }}
-                      style={[styles.pill, { backgroundColor: palette.cream }]}
+                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.cream }]}
                     >
+                      <Ionicons name="pause" size={11} color={palette.onCream} />
                       <Text style={[styles.pillText, { color: palette.onCream }]}>
                         {isArabic ? 'إيقاف' : 'Pause'}
                       </Text>
@@ -516,8 +704,9 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                         onStartTaskFocus(slot.todo);
                         onClose();
                       }}
-                      style={[styles.pill, { backgroundColor: palette.lime }]}
+                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
                     >
+                      <Ionicons name="play" size={11} color={palette.onLime} />
                       <Text style={[styles.pillText, { color: palette.onLime }]}>
                         {slot.todo.status === 'paused'
                           ? isArabic
@@ -539,9 +728,11 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                     style={[
                       styles.pill,
                       styles.pillGhost,
+                      styles.pillIconRow,
                       { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                     ]}
                   >
+                    <Ionicons name="checkmark" size={12} color={palette.ink} />
                     <Text style={[styles.pillText, { color: palette.ink }]}>
                       {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
@@ -557,9 +748,11 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       style={[
                         styles.pill,
                         styles.pillGhost,
+                        styles.pillIconRow,
                         { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                       ]}
                     >
+                      <Ionicons name="options-outline" size={11} color={palette.ink} />
                       <Text style={[styles.pillText, { color: palette.ink }]}>
                         {isArabic ? 'التفاصيل' : 'Details'}
                       </Text>
@@ -860,6 +1053,62 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 5,
+  },
+  pillIconRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  telemetryBox: {
+    width: '100%',
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    gap: 6,
+    marginTop: 2,
+  },
+  telemetryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  telemetryBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+  },
+  telemetryBadgeText: {
+    fontFamily: MONO_FONT,
+    fontSize: 8,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  telemetryClock: {
+    fontFamily: MONO_FONT,
+    fontSize: 13,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  telemetryEta: {
+    fontFamily: MONO_FONT,
+    fontSize: 9.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    marginLeft: 'auto',
+  },
+  telemetryTrack: {
+    width: '100%',
+    height: 8,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    backgroundColor: 'transparent',
+  },
+  telemetryNote: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
   },
   pillGhost: {
     borderWidth: 1,

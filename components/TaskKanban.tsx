@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import { taskStatusBg } from '@/utils/colorUtils';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import useTheme from '@/hooks/useTheme';
@@ -84,34 +85,26 @@ const KanbanCard: React.FC<{
   const project = useOfflineQuery<any>('projects.getProjectMetadata', api.projects.getProjectMetadata, task.projectId ? { id: task.projectId } : "skip");
 
   const [showSubtasks, setShowSubtasks] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(task.timerDuration || 0);
-
   const isTimerSet = !!task.timerDuration || task.timerDirection === 'up';
   const isPastDue = !!task.dueDate && task.dueDate < now && task.status !== 'done';
+  const isRunning = task.status === 'in_progress' && Boolean(task.timerStartTime);
+  const sharedNow = useSharedSecondTick(isRunning);
 
-  // Live Timer Countdown Effect
-  useEffect(() => {
-    let interval: any;
-    if (task.status === 'in_progress' && task.timerStartTime) {
-      const tick = () => {
-        const elapsed = Math.max(0, getServerNow() - task.timerStartTime!);
-        if (task.timerDirection === 'up') {
-          setTimeLeft(elapsed);
-        } else if (task.timerDuration) {
-          setTimeLeft(Math.max(0, task.timerDuration - elapsed));
-        }
-      };
-      tick();
-      interval = setInterval(tick, 1000);
-    } else if (task.status === 'paused' && task.timeLeftAtPause !== undefined) {
-      setTimeLeft(task.timeLeftAtPause);
-    } else if (task.status === 'done') {
-      setTimeLeft(task.timerDirection === 'up' ? (task.timeLeftAtPause ?? 0) : 0);
-    } else {
-      setTimeLeft(task.timerDuration || 0);
+  const timeLeft = useMemo(() => {
+    if (isRunning && task.timerStartTime) {
+      const elapsed = Math.max(0, sharedNow - task.timerStartTime);
+      if (task.timerDirection === 'up') return elapsed;
+      if (task.timerDuration) return Math.max(0, task.timerDuration - elapsed);
+      return 0;
     }
-    return () => clearInterval(interval);
-  }, [task.status, task.timerStartTime, task.timerDuration, task.timeLeftAtPause, task.timerDirection]);
+    if (task.status === 'paused' && task.timeLeftAtPause !== undefined) {
+      return task.timeLeftAtPause;
+    }
+    if (task.status === 'done') {
+      return task.timerDirection === 'up' ? (task.timeLeftAtPause ?? 0) : 0;
+    }
+    return task.timerDuration || 0;
+  }, [isRunning, task.timerStartTime, task.timerDirection, task.timerDuration, task.status, task.timeLeftAtPause, sharedNow]);
 
   // Subtasks Progress Calculation
   const hasSubtasks = !!(subtasks && subtasks.length > 0);

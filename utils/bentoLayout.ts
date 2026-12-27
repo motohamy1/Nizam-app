@@ -44,6 +44,7 @@ export interface BentoLayout<T extends BentoInput> {
   segments: BentoSegment[];
   totalHeight: number;
   isEmpty: boolean;
+  maxLanes: number;
   yForMinute: (minute: number) => number;
   minuteForY: (y: number) => number;
 }
@@ -78,7 +79,21 @@ export function computeBentoLayout<T extends BentoInput>(
     })
     .sort((a, b) => a.start - b.start || b.end - a.end);
 
+  // Stack untimed point nodes vertically by default instead of squeezing them side-by-side.
+  let prevPointEnd = -Infinity;
+  for (const node of prepared) {
+    if (!node.isPoint) continue;
+    if (node.start < prevPointEnd) {
+      const span = node.end - node.start;
+      node.start = prevPointEnd;
+      node.end = prevPointEnd + span;
+    }
+    prevPointEnd = node.end;
+  }
+  prepared.sort((a, b) => a.start - b.start || b.end - a.end);
+
   // Lanes: group overlapping cards into clusters, then fill columns greedily.
+  let maxLanes = 1;
   const laneOf = new Map<string, { lane: number; lanes: number }>();
   let cluster: typeof prepared = [];
   let clusterEnd = -1;
@@ -86,7 +101,7 @@ export function computeBentoLayout<T extends BentoInput>(
     if (!cluster.length) return;
     const laneEnds: number[] = [];
     const assigned = cluster.map((node) => {
-      let lane = laneEnds.findIndex((end) => node.start >= end);
+      let lane = laneEnds.findIndex((end) => node.start >= end - 1e-4);
       if (lane === -1) {
         lane = laneEnds.length;
         laneEnds.push(node.end);
@@ -95,7 +110,9 @@ export function computeBentoLayout<T extends BentoInput>(
       }
       return { id: node.item.id, lane };
     });
-    assigned.forEach(({ id, lane }) => laneOf.set(id, { lane, lanes: laneEnds.length }));
+    const clusterLanes = Math.max(1, laneEnds.length);
+    if (clusterLanes > maxLanes) maxLanes = clusterLanes;
+    assigned.forEach(({ id, lane }) => laneOf.set(id, { lane, lanes: clusterLanes }));
     cluster = [];
   };
   prepared.forEach((node) => {
@@ -202,7 +219,7 @@ export function computeBentoLayout<T extends BentoInput>(
     };
   });
 
-  return { nodes, segments, totalHeight: top, isEmpty, yForMinute, minuteForY };
+  return { nodes, segments, totalHeight: top, isEmpty, maxLanes, yForMinute, minuteForY };
 }
 
 /**
@@ -225,8 +242,10 @@ export function computeRailMarks<T extends BentoInput>(
   const orderedNodes = [...layout.nodes].sort((a, b) => a.item.startOffsetMin - b.item.startOffsetMin);
   for (const node of orderedNodes) {
     const minuteOffset = Math.max(0, node.item.startOffsetMin);
-    const y = layout.yForMinute(minuteOffset);
-    const minuteOfDay = windowStartMinutes + Math.round(minuteOffset);
+    // Align rail ticks dead-on the card's top border, or the vertical center of a point node.
+    const y = node.isPoint ? node.top + node.height / 2 : node.top;
+    // Floor consistently with Date.getMinutes() so tick and card labels always match.
+    const minuteOfDay = windowStartMinutes + Math.floor(minuteOffset + 1e-6);
     const isExactHour = ((minuteOfDay % 60) + 60) % 60 === 0;
     if (canPlace(y)) {
       placed.push({

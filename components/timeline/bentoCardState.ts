@@ -236,6 +236,19 @@ export function computeBentoCardState(input: BentoCardStateInput): CardTimeVisua
     };
   }
 
+  // A countdown task that has not been started must stay hollow at 0% —
+  // never fall through to wall-clock elapsed progress.
+  if (source === 'todo' && kind === 'task' && hasDuration && rawStatus === 'not_started') {
+    return {
+      kind: 'upcoming',
+      progress: 0,
+      isLive: false,
+      isIndeterminate: false,
+      label: timer?.plannedLabel ?? (isArabic ? 'لم تبدأ' : 'Not started'),
+      compactLabel: timer?.plannedLabel ?? '',
+    };
+  }
+
   if (
     typeof startTimeMs === 'number' &&
     typeof endTimeMs === 'number' &&

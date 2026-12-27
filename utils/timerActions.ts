@@ -1,5 +1,12 @@
 import { getServerNow } from './offlineStorage';
 
+export interface TimerSegment {
+  startedAt: number;
+  endedAt?: number;
+}
+
+export const MAX_TIMER_SEGMENTS = 64;
+
 export interface TimerDoc {
   _id: string;
   status?: string;
@@ -7,7 +14,12 @@ export interface TimerDoc {
   timerDuration?: number;
   timerDirection?: string;
   timerStartTime?: number;
+  timerFirstStartTime?: number;
   timeLeftAtPause?: number;
+  timerPausedAt?: number;
+  timerSegments?: TimerSegment[];
+  dueDate?: number;
+  _creationTime?: number;
 }
 
 export interface RunUpdate {
@@ -15,6 +27,52 @@ export interface RunUpdate {
   status: string;
   timerStartTime?: number | null;
   timeLeftAtPause?: number | null;
+  timerPausedAt?: number | null;
+  timerSegments?: TimerSegment[] | null;
+}
+
+export function openTimerSegment(
+  prev: TimerSegment[] | undefined,
+  now: number
+): TimerSegment[] {
+  const next: TimerSegment[] = Array.isArray(prev)
+    ? prev.map((seg) => ({
+        startedAt: seg.startedAt,
+        ...(seg.endedAt !== undefined ? { endedAt: seg.endedAt } : {}),
+      }))
+    : [];
+  if (next.length > 0) {
+    const last = next[next.length - 1];
+    if (last.endedAt === undefined) {
+      last.endedAt = Math.max(last.startedAt, now);
+    }
+  }
+  next.push({ startedAt: now });
+  return next.slice(-MAX_TIMER_SEGMENTS);
+}
+
+export function closeTimerSegment(
+  prev: TimerSegment[] | undefined,
+  fallbackStart: number | undefined,
+  now: number
+): TimerSegment[] {
+  const next: TimerSegment[] = Array.isArray(prev)
+    ? prev.map((seg) => ({
+        startedAt: seg.startedAt,
+        ...(seg.endedAt !== undefined ? { endedAt: seg.endedAt } : {}),
+      }))
+    : [];
+  if (next.length > 0) {
+    const last = next[next.length - 1];
+    if (last.endedAt === undefined) {
+      last.endedAt = Math.max(last.startedAt, now);
+    }
+    return next.slice(-MAX_TIMER_SEGMENTS);
+  }
+  if (typeof fallbackStart === 'number') {
+    return [{ startedAt: Math.min(fallbackStart, now), endedAt: now }];
+  }
+  return [];
 }
 
 export const hasTimer = (t: TimerDoc): boolean =>
@@ -59,7 +117,13 @@ export function startUpdate(t: TimerDoc): RunUpdate {
     // preserve the original clock instead of restarting from full duration.
     startTime = t.timerStartTime;
   }
-  return { id: t._id, status: 'in_progress', timerStartTime: startTime };
+  return {
+    id: t._id,
+    status: 'in_progress',
+    timerStartTime: startTime,
+    timerPausedAt: null,
+    timerSegments: openTimerSegment(t.timerSegments, now),
+  };
 }
 
 export function pauseUpdate(t: TimerDoc): RunUpdate | null {
@@ -67,14 +131,33 @@ export function pauseUpdate(t: TimerDoc): RunUpdate | null {
   if (!t.timerStartTime) {
     // Clock-less running doc (e.g. a roll-up parent with no own timer):
     // still flip the status so pause cascades uniformly.
-    return { id: t._id, status: 'paused' };
+    const now = getServerNow();
+    return {
+      id: t._id,
+      status: 'paused',
+      timerPausedAt: now,
+      timerSegments: closeTimerSegment(t.timerSegments, t.timerFirstStartTime, now),
+    };
   }
   const now = getServerNow();
   const elapsed = Math.max(0, now - t.timerStartTime);
+  const timerSegments = closeTimerSegment(t.timerSegments, t.timerStartTime, now);
   if (t.timerDirection === 'up' || !t.timerDuration) {
-    return { id: t._id, status: 'paused', timeLeftAtPause: elapsed };
+    return {
+      id: t._id,
+      status: 'paused',
+      timeLeftAtPause: elapsed,
+      timerPausedAt: now,
+      timerSegments,
+    };
   }
-  return { id: t._id, status: 'paused', timeLeftAtPause: Math.max(0, t.timerDuration - elapsed) };
+  return {
+    id: t._id,
+    status: 'paused',
+    timeLeftAtPause: Math.max(0, t.timerDuration - elapsed),
+    timerPausedAt: now,
+    timerSegments,
+  };
 }
 
 // Parent pause cascades to running subtasks (mirrors the old server-side

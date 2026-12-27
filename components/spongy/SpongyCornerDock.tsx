@@ -25,6 +25,7 @@ interface SpongyCornerDockProps {
 }
 
 const SPONGY_CORNER_IMG = require('@/assets/images/spongy/spongy-corner.png');
+const TAB_RADIUS_TUCK = 26;
 
 function formatRecTime(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -151,6 +152,36 @@ export const SpongyCornerDock: React.FC<SpongyCornerDockProps> = ({
         </TouchableOpacity>
       )}
 
+      {/* Seamless mirrored fur tuck filling the gap behind the tab bar's top corner radius */}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cornerTuck,
+          {
+            width: Math.min(size, 64),
+            height: TAB_RADIUS_TUCK + 2,
+            bottom: -(TAB_RADIUS_TUCK + 1),
+          },
+          isArabic ? styles.mascotLeft : styles.mascotRight,
+        ]}
+      >
+        <Image
+          source={SPONGY_CORNER_IMG}
+          style={[
+            styles.cornerTuckImg,
+            {
+              width: size,
+              height: size,
+              transform: isArabic
+                ? [{ scaleX: -1 }, { scaleY: -1 }]
+                : [{ scaleY: -1 }],
+            },
+            isArabic ? styles.mascotLeft : styles.mascotRight,
+          ]}
+          resizeMode="cover"
+        />
+      </View>
+
       {/* Flush bottom-right (or bottom-left in RTL) 3D plush Spongy */}
       <Pressable
         onPress={handleTap}
@@ -216,10 +247,20 @@ const styles = StyleSheet.create({
     letterSpacing: 0.25,
     fontVariant: ['tabular-nums'],
   },
+  cornerTuck: {
+    position: 'absolute',
+    overflow: 'hidden',
+    zIndex: 1,
+  },
+  cornerTuckImg: {
+    position: 'absolute',
+    top: 0,
+  },
   mascotWrap: {
     position: 'absolute',
     bottom: -1,
     overflow: 'hidden',
+    zIndex: 2,
   },
   mascotRight: {
     right: 0,

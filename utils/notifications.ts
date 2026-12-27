@@ -1,39 +1,188 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
 import type * as NotificationsType from 'expo-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { resolveKindSound, TYPE_SOUND, type NotificationKind } from './soundPreferences';
 import { translations } from './i18n';
+import { isExplicitClockTime } from './timerActions';
+import {
+  clearAccountNotificationStorage,
+  getCachedNotificationPrefs,
+} from './notificationPreferences';
+import {
+  cancelAllNotifeeNotifications,
+  deleteNotifeeChannel,
+  dismissActiveTimerNotifee,
+  dismissNotifeeById,
+  displayActiveTimerNotifee,
+  displayRichNotificationNotifee,
+  ensureNotifeeChannel,
+  isNotifeeAvailable,
+  NOTIFEE_OVERDUE_DIGEST_ID,
+} from './notifeeBridge';
+import { stopIosLiveActivity, syncIosLiveActivity } from './liveActivityBridge';
+import { showNotificationToast } from './notificationToast';
 
-export const getTimerNotificationId = (taskId: string) => `timer_${taskId}`;
-export const getMorningNotificationId = () => `daily_morning_9am`;
-export const getEveningNotificationId = () => `daily_evening_8pm`;
-export const getDeadlineNotificationId = (taskId: string) => `deadline_${taskId}`;
-
-/** Repeat periods supported for reminders/meetings. */
 export type RepeatPeriod = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'none';
-
-export const REPEAT_PERIODS: Exclude<RepeatPeriod, 'none'>[] = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'];
-
-/** Hard cap on scheduled occurrences — protects the OS notification budget. */
-export const MAX_REPEAT_COUNT = 60;
+export const REPEAT_PERIODS: Exclude<RepeatPeriod, 'none'>[] = [
+  'hourly',
+  'daily',
+  'weekly',
+  'monthly',
+  'yearly',
+];
 
 /**
- * Stable per-task+date id for a reminder occurrence. Using the date (not an
- * index) makes rescheduling idempotent: the same occurrence replaces its
- * previous entry instead of stacking a duplicate. The same scheme covers
- * one-shot reminders (single occurrence) and repeat series alike, so a
- * repeat can be turned off without leaving orphans.
+ * Rolling OS slot budget: iOS hard-caps local scheduled notifications at 64.
+ * Keeping at most 32 leaves ample room for timers, deadlines, and smart nudges.
  */
+export const MAX_LOCAL_SLOTS = 32;
+export const MAX_REPEAT_COUNT = 20;
+export const OVERDUE_GRACE_MS = 2 * 60 * 1000;
+
+export const getTimerNotificationId = (taskId: string) => `timer_${taskId}`;
+export const getActiveTimerNotificationId = () => `active_timer_live`;
+export const getDeadlineNotificationId = (taskId: string) => `deadline_${taskId}`;
+export const getOverdueNotificationId = (taskId: string) => `overdue_${taskId}`;
+export const getAdaptiveNudgeId = (slot: string) => `adaptive_nudge_${slot}`;
+export const getRunawayNotificationId = (taskId: string) => `runaway_${taskId}`;
+export const getMorningNotificationId = () => `daily_morning_9am`;
+export const getEveningNotificationId = () => `daily_evening_8pm`;
+
 export const getReminderNotificationId = (taskId: string, occurrenceMs: number) =>
   `reminder_${taskId}_${Math.floor(occurrenceMs)}`;
 
+export interface TimerNotificationData {
+  taskId: string;
+  durationMinutes?: number;
+  tier?: 'critical' | 'live_timer' | 'nudge' | 'info';
+  kind?: string;
+  route?: string;
+  dueDate?: number;
+  title?: string;
+}
+
+export const NOTIFICATION_CATEGORIES = {
+  TIMER_ACTIVE: 'TIMER_ACTIVE',
+  TIMER_COMPLETED: 'TIMER_COMPLETED',
+  REMINDER_ACTIONABLE: 'REMINDER_ACTIONABLE',
+  RUNAWAY_TIMER: 'RUNAWAY_TIMER',
+} as const;
+
+export const TIMER_ACTIONS = {
+  PAUSE: 'pause_timer',
+  RESUME: 'resume_timer',
+  RESET: 'reset_timer',
+  DONE: 'done_task',
+  ADD_5M: 'add_5m',
+} as const;
+
+export const REMINDER_ACTIONS = {
+  DONE: 'done_task',
+  START_FOCUS: 'start_focus',
+  SNOOZE_15M: 'snooze_15m',
+} as const;
+
+export const RUNAWAY_ACTIONS = {
+  STILL_GOING: 'runaway_still_going',
+  WRAP_UP: 'runaway_wrap_up',
+} as const;
+
+const LEGACY_CHANNELS = [
+  'daily',
+  'tasks',
+  'subtasks',
+  'reminders',
+  'completion',
+  'daily_morning',
+  'daily_evening',
+  'overdue',
+  'tasks_v2',
+  'subtasks_v2',
+  'reminders_v2',
+  'completion_v2',
+  'daily_morning_v2',
+  'daily_evening_v2',
+  'overdue_v2',
+];
+
+const ACTIVE_TIMER_CHANNEL_ID = 'active_timer_v3';
+const SOUND_KEY_CLEAN = (file: string) =>
+  file.replace(/\.wav$/i, '').replace(/[^a-z0-9_]/gi, '_').toLowerCase();
+
+const androidSound = (file: string) => file.replace(/\.wav$/i, '');
+const iosSound = (file: string) => file;
+
+export const CHANNEL_IDS = {
+  tasks: 'tasks_v3',
+  subtasks: 'subtasks_v3',
+  reminders: 'reminders_v3',
+  completion: 'completion_v3',
+  morning: 'nudges_v3',
+  evening: 'nudges_v3',
+  overdue: 'overdue_v3',
+  activeTimer: ACTIVE_TIMER_CHANNEL_ID,
+} as const;
+
 /**
- * Nth occurrence of a repeat series, anchored on the first occurrence.
- * monthly/yearly clamp the day so e.g. Jan 31 + 1 month lands on the last
- * day of February instead of overflowing into March.
+ * Dynamic sound-versioned channel IDs: Android 8+ permanently caches channel
+ * sound by ID, even after deletion. Embedding the sound key guarantees that
+ * changing sound in Settings takes effect immediately.
  */
-export function computeRepeatOccurrence(firstMs: number, period: RepeatPeriod, index: number): number {
+async function resolveChannelId(kind: NotificationKind): Promise<{
+  channelId: string;
+  soundFile: string;
+}> {
+  const soundFile = await resolveKindSound(kind).catch(() => TYPE_SOUND[kind]);
+  const soundKey = SOUND_KEY_CLEAN(soundFile);
+  const baseMap: Record<NotificationKind, string> = {
+    task: 'tasks_v3',
+    subtask: 'subtasks_v3',
+    reminder: 'reminders_v3',
+    completion: 'completion_v3',
+    morning: 'nudges_v3',
+    evening: 'nudges_v3',
+    overdue: 'overdue_v3',
+  };
+  return {
+    channelId: `${baseMap[kind]}_${soundKey}`,
+    soundFile,
+  };
+}
+
+const isExpoGo =
+  isRunningInExpoGo() || Constants.executionEnvironment === 'storeClient';
+
+function getNotificationsAPI(): typeof NotificationsType | null {
+  if (isExpoGo && Platform.OS === 'android') {
+    return null;
+  }
+  try {
+    return require('expo-notifications');
+  } catch {
+    return null;
+  }
+}
+
+export const Notifications = getNotificationsAPI();
+
+/**
+ * A todo has an explicit deadline ONLY when dueDate carries a real clock time
+ * (not a date-only midnight 00:00:00 placeholder).
+ */
+export function hasExplicitDeadline(todo: any): boolean {
+  if (!todo || typeof todo.dueDate !== 'number' || !Number.isFinite(todo.dueDate)) {
+    return false;
+  }
+  return isExplicitClockTime(todo.dueDate);
+}
+
+export function computeRepeatOccurrence(
+  firstMs: number,
+  period: RepeatPeriod,
+  index: number
+): number {
   if (period === 'none' || index <= 0) return firstMs;
   const d = new Date(firstMs);
   switch (period) {
@@ -45,13 +194,29 @@ export function computeRepeatOccurrence(firstMs: number, period: RepeatPeriod, i
       return firstMs + index * 7 * 86400000;
     case 'monthly': {
       const day = d.getDate();
-      const target = new Date(d.getFullYear(), d.getMonth() + index, 1, d.getHours(), d.getMinutes(), 0, 0);
+      const target = new Date(
+        d.getFullYear(),
+        d.getMonth() + index,
+        1,
+        d.getHours(),
+        d.getMinutes(),
+        0,
+        0
+      );
       const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
       target.setDate(Math.min(day, lastDay));
       return target.getTime();
     }
     case 'yearly': {
-      const target = new Date(d.getFullYear() + index, d.getMonth(), 1, d.getHours(), d.getMinutes(), 0, 0);
+      const target = new Date(
+        d.getFullYear() + index,
+        d.getMonth(),
+        1,
+        d.getHours(),
+        d.getMinutes(),
+        0,
+        0
+      );
       const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
       target.setDate(Math.min(d.getDate(), lastDay));
       return target.getTime();
@@ -61,311 +226,351 @@ export function computeRepeatOccurrence(firstMs: number, period: RepeatPeriod, i
   }
 }
 
-/** Last occurrence timestamp of a repeat series (== first for one-shots). */
 export function computeRepeatEnd(firstMs: number, period: RepeatPeriod, count: number): number {
   if (period === 'none' || !count || count <= 1) return firstMs;
   return computeRepeatOccurrence(firstMs, period, count - 1);
 }
 
-const clampRepeatCount = (count: number) => Math.max(1, Math.min(MAX_REPEAT_COUNT, Math.floor(count) || 1));
+const clampRepeatCount = (count: number) =>
+  Math.max(1, Math.min(MAX_REPEAT_COUNT, Math.floor(count) || 1));
+
+function getDict(language: string): any {
+  return translations[language === 'ar' ? 'ar' : 'en'] || translations.en;
+}
+
+let initializedChannelSet = new Set<string>();
+let legacyPurged = false;
 
 /**
- * Schedule every occurrence of a repeat series. Each occurrence is an
- * independent DATE trigger with a date-keyed identifier, so re-running this
- * (app relaunch, edit) replaces instead of duplicating. Past occurrences are
- * skipped; nothing is scheduled when the whole series is in the past.
- *
- * `repeatCount` specifies how many times it should repeat beyond the first occurrence.
- * (e.g. repeatCount = 1 means 1 repeat after the initial occurrence, total 2).
+ * Create all v3 channels (respecting DND — NO bypassDnd abuse) with the
+ * active sound key embedded in each channel ID.
  */
-export async function scheduleRepeatingReminder(
-  taskId: string,
-  title: string,
-  firstOccurrenceMs: number,
-  repeatPeriod: RepeatPeriod = 'none',
-  repeatCount: number = 1,
-  language: string = 'en'
-): Promise<number> {
-  if (!Notifications) return 0;
-  if (repeatPeriod === 'none') return 0; // one-shots go through scheduleReminderNotification
+export async function ensureNotificationChannels(forceRefresh = false): Promise<void> {
+  if (Platform.OS !== 'android' || !Notifications) return;
 
-  const t: any = translations[language as keyof typeof translations] || translations.en;
-  // repeatCount is the number of times it repeats; total occurrences can be up to count + 1.
-  const maxOccurrences = clampRepeatCount(repeatCount) + 1;
-  const now = Date.now();
-
-  try {
-    const file = await resolveKindSound('reminder').catch(() => TYPE_SOUND.reminder);
-    await ensureNotificationChannels().catch(() => {});
-
-    let scheduled = 0;
-    let idx = 0;
-    const maxScan = 500;
-    while (scheduled < maxOccurrences && idx < maxScan) {
-      const occurrence = computeRepeatOccurrence(firstOccurrenceMs, repeatPeriod, idx);
-      idx++;
-      // If occurrence is more than 30s in the past, skip it.
-      // If it is due right now (or within the last 30s), trigger 1.5s in future.
-      let triggerDate = new Date(occurrence);
-      if (occurrence <= now) {
-        if (scheduled === 0 && idx === 1 && occurrence >= now - 30000) {
-          triggerDate = new Date(now + 1500);
-        } else {
-          continue;
-        }
-      }
-
-      await Notifications.scheduleNotificationAsync({
-        identifier: getReminderNotificationId(taskId, occurrence),
-        content: {
-          title: t.reminderNotifTitle || '⏰ Reminder',
-          body: (t.reminderNotifBody || 'Time for: ') + `"${title}"`,
-          sound: iosSound(file),
-          priority: Notifications.AndroidNotificationPriority?.MAX,
-          autoDismiss: true,
-          vibrate: [0, 500, 200, 500, 200, 500],
-          data: { taskId, occurrence } as any,
-        } as any,
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: triggerDate,
-          channelId: CHANNEL_IDS.reminders,
-        } as any,
-      });
-      scheduled++;
+  if (!legacyPurged) {
+    legacyPurged = true;
+    for (const legacy of LEGACY_CHANNELS) {
+      await Notifications.deleteNotificationChannelAsync(legacy).catch(() => {});
+      await deleteNotifeeChannel(legacy).catch(() => {});
     }
-    return scheduled;
-  } catch (error) {
-    console.warn('Error scheduling repeating reminder:', error);
-    return 0;
   }
-}
 
-/**
- * Cancel every scheduled occurrence of a reminder series AND dismiss any delivered
- * notifications from the device tray for this task.
- */
-export async function cancelReminderSeries(taskId: string): Promise<void> {
-  if (!Notifications || !taskId) return;
-  try {
-    const prefix = `reminder_${taskId}_`;
-    const scheduled = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
-    for (const item of scheduled) {
-      const identifier = item?.identifier;
-      if (typeof identifier !== 'string') continue;
-      if (identifier.startsWith(prefix) || identifier === `reminder_${taskId}`) {
-        await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
-      }
-    }
-    // Also dismiss any already delivered to notification center
-    if (Notifications.dismissNotificationAsync) {
-      await Notifications.dismissNotificationAsync(`reminder_${taskId}`).catch(() => {});
-      const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
-      for (const item of presented) {
-        const id = item?.request?.identifier;
-        if (typeof id === 'string' && (id.startsWith(prefix) || id === `reminder_${taskId}`)) {
-          await Notifications.dismissNotificationAsync(id).catch(() => {});
-        }
-      }
-    }
-  } catch (error) {
-    console.warn('Error cancelling reminder series:', error);
-  }
-}
-
-/**
- * Dismiss ALL active / delivered notifications for a given taskId from the OS notification center.
- */
-export async function dismissAllNotificationsForTask(taskId: string): Promise<void> {
-  if (!Notifications || !taskId) return;
-  try {
-    await Notifications.dismissNotificationAsync(getTimerNotificationId(taskId)).catch(() => {});
-    await Notifications.dismissNotificationAsync(getDeadlineNotificationId(taskId)).catch(() => {});
-    await Notifications.dismissNotificationAsync(`overdue_${taskId}`).catch(() => {});
-    await Notifications.dismissNotificationAsync(`completion_${taskId}`).catch(() => {});
-    await cancelReminderSeries(taskId).catch(() => {});
-  } catch {}
-}
-
-export interface TimerNotificationData {
-  taskId: string;
-  durationMinutes: number;
-}
-
-export const NOTIFICATION_CATEGORIES = {
-  TIMER_ACTIVE: 'TIMER_ACTIVE',
-  TIMER_COMPLETED: 'TIMER_COMPLETED',
-} as const;
-
-export const TIMER_ACTIONS = {
-  PAUSE: 'pause_timer',
-  RESUME: 'resume_timer',
-  RESET: 'reset_timer',
-} as const;
-
-/** One Android channel per notification kind — each with its own sound.
- *  v2: channel IDs were versioned because Android caches a channel's sound
- *  permanently; bumping the id is the only way an installed app actually
- *  picks up a changed/absent sound (delete+recreate of the same id can be
- *  ignored by some OEM ROMs). */
-export const CHANNEL_IDS = {
-  tasks: 'tasks_v2',
-  subtasks: 'subtasks_v2',
-  reminders: 'reminders_v2',
-  completion: 'completion_v2',
-  morning: 'daily_morning_v2',
-  evening: 'daily_evening_v2',
-  overdue: 'overdue_v2',
-} as const;
-
-/** Channels from earlier builds — deleted once so the OS forgets them. */
-const LEGACY_CHANNELS = [
-  'daily',
-  'tasks',
-  'subtasks',
-  'reminders',
-  'completion',
-  'daily_morning',
-  'daily_evening',
-  'overdue',
-];
-
-const isExpoGo =
-  isRunningInExpoGo() || Constants.executionEnvironment === 'storeClient';
-
-function getNotificationsAPI(): typeof NotificationsType | null {
-  if (isExpoGo && Platform.OS === 'android') {
-    return null;
-  }
-  try {
-    return require('expo-notifications');
-  } catch (e) {
-    console.warn('Failed to load expo-notifications:', e);
-    return null;
-  }
-}
-
-export const Notifications = getNotificationsAPI();
-
-/** Android wants the basename, iOS wants the full filename. */
-const androidSound = (file: string) => file.replace(/\.wav$/i, '');
-const iosSound = (file: string) => file;
-
-/**
- * Create every channel with its curated per-type sound.
- * Idempotent — will NOT delete existing channels unless forceRecreate is true.
- * This prevents Android from dropping in-flight notifications or corrupting sound.
- */
-let channelsInitialized = false;
-
-export async function ensureNotificationChannels(forceRecreate = false): Promise<void> {
-  if (!Notifications || Platform.OS !== 'android') return;
-  if (channelsInitialized && !forceRecreate) return;
-
-  for (const legacy of LEGACY_CHANNELS) {
-    try {
-      await Notifications.deleteNotificationChannelAsync(legacy);
-    } catch {}
+  // Silent ongoing channel for the active timer chronometer (Tier 2).
+  if (forceRefresh || !initializedChannelSet.has(ACTIVE_TIMER_CHANNEL_ID)) {
+    await Notifications.setNotificationChannelAsync(ACTIVE_TIMER_CHANNEL_ID, {
+      name: 'Active Timer',
+      importance: Notifications.AndroidImportance.LOW,
+      sound: null,
+      enableVibrate: false,
+      enableLights: false,
+      bypassDnd: false,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    } as any).catch(() => {});
+    await ensureNotifeeChannel({
+      id: ACTIVE_TIMER_CHANNEL_ID,
+      name: 'Active Timer',
+      importance: 'low',
+      vibration: false,
+      lights: false,
+    });
+    initializedChannelSet.add(ACTIVE_TIMER_CHANNEL_ID);
   }
 
   const defs: {
-    id: string;
-    name: string;
-    importance: any;
     kind: NotificationKind;
+    name: string;
+    importance: 'default' | 'high';
     vibrationPattern: number[];
     lightColor: string;
-    bypassDnd: boolean;
   }[] = [
-    { id: CHANNEL_IDS.tasks, name: 'Task Timers', importance: Notifications.AndroidImportance.MAX, kind: 'task', vibrationPattern: [0, 500, 200, 500, 200, 500], lightColor: '#FF231F7C', bypassDnd: true },
-    { id: CHANNEL_IDS.subtasks, name: 'Subtask Timers', importance: Notifications.AndroidImportance.HIGH, kind: 'subtask', vibrationPattern: [0, 400, 150, 400, 150, 400], lightColor: '#D4F82D', bypassDnd: false },
-    { id: CHANNEL_IDS.reminders, name: 'Reminders', importance: Notifications.AndroidImportance.MAX, kind: 'reminder', vibrationPattern: [0, 500, 200, 500, 200, 500], lightColor: '#FF5C77', bypassDnd: true },
-    { id: CHANNEL_IDS.completion, name: 'Completions', importance: Notifications.AndroidImportance.HIGH, kind: 'completion', vibrationPattern: [0, 250, 150, 250], lightColor: '#4ADE80', bypassDnd: false },
-    { id: CHANNEL_IDS.morning, name: 'Morning Summary', importance: Notifications.AndroidImportance.HIGH, kind: 'morning', vibrationPattern: [0, 250, 150, 250], lightColor: '#4A90D9', bypassDnd: false },
-    { id: CHANNEL_IDS.evening, name: 'Evening Review', importance: Notifications.AndroidImportance.HIGH, kind: 'evening', vibrationPattern: [0, 250, 150, 250], lightColor: '#4A90D9', bypassDnd: false },
-    { id: CHANNEL_IDS.overdue, name: 'Overdue Alerts', importance: Notifications.AndroidImportance.MAX, kind: 'overdue', vibrationPattern: [0, 500, 200, 500, 200, 500], lightColor: '#FF3B30', bypassDnd: true },
+    {
+      kind: 'task',
+      name: 'Task Timers',
+      importance: 'high',
+      vibrationPattern: [0, 350, 150, 350],
+      lightColor: '#5E5CE6',
+    },
+    {
+      kind: 'subtask',
+      name: 'Subtask Timers',
+      importance: 'default',
+      vibrationPattern: [0, 250, 120, 250],
+      lightColor: '#8B5CF6',
+    },
+    {
+      kind: 'reminder',
+      name: 'Reminders',
+      importance: 'high',
+      vibrationPattern: [0, 300, 150, 300],
+      lightColor: '#F59E0B',
+    },
+    {
+      kind: 'completion',
+      name: 'Completions',
+      importance: 'default',
+      vibrationPattern: [0, 180, 100, 180],
+      lightColor: '#22C55E',
+    },
+    {
+      kind: 'morning',
+      name: 'Smart Daily Nudges',
+      importance: 'default',
+      vibrationPattern: [0, 160],
+      lightColor: '#5E5CE6',
+    },
+    {
+      kind: 'overdue',
+      name: 'Overdue Alerts',
+      importance: 'high',
+      vibrationPattern: [0, 320, 160, 320],
+      lightColor: '#EF4444',
+    },
   ];
 
   for (const def of defs) {
-    try {
-      if (forceRecreate) {
-        await Notifications.deleteNotificationChannelAsync(def.id).catch(() => {});
-      } else {
-        const existing = await Notifications.getNotificationChannelAsync(def.id).catch(() => null);
-        if (existing) continue;
-      }
-    } catch {}
+    const { channelId, soundFile } = await resolveChannelId(def.kind);
+    if (!forceRefresh && initializedChannelSet.has(channelId)) continue;
 
-    const file = await resolveKindSound(def.kind).catch(() => TYPE_SOUND[def.kind]);
-    await Notifications.setNotificationChannelAsync(def.id, {
+    const expoImportance =
+      def.importance === 'high'
+        ? Notifications.AndroidImportance.HIGH
+        : Notifications.AndroidImportance.DEFAULT;
+
+    await Notifications.setNotificationChannelAsync(channelId, {
       name: def.name,
-      importance: def.importance,
-      sound: androidSound(file),
+      importance: expoImportance,
+      sound: androidSound(soundFile),
       enableVibrate: true,
       vibrationPattern: def.vibrationPattern,
       lightColor: def.lightColor,
       enableLights: true,
-      bypassDnd: def.bypassDnd,
+      bypassDnd: false,
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     } as any).catch(() => {});
+
+    await ensureNotifeeChannel({
+      id: channelId,
+      name: def.name,
+      importance: def.importance,
+      sound: androidSound(soundFile),
+      vibration: true,
+      vibrationPattern: def.vibrationPattern,
+      lightColor: def.lightColor,
+      lights: true,
+    });
+
+    initializedChannelSet.add(channelId);
   }
-  channelsInitialized = true;
 }
 
-export async function updateNotificationSoundPreference(_soundFile: any) {
-  if (!Notifications || Platform.OS !== 'android') return;
-  // Bumping or recreating on explicit user change in Settings
+export async function updateNotificationSoundPreference(_soundFile: any): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  initializedChannelSet = new Set<string>();
   await ensureNotificationChannels(true);
 }
 
-/**
- * One-time migration after a channel-ID version bump: drop every scheduled
- * notification that targets a legacy channel, so stale entries can't fire
- * with the old (wrong/missing) sound after the update. The hooks reschedule
- * everything on the next pass.
- */
 export async function cleanupLegacyScheduledNotifications(): Promise<void> {
   if (!Notifications) return;
   try {
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     for (const item of scheduled) {
+      const id = item?.identifier || '';
       const channelId = (item?.trigger as any)?.channelId;
-      if (channelId && LEGACY_CHANNELS.includes(channelId)) {
-        try {
-          await Notifications.cancelScheduledNotificationAsync(item.identifier);
-        } catch {}
+      if (
+        (channelId && LEGACY_CHANNELS.includes(channelId)) ||
+        id === getMorningNotificationId() ||
+        id === getEveningNotificationId() ||
+        id === 'spongy-persistent-companion'
+      ) {
+        await Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
       }
     }
-  } catch (e) {
-    console.warn('Legacy scheduled-notification cleanup failed:', e);
-  }
+    await Notifications.dismissNotificationAsync?.('spongy-persistent-companion').catch(() => {});
+  } catch {}
 }
 
+export async function clearAppBadge(): Promise<void> {
+  if (!Notifications?.setBadgeCountAsync) return;
+  try {
+    await Notifications.setBadgeCountAsync(0);
+  } catch {}
+}
+
+export async function resetNotificationsForAccountSwitch(
+  oldUserId?: string | null
+): Promise<void> {
+  stopIosLiveActivity();
+  await cancelAllNotifeeNotifications();
+  if (Notifications) {
+    await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
+    await Notifications.dismissAllNotificationsAsync?.().catch(() => {});
+    await clearAppBadge();
+  }
+  await clearAccountNotificationStorage(oldUserId);
+}
+
+/**
+ * Enforce the rolling local notification budget (MAX_LOCAL_SLOTS).
+ * Drops the farthest-out reminder slots first so timers and imminent
+ * deadlines always keep their OS slots on iOS and OEM Android devices.
+ */
+export async function enforceLocalNotificationBudget(): Promise<void> {
+  if (!Notifications) return;
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    if (!scheduled || scheduled.length <= MAX_LOCAL_SLOTS) return;
+
+    const getTriggerMs = (item: any): number => {
+      const tr = item?.trigger;
+      if (!tr) return 0;
+      if (typeof tr.value === 'number') return tr.value;
+      if (typeof tr.date === 'number') return tr.date;
+      if (tr.date instanceof Date) return tr.date.getTime();
+      if (typeof tr.seconds === 'number') return Date.now() + tr.seconds * 1000;
+      return Number.MAX_SAFE_INTEGER;
+    };
+
+    const prioritized = [...scheduled].sort((a, b) => {
+      const aIsTimer = a.identifier?.startsWith('timer_') ? 0 : 1;
+      const bIsTimer = b.identifier?.startsWith('timer_') ? 0 : 1;
+      if (aIsTimer !== bIsTimer) return aIsTimer - bIsTimer;
+      return getTriggerMs(a) - getTriggerMs(b);
+    });
+
+    const toDrop = prioritized.slice(MAX_LOCAL_SLOTS);
+    for (const item of toDrop) {
+      if (item?.identifier) {
+        await Notifications.cancelScheduledNotificationAsync(item.identifier).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+export async function registerNotificationCategories(language: string = 'en'): Promise<void> {
+  if (Platform.OS === 'web' || !Notifications?.setNotificationCategoryAsync) return;
+  const t = getDict(language);
+  const isAr = language === 'ar';
+
+  try {
+    await Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.TIMER_ACTIVE, [
+      { identifier: TIMER_ACTIONS.PAUSE, buttonTitle: t.pause || (isAr ? 'إيقاف مؤقت' : 'Pause') },
+      { identifier: TIMER_ACTIONS.DONE, buttonTitle: t.done || (isAr ? 'تم' : 'Done') },
+      { identifier: TIMER_ACTIONS.ADD_5M, buttonTitle: isAr ? '+٥ د' : '+5m' },
+    ]);
+
+    await Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.TIMER_COMPLETED, [
+      { identifier: TIMER_ACTIONS.DONE, buttonTitle: t.done || (isAr ? 'تم' : 'Done') },
+      { identifier: TIMER_ACTIONS.ADD_5M, buttonTitle: isAr ? '+٥ د' : '+5m' },
+      {
+        identifier: TIMER_ACTIONS.RESET,
+        buttonTitle: t.reset || (isAr ? 'إعادة ضبط' : 'Reset'),
+        options: { isDestructive: true },
+      },
+    ]);
+
+    await Notifications.setNotificationCategoryAsync(
+      NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,
+      [
+        { identifier: REMINDER_ACTIONS.DONE, buttonTitle: t.done || (isAr ? 'تم' : 'Done') },
+        {
+          identifier: REMINDER_ACTIONS.START_FOCUS,
+          buttonTitle: isAr ? 'ابدأ التركيز' : 'Start Focus',
+        },
+        {
+          identifier: REMINDER_ACTIONS.SNOOZE_15M,
+          buttonTitle: isAr ? 'تأجيل ١٥ د' : 'Snooze 15m',
+        },
+      ]
+    );
+
+    await Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.RUNAWAY_TIMER, [
+      {
+        identifier: RUNAWAY_ACTIONS.STILL_GOING,
+        buttonTitle: isAr ? 'لا زلت أعمل' : 'Still Going',
+      },
+      {
+        identifier: RUNAWAY_ACTIONS.WRAP_UP,
+        buttonTitle: isAr ? 'إنهاء' : 'Wrap Up',
+      },
+    ]);
+  } catch {}
+}
+
+// Foreground-aware notification handler: avoids slamming OS banners over
+// the user's screen while actively using Nizam.
 if (Notifications) {
   try {
     Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowAlert: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-        shouldShowBanner: true,
-        shouldShowList: true,
-        priority: Notifications.AndroidNotificationPriority?.MAX,
-      } as any),
+      handleNotification: async (notification) => {
+        const prefs = getCachedNotificationPrefs();
+        if (!prefs.enabled) {
+          return {
+            shouldShowAlert: false,
+            shouldPlaySound: false,
+            shouldSetBadge: false,
+            shouldShowBanner: false,
+            shouldShowList: false,
+          } as any;
+        }
+
+        const data = (notification?.request?.content?.data || {}) as unknown as TimerNotificationData;
+        const tier = data.tier;
+        const isForeground = AppState.currentState === 'active';
+
+        if (tier === 'live_timer') {
+          return {
+            shouldShowAlert: false,
+            shouldPlaySound: false,
+            shouldSetBadge: false,
+            shouldShowBanner: false,
+            shouldShowList: true,
+          } as any;
+        }
+
+        if (isForeground) {
+          const title = notification?.request?.content?.title;
+          const body = notification?.request?.content?.body;
+          if (title) {
+            showNotificationToast({
+              title,
+              body: body || undefined,
+              tone:
+                tier === 'critical'
+                  ? 'timer'
+                  : data.kind === 'overdue'
+                  ? 'warning'
+                  : 'info',
+              taskId: data.taskId,
+              route: data.route,
+            });
+          }
+          // Let timer completion play sound gently in foreground without blocking OS banner.
+          return {
+            shouldShowAlert: false,
+            shouldPlaySound: data.kind === 'timer_done' || data.kind === 'subtask_done',
+            shouldSetBadge: false,
+            shouldShowBanner: false,
+            shouldShowList: false,
+          } as any;
+        }
+
+        return {
+          shouldShowAlert: true,
+          shouldPlaySound: true,
+          shouldSetBadge: true,
+          shouldShowBanner: true,
+          shouldShowList: true,
+        } as any;
+      },
     });
-  } catch (error) {
-    console.warn('Error setting notification handler:', error);
-  }
+  } catch {}
 }
 
-export async function requestPermissionsAsync() {
-  if (!Notifications) {
-    console.warn('Notifications bypassed for Expo Go Android.');
-    return false;
-  }
+export async function requestPermissionsAsync(): Promise<boolean> {
+  if (!Notifications) return false;
 
   try {
-    // Always ensure channels first — never gate this behind granted status.
     await ensureNotificationChannels();
 
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
@@ -381,14 +586,12 @@ export async function requestPermissionsAsync() {
       finalStatus = status;
     }
 
-    // Re-ensure after grant in case the OS wiped channels on a fresh grant.
     if (finalStatus === 'granted') {
       await ensureNotificationChannels();
     }
 
     return finalStatus === 'granted';
-  } catch (error) {
-    console.warn('Error requesting notification permissions:', error);
+  } catch {
     return false;
   }
 }
@@ -400,37 +603,189 @@ export async function scheduleTimerCompletion(
   isSubtask = false,
   language: string = 'en'
 ): Promise<string> {
-  if (!Notifications || !taskId) return '';
+  const prefs = getCachedNotificationPrefs();
+  if (!Notifications || !taskId || !prefs.enabled || !prefs.timers) return '';
 
-  const t: any = translations[language as keyof typeof translations] || translations.en;
+  const t = getDict(language);
+  const isAr = language === 'ar';
 
   try {
     const kind: NotificationKind = isSubtask ? 'subtask' : 'task';
-    const file = await resolveKindSound(kind).catch(() => TYPE_SOUND[kind]);
+    const { channelId, soundFile } = await resolveChannelId(kind);
+    await ensureNotificationChannels();
     const identifier = getTimerNotificationId(taskId);
     const triggerDate = new Date(Date.now() + Math.max(1000, durationMs));
+
+    const title = isSubtask
+      ? t.notifSubtaskTitle || (isAr ? 'اكتملت المهمة الفرعية' : 'Subtask finished')
+      : t.notifTaskTitle || (isAr ? 'انتهى المؤقت' : 'Timer complete');
+    const body = isAr
+      ? `${isSubtask ? 'تم إنهاء' : 'انتهى الوقت المخصص لـ'} "${text}"`
+      : `${isSubtask ? 'Finished step:' : 'Time is up for'} ${text}`;
 
     await Notifications.scheduleNotificationAsync({
       identifier,
       content: {
-        title: isSubtask ? t.notifSubtaskTitle : t.notifTaskTitle,
-        body: (isSubtask ? t.notifSubtaskBody : t.notifTaskBody) + `"${text}"`,
-        sound: iosSound(file),
-        priority: Notifications.AndroidNotificationPriority?.MAX,
-        vibrate: [0, 500, 200, 500, 200, 500],
+        title,
+        body,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.HIGH,
         categoryIdentifier: NOTIFICATION_CATEGORIES.TIMER_COMPLETED,
-        data: { taskId, durationMinutes: Math.round(durationMs / 60000) } as TimerNotificationData,
+        data: {
+          taskId,
+          durationMinutes: Math.round(durationMs / 60000),
+          tier: 'critical',
+          kind: isSubtask ? 'subtask_done' : 'timer_done',
+          route: '/(tabs)',
+          title: text,
+        } as TimerNotificationData,
       } as any,
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: triggerDate,
-        channelId: isSubtask ? CHANNEL_IDS.subtasks : CHANNEL_IDS.tasks,
+        channelId,
       } as any,
     });
+    await enforceLocalNotificationBudget();
     return identifier;
-  } catch (error) {
-    console.warn('Error scheduling timer notification:', error);
+  } catch {
     return '';
+  }
+}
+
+export async function syncActiveTimerLiveSurface(
+  todo: {
+    _id: string;
+    text: string;
+    status: string;
+    timerStartTime?: number;
+    timerDuration?: number;
+    timerDirection?: string;
+    timeLeftAtPause?: number;
+    projectName?: string;
+  } | null,
+  language: string = 'en'
+): Promise<void> {
+  const prefs = getCachedNotificationPrefs();
+  const isAr = language === 'ar';
+
+  if (!todo || !prefs.enabled || !prefs.timers) {
+    stopIosLiveActivity();
+    await dismissActiveTimerNotifee();
+    if (Notifications) {
+      await Notifications.dismissNotificationAsync?.(getActiveTimerNotificationId()).catch(
+        () => {}
+      );
+    }
+    return;
+  }
+
+  const isRunning = todo.status === 'in_progress' && typeof todo.timerStartTime === 'number';
+  const isPaused = todo.status === 'paused';
+  if (!isRunning && !isPaused) {
+    stopIosLiveActivity();
+    await dismissActiveTimerNotifee();
+    return;
+  }
+
+  const isCountdown =
+    todo.timerDirection !== 'up' &&
+    typeof todo.timerDuration === 'number' &&
+    todo.timerDuration > 0;
+  const startMs = todo.timerStartTime || Date.now();
+  const endMs = isCountdown && isRunning ? startMs + todo.timerDuration! : undefined;
+  const elapsedMs = isRunning ? Math.max(0, Date.now() - startMs) : 0;
+  const timestampMs = isCountdown && endMs ? endMs : startMs;
+
+  const subtitle = isPaused
+    ? isAr
+      ? 'مؤقت متوقف'
+      : 'Timer paused'
+    : todo.projectName
+    ? `${todo.projectName} · ${isCountdown ? (isAr ? 'تنازلي' : 'Countdown') : isAr ? 'تصاعدي' : 'Stopwatch'}`
+    : isCountdown
+    ? isAr
+      ? 'جلسة تركيز جارية'
+      : 'Focus session running'
+    : isAr
+    ? 'مؤقت تصاعدي جارٍ'
+    : 'Stopwatch running';
+
+  // iOS Live Activity / Dynamic Island
+  if (Platform.OS === 'ios') {
+    syncIosLiveActivity({
+      taskId: todo._id,
+      title: todo.text,
+      subtitle,
+      startedAtMs: startMs,
+      endAtMs: endMs,
+      direction: isCountdown ? 'down' : 'up',
+      paused: isPaused,
+    });
+    return;
+  }
+
+  // Android Notifee Native Chronometer + Action Controls
+  if (Platform.OS === 'android' && isNotifeeAvailable()) {
+    await ensureNotificationChannels();
+    await displayActiveTimerNotifee({
+      taskId: todo._id,
+      title: todo.text,
+      subtitle,
+      channelId: ACTIVE_TIMER_CHANNEL_ID,
+      direction: isCountdown ? 'down' : 'up',
+      timestampMs,
+      paused: isPaused,
+      ...(isCountdown && todo.timerDuration
+        ? {
+            progressMax: Math.round(todo.timerDuration / 1000),
+            progressCurrent: isPaused
+              ? Math.round(Math.max(0, todo.timerDuration - (todo.timeLeftAtPause || 0)) / 1000)
+              : Math.round(elapsedMs / 1000),
+          }
+        : {}),
+      actions: [
+        isPaused
+          ? { id: TIMER_ACTIONS.RESUME, title: isAr ? 'استئناف' : 'Resume' }
+          : { id: TIMER_ACTIONS.PAUSE, title: isAr ? 'إيقاف مؤقت' : 'Pause' },
+        { id: TIMER_ACTIONS.DONE, title: isAr ? 'تم' : 'Done' },
+        ...(isCountdown ? [{ id: TIMER_ACTIONS.ADD_5M, title: isAr ? '+٥ د' : '+5m' }] : []),
+      ],
+      data: {
+        taskId: todo._id,
+        title: todo.text,
+        route: '/(tabs)',
+      },
+    });
+    return;
+  }
+
+  // Graceful fallback when Notifee isn't compiled into the dev client yet:
+  // still gives real interactive TIMER_ACTIVE buttons on the silent channel.
+  if (Notifications) {
+    await ensureNotificationChannels();
+    await Notifications.scheduleNotificationAsync({
+      identifier: getActiveTimerNotificationId(),
+      content: {
+        title: todo.text,
+        body: subtitle,
+        sticky: Platform.OS === 'android',
+        sound: false,
+        categoryIdentifier: NOTIFICATION_CATEGORIES.TIMER_ACTIVE,
+        priority: Notifications.AndroidNotificationPriority?.LOW,
+        data: {
+          taskId: todo._id,
+          tier: 'live_timer',
+          kind: 'active_timer',
+          route: '/(tabs)',
+          title: todo.text,
+        } as TimerNotificationData,
+      } as any,
+      trigger:
+        Platform.OS === 'android'
+          ? ({ channelId: ACTIVE_TIMER_CHANNEL_ID } as any)
+          : null,
+    }).catch(() => {});
   }
 }
 
@@ -439,291 +794,635 @@ export async function updateTimerNotificationText(
   newText: string,
   isSubtask = false,
   language: string = 'en'
-) {
+): Promise<void> {
   if (!Notifications || !taskId) return;
   const identifier = getTimerNotificationId(taskId);
   try {
     const scheduled = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
     const existing = scheduled.find((n) => n.identifier === identifier);
     if (existing) {
-      const t: any = translations[language as keyof typeof translations] || translations.en;
+      const isAr = language === 'ar';
       await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
       await Notifications.scheduleNotificationAsync({
         identifier,
         content: {
           ...existing.content,
-          title: isSubtask ? t.notifSubtaskTitle : t.notifTaskTitle,
-          body: (isSubtask ? t.notifSubtaskBody : t.notifTaskBody) + `"${newText}"`,
+          body: isAr
+            ? `${isSubtask ? 'تم إنهاء' : 'انتهى الوقت المخصص لـ'} "${newText}"`
+            : `${isSubtask ? 'Finished step:' : 'Time is up for'} ${newText}`,
         } as any,
         trigger: existing.trigger as any,
       });
     }
-  } catch (error) {
-    console.warn('Error updating timer notification:', error);
-  }
+  } catch {}
 }
 
-export async function cancelTaskNotification(taskId: string) {
-  if (!Notifications || !taskId) return;
-
+export async function cancelTaskNotification(taskId: string): Promise<void> {
+  if (!taskId) return;
   try {
     const identifier = getTimerNotificationId(taskId);
-    await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
-    if (Notifications.dismissNotificationAsync) {
-      await Notifications.dismissNotificationAsync(identifier).catch(() => {});
+    if (Notifications) {
+      await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
+      await Notifications.dismissNotificationAsync?.(identifier).catch(() => {});
     }
-  } catch (error) {
-    console.log('Error cancelling notification:', error);
-  }
+    await dismissNotifeeById(identifier);
+  } catch {}
 }
 
-/**
- * Schedule a notification for a specific reminder at its due date/time.
- * `taskId` is optional but recommended: it keys the identifier by task+date
- * so re-saving the same reminder replaces the previous entry instead of
- * stacking duplicates (and so the series-cancel sweep can find it).
- */
 export async function scheduleReminderNotification(
   title: string,
   dueDateMs: number,
   language: string = 'en',
   taskId?: string
 ): Promise<string> {
-  if (!Notifications) return '';
+  const prefs = getCachedNotificationPrefs();
+  if (!Notifications || !prefs.enabled || !prefs.reminders) return '';
 
-  const t: any = translations[language as keyof typeof translations] || translations.en;
+  const t = getDict(language);
+  const isAr = language === 'ar';
 
   try {
-    const file = await resolveKindSound('reminder').catch(() => TYPE_SOUND.reminder);
+    const { channelId, soundFile } = await resolveChannelId('reminder');
+    await ensureNotificationChannels();
     const now = Date.now();
-    // If the reminder time passed more than 30s ago without repeat, skip it.
     if (dueDateMs < now - 30000) return '';
     const triggerDate = dueDateMs <= now ? new Date(now + 1500) : new Date(dueDateMs);
-
     const identifier = taskId ? getReminderNotificationId(taskId, dueDateMs) : undefined;
+
     const id = await Notifications.scheduleNotificationAsync({
       ...(identifier ? { identifier } : {}),
       content: {
-        title: t.reminderNotifTitle || '⏰ Reminder',
-        body: (t.reminderNotifBody || 'Time for: ') + `"${title}"`,
-        sound: iosSound(file),
-        priority: Notifications.AndroidNotificationPriority?.MAX,
-        sticky: false,
+        title: t.reminderNotifTitle || (isAr ? 'تذكير' : 'Reminder'),
+        body: title,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.HIGH,
+        categoryIdentifier: NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,
         autoDismiss: true,
-        vibrate: [0, 500, 200, 500, 200, 500],
-        data: taskId ? { taskId, dueDate: dueDateMs } : undefined,
+        data: {
+          taskId: taskId || '',
+          dueDate: dueDateMs,
+          tier: 'critical',
+          kind: 'reminder',
+          route: '/(tabs)/notes',
+          title,
+        } as TimerNotificationData,
       } as any,
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: triggerDate,
-        channelId: CHANNEL_IDS.reminders,
+        channelId,
       } as any,
     });
+    await enforceLocalNotificationBudget();
     return id;
-  } catch (error) {
-    console.warn('Error scheduling reminder notification:', error);
+  } catch {
     return '';
   }
 }
 
-/**
- * Show an immediate notification when a task is completed.
- * Keyed by taskId to replace any existing completion notice in the tray.
- */
-export async function showTaskCompletedNotification(title: string, language: string = 'en', taskId?: string) {
-  if (!Notifications) return;
+export async function scheduleRepeatingReminder(
+  taskId: string,
+  title: string,
+  firstOccurrenceMs: number,
+  repeatPeriod: RepeatPeriod = 'none',
+  repeatCount: number = 1,
+  language: string = 'en'
+): Promise<number> {
+  const prefs = getCachedNotificationPrefs();
+  if (!Notifications || !prefs.enabled || !prefs.reminders || repeatPeriod === 'none') return 0;
 
-  const t: any = translations[language as keyof typeof translations] || translations.en;
+  const t = getDict(language);
+  const isAr = language === 'ar';
+  // Keep repeating occurrences bounded so we never exhaust iOS's 64-slot limit.
+  const maxOccurrences = Math.min(clampRepeatCount(repeatCount) + 1, 12);
+  const now = Date.now();
 
   try {
-    const file = await resolveKindSound('completion').catch(() => TYPE_SOUND.completion);
-    const identifier = taskId ? `completion_${taskId}` : undefined;
-    
-    // Dismiss any active timer notification for this task first so they don't stack
-    if (taskId && Notifications.dismissNotificationAsync) {
-      await Notifications.dismissNotificationAsync(getTimerNotificationId(taskId)).catch(() => {});
-    }
+    const { channelId, soundFile } = await resolveChannelId('reminder');
+    await ensureNotificationChannels();
 
-    await Notifications.scheduleNotificationAsync({
-      ...(identifier ? { identifier } : {}),
-      content: {
-        title: t.taskCompletedNotifTitle || '🎯 Task Completed!',
-        body: (t.taskCompletedNotifBody || 'Great job finishing: ') + `"${title}"`,
-        sound: iosSound(file),
-        priority: Notifications.AndroidNotificationPriority?.HIGH,
-        data: taskId ? { taskId } : undefined,
-      } as any,
-      trigger: {
-        channelId: CHANNEL_IDS.completion,
-      } as any,
-    });
-  } catch (error) {
-    console.warn('Error showing task completed notification:', error);
+    let scheduled = 0;
+    let idx = 0;
+    while (scheduled < maxOccurrences && idx < 400) {
+      const occurrence = computeRepeatOccurrence(firstOccurrenceMs, repeatPeriod, idx);
+      idx++;
+      let triggerDate = new Date(occurrence);
+      if (occurrence <= now) {
+        if (scheduled === 0 && idx === 1 && occurrence >= now - 30000) {
+          triggerDate = new Date(now + 1500);
+        } else {
+          continue;
+        }
+      }
+
+      await Notifications.scheduleNotificationAsync({
+        identifier: getReminderNotificationId(taskId, occurrence),
+        content: {
+          title: t.reminderNotifTitle || (isAr ? 'تذكير' : 'Reminder'),
+          body: title,
+          sound: iosSound(soundFile),
+          priority: Notifications.AndroidNotificationPriority?.HIGH,
+          categoryIdentifier: NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,
+          autoDismiss: true,
+          data: {
+            taskId,
+            dueDate: occurrence,
+            tier: 'critical',
+            kind: 'reminder',
+            route: '/(tabs)/notes',
+            title,
+          } as TimerNotificationData,
+        } as any,
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: triggerDate,
+          channelId,
+        } as any,
+      });
+      scheduled++;
+    }
+    await enforceLocalNotificationBudget();
+    return scheduled;
+  } catch {
+    return 0;
   }
 }
 
-/**
- * Schedule a DATE-trigger reminder when a task's dueDate arrives.
- * Best practice: tasks with deadlines notify at the deadline instead of
- * silently flipping to overdue.
- */
+export async function cancelReminderSeries(taskId: string): Promise<void> {
+  if (!Notifications || !taskId) return;
+  try {
+    const prefix = `reminder_${taskId}_`;
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
+    for (const item of scheduled) {
+      const identifier = item?.identifier;
+      if (typeof identifier !== 'string') continue;
+      if (identifier.startsWith(prefix) || identifier === `reminder_${taskId}`) {
+        await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
+      }
+    }
+    if (Notifications.dismissNotificationAsync) {
+      await Notifications.dismissNotificationAsync(`reminder_${taskId}`).catch(() => {});
+      const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
+      for (const item of presented) {
+        const id = item?.request?.identifier;
+        if (typeof id === 'string' && (id.startsWith(prefix) || id === `reminder_${taskId}`)) {
+          await Notifications.dismissNotificationAsync(id).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+}
+
+export async function dismissAllNotificationsForTask(taskId: string): Promise<void> {
+  if (!taskId) return;
+  try {
+    if (Notifications) {
+      await Notifications.dismissNotificationAsync?.(getTimerNotificationId(taskId)).catch(() => {});
+      await Notifications.dismissNotificationAsync?.(getDeadlineNotificationId(taskId)).catch(
+        () => {}
+      );
+      await Notifications.dismissNotificationAsync?.(getOverdueNotificationId(taskId)).catch(
+        () => {}
+      );
+      await Notifications.dismissNotificationAsync?.(`completion_${taskId}`).catch(() => {});
+      await Notifications.dismissNotificationAsync?.(getRunawayNotificationId(taskId)).catch(
+        () => {}
+      );
+    }
+    await dismissNotifeeById(getOverdueNotificationId(taskId));
+    await dismissNotifeeById(getRunawayNotificationId(taskId));
+    await cancelReminderSeries(taskId);
+  } catch {}
+}
+
+export async function showTaskCompletedNotification(
+  title: string,
+  language: string = 'en',
+  taskId?: string
+): Promise<void> {
+  const prefs = getCachedNotificationPrefs();
+  if (!prefs.enabled || !prefs.timers) return;
+  const isAr = language === 'ar';
+  const t = getDict(language);
+
+  // Foreground manual checks stay Tier 4 (subtle in-app toast only).
+  if (AppState.currentState === 'active') {
+    showNotificationToast({
+      title: t.taskCompletedNotifTitle || (isAr ? 'اكتملت المهمة' : 'Task completed'),
+      body: title,
+      tone: 'success',
+      taskId,
+      route: '/(tabs)',
+    });
+    return;
+  }
+
+  if (!Notifications) return;
+  try {
+    const { channelId, soundFile } = await resolveChannelId('completion');
+    if (taskId) {
+      await Notifications.dismissNotificationAsync?.(getTimerNotificationId(taskId)).catch(() => {});
+    }
+    await Notifications.scheduleNotificationAsync({
+      identifier: taskId ? `completion_${taskId}` : `completion_${Date.now()}`,
+      content: {
+        title: t.taskCompletedNotifTitle || (isAr ? 'اكتملت المهمة' : 'Task completed'),
+        body: title,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.DEFAULT,
+        data: {
+          taskId: taskId || '',
+          tier: 'info',
+          kind: 'completion',
+          route: '/(tabs)',
+          title,
+        } as TimerNotificationData,
+      } as any,
+      trigger: Platform.OS === 'android' ? ({ channelId } as any) : null,
+    });
+  } catch {}
+}
+
 export async function scheduleDeadlineReminder(
   taskId: string,
   title: string,
   dueDateMs: number,
   language: string = 'en'
 ): Promise<string> {
-  if (!Notifications) return '';
+  const prefs = getCachedNotificationPrefs();
+  if (!Notifications || !prefs.enabled || !prefs.reminders) return '';
+  if (!isExplicitClockTime(dueDateMs)) return '';
 
-  const t: any = translations[language as keyof typeof translations] || translations.en;
+  const t = getDict(language);
+  const isAr = language === 'ar';
 
   try {
     const now = Date.now();
     if (dueDateMs <= now) return '';
-    const file = await resolveKindSound('overdue').catch(() => TYPE_SOUND.overdue);
-    await ensureNotificationChannels().catch(() => {});
+    const { channelId, soundFile } = await resolveChannelId('overdue');
+    await ensureNotificationChannels();
+
     const id = await Notifications.scheduleNotificationAsync({
       identifier: getDeadlineNotificationId(taskId),
       content: {
-        title: t.deadlineNotifTitle || '⏳ Due now',
-        body: (t.deadlineNotifBody || 'This task is due: ') + `"${title}"`,
-        sound: iosSound(file),
-        priority: Notifications.AndroidNotificationPriority?.MAX,
-        vibrate: [0, 500, 200, 500, 200, 500],
-        data: { taskId } as any,
+        title: t.deadlineNotifTitle || (isAr ? 'حان الموعد النهائي' : 'Due now'),
+        body: title,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.HIGH,
+        categoryIdentifier: NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,
+        data: {
+          taskId,
+          dueDate: dueDateMs,
+          tier: 'critical',
+          kind: 'deadline',
+          route: '/(tabs)',
+          title,
+        } as TimerNotificationData,
       } as any,
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: new Date(dueDateMs),
-        channelId: CHANNEL_IDS.overdue,
+        channelId,
       } as any,
     });
+    await enforceLocalNotificationBudget();
     return id;
-  } catch (error) {
-    console.warn('Error scheduling deadline notification:', error);
+  } catch {
     return '';
   }
 }
 
-export async function cancelDeadlineReminder(taskId: string) {
+export async function cancelDeadlineReminder(taskId: string): Promise<void> {
   if (!Notifications || !taskId) return;
   try {
-    await Notifications.cancelScheduledNotificationAsync(getDeadlineNotificationId(taskId));
-  } catch (error) {
-    console.log('Error cancelling deadline notification:', error);
+    await Notifications.cancelScheduledNotificationAsync(getDeadlineNotificationId(taskId)).catch(
+      () => {}
+    );
+  } catch {}
+}
+
+export async function showOverdueNudge(
+  title: string,
+  language: string = 'en',
+  taskId?: string
+): Promise<void> {
+  const prefs = getCachedNotificationPrefs();
+  if (!prefs.enabled || !prefs.reminders) return;
+  const t = getDict(language);
+  const isAr = language === 'ar';
+
+  if (AppState.currentState === 'active') {
+    showNotificationToast({
+      title: t.overdueNotifTitle || (isAr ? 'مهمة متأخرة' : 'Past due'),
+      body: title,
+      tone: 'warning',
+      taskId,
+      route: '/(tabs)',
+    });
+    return;
+  }
+
+  const { channelId, soundFile } = await resolveChannelId('overdue');
+  await ensureNotificationChannels();
+
+  if (Platform.OS === 'android' && isNotifeeAvailable()) {
+    const ok = await displayRichNotificationNotifee({
+      id: taskId ? getOverdueNotificationId(taskId) : `overdue_${Date.now()}`,
+      title: t.overdueNotifTitle || (isAr ? 'مهمة متأخرة' : 'Past due'),
+      body: title,
+      bigText: isAr
+        ? `تجاوزت المهمة "${title}" موعدها المحدد. يمكنك إنجازها الآن أو البدء بها أو تأجيلها.`
+        : `"${title}" passed its scheduled time. Mark it done, start focusing, or snooze 15m.`,
+      subtitle: isAr ? 'الموعد النهائي' : 'Deadline',
+      channelId,
+      sound: androidSound(soundFile),
+      actions: [
+        { id: REMINDER_ACTIONS.DONE, title: isAr ? 'تم' : 'Done' },
+        { id: REMINDER_ACTIONS.START_FOCUS, title: isAr ? 'ابدأ' : 'Start Focus' },
+        { id: REMINDER_ACTIONS.SNOOZE_15M, title: isAr ? 'تأجيل ١٥ د' : 'Snooze 15m' },
+      ],
+      data: {
+        taskId: taskId || '',
+        tier: 'critical',
+        kind: 'overdue',
+        route: '/(tabs)',
+        title,
+      },
+    });
+    if (ok) return;
+  }
+
+  if (!Notifications) return;
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: taskId ? getOverdueNotificationId(taskId) : undefined,
+      content: {
+        title: t.overdueNotifTitle || (isAr ? 'مهمة متأخرة' : 'Past due'),
+        body: title,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.HIGH,
+        categoryIdentifier: NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,
+        data: {
+          taskId: taskId || '',
+          tier: 'critical',
+          kind: 'overdue',
+          route: '/(tabs)',
+          title,
+        } as TimerNotificationData,
+      } as any,
+      trigger: Platform.OS === 'android' ? ({ channelId } as any) : null,
+    });
+  } catch {}
+}
+
+/**
+ * Bundle multiple overdue tasks into a single calm InboxStyle digest instead
+ * of spamming N separate banners.
+ */
+export async function showOverdueDigest(
+  tasks: { id: string; title: string }[],
+  language: string = 'en'
+): Promise<void> {
+  if (tasks.length === 0) return;
+  if (tasks.length === 1) {
+    await showOverdueNudge(tasks[0].title, language, tasks[0].id);
+    return;
+  }
+
+  const prefs = getCachedNotificationPrefs();
+  if (!prefs.enabled || !prefs.reminders) return;
+  const isAr = language === 'ar';
+  const title = isAr
+    ? `${tasks.length} مهام تجاوزت موعدها`
+    : `${tasks.length} tasks past due`;
+  const body = tasks
+    .slice(0, 3)
+    .map((x) => x.title)
+    .join(' · ');
+
+  if (AppState.currentState === 'active') {
+    showNotificationToast({ title, body, tone: 'warning', route: '/(tabs)' });
+    return;
+  }
+
+  const { channelId, soundFile } = await resolveChannelId('overdue');
+  await ensureNotificationChannels();
+
+  if (Platform.OS === 'android' && isNotifeeAvailable()) {
+    const ok = await displayRichNotificationNotifee({
+      id: NOTIFEE_OVERDUE_DIGEST_ID,
+      title,
+      body,
+      subtitle: isAr ? 'ملخص المواعيد' : 'Due digest',
+      inboxLines: tasks.slice(0, 6).map((x) => `• ${x.title}`),
+      summaryText: isAr ? 'افتح لتحديد الأولويات' : 'Open to prioritize',
+      channelId,
+      sound: androidSound(soundFile),
+      data: { tier: 'nudge', kind: 'overdue_digest', route: '/(tabs)' },
+    });
+    if (ok) return;
+  }
+
+  if (!Notifications) return;
+  await Notifications.scheduleNotificationAsync({
+    identifier: NOTIFEE_OVERDUE_DIGEST_ID,
+    content: {
+      title,
+      body,
+      sound: iosSound(soundFile),
+      priority: Notifications.AndroidNotificationPriority?.DEFAULT,
+      data: { tier: 'nudge', kind: 'overdue_digest', route: '/(tabs)' },
+    } as any,
+    trigger: Platform.OS === 'android' ? ({ channelId } as any) : null,
+  }).catch(() => {});
+}
+
+export async function showRunawayTimerCheckIn(
+  taskId: string,
+  title: string,
+  elapsedHours: number,
+  language: string = 'en'
+): Promise<void> {
+  const prefs = getCachedNotificationPrefs();
+  if (!prefs.enabled || !prefs.timers) return;
+  const isAr = language === 'ar';
+  const roundedHrs = Math.max(1, Math.round(elapsedHours * 10) / 10);
+  const notifTitle = isAr ? 'هل لا زلت تعمل؟' : 'Still working on this?';
+  const body = isAr
+    ? `مؤقت "${title}" يعمل منذ ${roundedHrs} ساعة.`
+    : `"${title}" has been running for ${roundedHrs}h.`;
+
+  if (AppState.currentState === 'active') {
+    showNotificationToast({
+      title: notifTitle,
+      body,
+      tone: 'timer',
+      taskId,
+      route: '/(tabs)',
+    });
+    return;
+  }
+
+  const { channelId, soundFile } = await resolveChannelId('task');
+  await ensureNotificationChannels();
+
+  if (Platform.OS === 'android' && isNotifeeAvailable()) {
+    const ok = await displayRichNotificationNotifee({
+      id: getRunawayNotificationId(taskId),
+      title: notifTitle,
+      body,
+      bigText: body,
+      subtitle: isAr ? 'مراقبة المؤقت' : 'Timer check-in',
+      channelId,
+      sound: androidSound(soundFile),
+      actions: [
+        { id: RUNAWAY_ACTIONS.STILL_GOING, title: isAr ? 'لا زلت أعمل' : 'Still Going' },
+        { id: RUNAWAY_ACTIONS.WRAP_UP, title: isAr ? 'إنهاء' : 'Wrap Up' },
+      ],
+      data: {
+        taskId,
+        tier: 'nudge',
+        kind: 'runaway_timer',
+        route: '/(tabs)',
+        title,
+      },
+    });
+    if (ok) return;
+  }
+
+  if (!Notifications) return;
+  await Notifications.scheduleNotificationAsync({
+    identifier: getRunawayNotificationId(taskId),
+    content: {
+      title: notifTitle,
+      body,
+      sound: iosSound(soundFile),
+      categoryIdentifier: NOTIFICATION_CATEGORIES.RUNAWAY_TIMER,
+      data: {
+        taskId,
+        tier: 'nudge',
+        kind: 'runaway_timer',
+        route: '/(tabs)',
+        title,
+      } as TimerNotificationData,
+    } as any,
+    trigger: Platform.OS === 'android' ? ({ channelId } as any) : null,
+  }).catch(() => {});
+}
+
+/**
+ * Local adaptive nudge (replaces static 9 AM / 8 PM DAILY loops).
+ * Scheduled as a single DATE trigger at the user's learned peak hour.
+ */
+export async function scheduleAdaptiveLocalNudge(opts: {
+  slot: string;
+  triggerAtMs: number;
+  title: string;
+  body: string;
+  kind?: string;
+}): Promise<void> {
+  const prefs = getCachedNotificationPrefs();
+  if (!Notifications || !prefs.enabled || !prefs.dailyNudges) return;
+  if (opts.triggerAtMs <= Date.now() + 30000) return;
+
+  try {
+    const { channelId, soundFile } = await resolveChannelId('morning');
+    await ensureNotificationChannels();
+
+    await Notifications.scheduleNotificationAsync({
+      identifier: getAdaptiveNudgeId(opts.slot),
+      content: {
+        title: opts.title,
+        body: opts.body,
+        sound: iosSound(soundFile),
+        priority: Notifications.AndroidNotificationPriority?.DEFAULT,
+        data: {
+          tier: 'nudge',
+          kind: opts.kind || 'adaptive_nudge',
+          route: '/(tabs)',
+        } as TimerNotificationData,
+      } as any,
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: new Date(opts.triggerAtMs),
+        channelId,
+      } as any,
+    });
+    await enforceLocalNotificationBudget();
+  } catch {}
+}
+
+export async function cancelStaticDailyReminders(): Promise<void> {
+  if (!Notifications) return;
+  await Notifications.cancelScheduledNotificationAsync(getMorningNotificationId()).catch(() => {});
+  await Notifications.cancelScheduledNotificationAsync(getEveningNotificationId()).catch(() => {});
+  await Notifications.cancelScheduledNotificationAsync(getAdaptiveNudgeId('peak')).catch(() => {});
+  await Notifications.cancelScheduledNotificationAsync(getAdaptiveNudgeId('evening')).catch(
+    () => {}
+  );
+}
+
+/** Kept as safe no-ops for backward compatibility while callers migrate. */
+export async function scheduleMorningReminder(_todos: any[], _language: string = 'en') {
+  if (Notifications) {
+    await Notifications.cancelScheduledNotificationAsync(getMorningNotificationId()).catch(
+      () => {}
+    );
   }
 }
 
-/** Immediate nudge when a deadline has just passed. */
-export async function showOverdueNudge(title: string, language: string = 'en', taskId?: string) {
-  if (!Notifications) return;
-
-  const t: any = translations[language as keyof typeof translations] || translations.en;
-
-  try {
-    const file = await resolveKindSound('overdue').catch(() => TYPE_SOUND.overdue);
-    await Notifications.scheduleNotificationAsync({
-      // Stable per-task identifier: a repeat for the same task REPLACES the
-      // previous entry instead of stacking a new one (was the spam cause).
-      identifier: taskId ? `overdue_${taskId}` : undefined,
-      content: {
-        title: t.overdueNotifTitle || '⚠️ Overdue',
-        body: (t.overdueNotifBody || 'You missed the deadline for: ') + `"${title}"`,
-        sound: iosSound(file),
-        priority: Notifications.AndroidNotificationPriority?.MAX,
-        vibrate: [0, 500, 200, 500, 200, 500],
-      } as any,
-      // Immediate delivery. Keep channelId so the overdue channel's sound
-      // and importance still apply (Android reads them from the channel).
-      trigger: {
-        channelId: CHANNEL_IDS.overdue,
-      } as any,
-    });
-  } catch (error) {
-    console.warn('Error showing overdue nudge:', error);
+export async function scheduleEveningReminder(_todos: any[], _language: string = 'en') {
+  if (Notifications) {
+    await Notifications.cancelScheduledNotificationAsync(getEveningNotificationId()).catch(
+      () => {}
+    );
   }
 }
 
-export async function scheduleMorningReminder(todos: any[], language: string = 'en') {
-  if (!Notifications) return;
+/** Diagnostics snapshot for the Developer Notification Inspector. */
+export async function getNotificationDiagnostics() {
+  const scheduled = Notifications
+    ? await Notifications.getAllScheduledNotificationsAsync().catch(() => [])
+    : [];
+  const presented = Notifications?.getPresentedNotificationsAsync
+    ? await Notifications.getPresentedNotificationsAsync().catch(() => [])
+    : [];
+  const perms = Notifications
+    ? await Notifications.getPermissionsAsync().catch(() => null)
+    : null;
+  const channels =
+    Notifications && Platform.OS === 'android'
+      ? await Notifications.getNotificationChannelsAsync().catch(() => [])
+      : [];
+  const pushToken = await AsyncStorage.getItem('NIZAM_EXPO_PUSH_TOKEN').catch(() => null);
 
-  try {
-    const todayStart = new Date().setHours(0, 0, 0, 0);
-    const tomorrowStart = todayStart + 86400000;
-
-    const todayTasks = todos.filter((t) => {
-      if (t.status === 'done') return false;
-      return !t.date || (t.date >= todayStart && t.date < tomorrowStart);
-    });
-
-    const count = todayTasks.length;
-
-    if (count === 0) {
-      await Notifications.cancelScheduledNotificationAsync(getMorningNotificationId());
-      return;
-    }
-
-    const file = await resolveKindSound('morning').catch(() => TYPE_SOUND.morning);
-    const body = count === 1 ? `You have 1 task scheduled for today.` : `You have ${count} tasks scheduled for today.`;
-
-    await Notifications.scheduleNotificationAsync({
-      identifier: getMorningNotificationId(),
-      content: {
-        title: 'Good Morning! 🌅',
-        body,
-        sound: iosSound(file),
-        categoryIdentifier: 'daily_morning',
-      } as any,
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: 9,
-        minute: 0,
-        channelId: CHANNEL_IDS.morning,
-      } as any,
-    });
-  } catch (error) {
-    console.warn('Error scheduling morning reminder:', error);
-  }
-}
-
-export async function scheduleEveningReminder(todos: any[], language: string = 'en') {
-  if (!Notifications) return;
-
-  try {
-    const todayStart = new Date().setHours(0, 0, 0, 0);
-    const missedTasks = todos.filter((t) => {
-      if (t.status === 'done') return false;
-      if (t.status === 'not_done') return true;
-      if (t.date !== undefined && t.date < todayStart) return true;
-      return false;
-    });
-
-    const count = missedTasks.length;
-
-    if (count === 0) {
-      await Notifications.cancelScheduledNotificationAsync(getEveningNotificationId());
-      return;
-    }
-
-    const file = await resolveKindSound('evening').catch(() => TYPE_SOUND.evening);
-    const body = count === 1 ? `You missed 1 task. Let's plan for tomorrow!` : `You missed ${count} tasks. Let's plan for tomorrow!`;
-
-    await Notifications.scheduleNotificationAsync({
-      identifier: getEveningNotificationId(),
-      content: {
-        title: 'Evening Summary 🌙',
-        body,
-        sound: iosSound(file),
-        categoryIdentifier: 'daily_evening',
-      } as any,
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: 20,
-        minute: 0,
-        channelId: CHANNEL_IDS.evening,
-      } as any,
-    });
-  } catch (error) {
-    console.warn('Error scheduling evening reminder:', error);
-  }
+  return {
+    permissionStatus: perms?.status ?? 'unavailable',
+    scheduledCount: scheduled.length,
+    slotBudget: MAX_LOCAL_SLOTS,
+    presentedCount: presented.length,
+    channels: (channels || []).map((c: any) => ({
+      id: c.id,
+      name: c.name,
+      importance: c.importance,
+      sound: c.sound,
+      bypassDnd: c.bypassDnd,
+    })),
+    scheduled: (scheduled || []).map((s: any) => {
+      const tr = s?.trigger;
+      let fireAt: number | null = null;
+      if (tr && typeof tr.value === 'number') fireAt = tr.value;
+      else if (tr && typeof tr.date === 'number') fireAt = tr.date;
+      else if (tr && tr.date instanceof Date) fireAt = tr.date.getTime();
+      return {
+        id: s.identifier,
+        title: s.content?.title || '',
+        body: s.content?.body || '',
+        channelId: tr?.channelId || null,
+        fireAt,
+      };
+    }),
+    notifeeAvailable: isNotifeeAvailable(),
+    pushToken,
+  };
 }

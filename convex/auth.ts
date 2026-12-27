@@ -250,6 +250,8 @@ export const getUserSettings = query({
     return {
       language: user.language || "en",
       notificationsEnabled: user.notificationsEnabled ?? true,
+      notificationPreferences: user.notificationPreferences ?? null,
+      notificationSound: user.notificationSound ?? "default",
       name: user.name,
       email: user.email,
       isAnonymous: user.isAnonymous ?? false,
@@ -268,6 +270,17 @@ export const updateSettings = mutation({
     language: v.optional(v.string()),
     notificationsEnabled: v.optional(v.boolean()),
     notificationSound: v.optional(v.string()),
+    notificationPreferences: v.optional(
+      v.object({
+        timers: v.optional(v.boolean()),
+        reminders: v.optional(v.boolean()),
+        dailyNudges: v.optional(v.boolean()),
+        streakRescue: v.optional(v.boolean()),
+        prayerQuietMode: v.optional(v.boolean()),
+        quietHoursStart: v.optional(v.number()),
+        quietHoursEnd: v.optional(v.number()),
+      })
+    ),
     name: v.optional(v.string()),
     email: v.optional(v.string()),
     dayStartMinutes: v.optional(v.number()),
@@ -298,6 +311,157 @@ export const updateSettings = mutation({
 
 export const generateUploadUrl = mutation(async (ctx) => {
   return await ctx.storage.generateUploadUrl();
+});
+
+// Moves every user-owned document from one account id to another. Called when
+// a local guest / anonymous session is upgraded or linked to a real account so
+// tasks, spaces, goals and companion data follow the user instead of sitting
+// under an orphaned id (which made the cloud look empty while the device still
+// had cached data).
+export const reassignUserData = mutation({
+  args: {
+    fromUserId: v.string(),
+    toUserId: v.id("users"),
+  },
+  handler: async (ctx, args) => {
+    const fromUserId = args.fromUserId;
+    const toUserId = args.toUserId;
+    if (!fromUserId || fromUserId === toUserId) return { moved: 0 };
+
+    const target = await ctx.db.get(toUserId);
+    if (!target) throw new ConvexError("INVALID_ACCOUNT");
+
+    let moved = 0;
+    const patchDocs = async (docs: { _id: any }[]) => {
+      for (const doc of docs) {
+        await ctx.db.patch(doc._id, { userId: toUserId });
+        moved++;
+      }
+    };
+
+    await patchDocs(
+      await ctx.db
+        .query("todos")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("projectCategories")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("projectSubCategories")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("projects")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("projectResources")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("projectChecklists")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("taskChecklists")
+        .filter((q) => q.eq(q.field("userId"), fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("yearlyGoals")
+        .withIndex("by_user_year", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("yearlyAchievements")
+        .withIndex("by_user_year", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("monthlyBlueprints")
+        .withIndex("by_user_year", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("categoryItems")
+        .filter((q) => q.eq(q.field("userId"), fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("topicNodes")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("topicEdges")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("userInsights")
+        .withIndex("by_user_period", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("daySessions")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("activityLogs")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("spongyWidgets")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("spongyMemories")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("spongyMessages")
+        .withIndex("by_user", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+    await patchDocs(
+      await ctx.db
+        .query("notificationEvents")
+        .withIndex("by_user_and_createdAt", (q) => q.eq("userId", fromUserId))
+        .collect()
+    );
+
+    return { moved };
+  },
 });
 
 export const updateProfilePicture = mutation({

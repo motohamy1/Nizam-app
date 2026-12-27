@@ -22,7 +22,8 @@ import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useTranslation } from '@/utils/i18n';
 import { getServerNow } from '@/utils/offlineStorage';
-import { scheduleTimerCompletion } from '@/utils/notifications';
+import { computeSequentialDefaultStart } from '@/utils/taskTimeline';
+import { formatTimeOfDay } from '@/utils/dayWindow';
 import { api } from '@/convex/_generated/api';
 import { Id } from '@/convex/_generated/dataModel';
 
@@ -80,6 +81,13 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
   );
   const allGoals = useMemo(() => allGoalsData ?? [], [allGoalsData]);
 
+  const existingTodosData = useOfflineQuery<any[]>(
+    'todos',
+    api.todos.get,
+    userId ? { userId } : 'skip'
+  );
+  const existingTodos = useMemo(() => existingTodosData ?? [], [existingTodosData]);
+
   // Form State
   const [title, setTitle] = useState('');
   const [selectedDate, setSelectedDate] = useState<number>(initialDate || startOfDay(Date.now()));
@@ -133,7 +141,20 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
   // Active Popup Option
   const [activeOption, setActiveOption] = useState<ActiveOptionType>(null);
   const [startImmediately, setStartImmediately] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<'sequential' | 'concurrent'>('sequential');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const overlapInfo = useMemo(() => {
+    if (timerDirection !== 'down' || !timerMs || timerMs <= 0) {
+      return {
+        hasOverlap: false,
+        conflictingTaskTitle: null,
+        suggestedStartMs: selectedDate,
+        concurrentStartMs: selectedDate,
+      };
+    }
+    return computeSequentialDefaultStart(existingTodos, selectedDate, timerMs, getServerNow());
+  }, [existingTodos, selectedDate, timerMs, timerDirection]);
 
   // Reset form when modal opens
   useEffect(() => {
@@ -155,6 +176,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
       setNewSubtaskText('');
       setActiveOption(null);
       setStartImmediately(false);
+      setScheduleMode('sequential');
       setIsSubmitting(false);
     }
   }, [visible, initialDate, defaultProjectId]);
@@ -210,9 +232,18 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
       setIsSubmitting(true);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+      const shouldQueueSequentially =
+        timerDirection === 'down' &&
+        Boolean(timerMs && timerMs > 0) &&
+        overlapInfo.hasOverlap &&
+        scheduleMode === 'sequential' &&
+        !startImmediately;
       const startNowTs = startImmediately ? getServerNow() : undefined;
-      const effectiveDueDate =
-        startImmediately && selectedDate === todayTs ? startNowTs! : selectedDate;
+      const effectiveDueDate = shouldQueueSequentially
+        ? overlapInfo.suggestedStartMs
+        : startImmediately && selectedDate === todayTs
+        ? undefined
+        : selectedDate;
       const resolvedTimerDirection = timerMs
         ? timerDirection
         : timerDirection === 'up' || startImmediately
@@ -224,8 +255,8 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
         text: trimmedTitle,
         status: startImmediately ? 'in_progress' : 'not_started',
         ...(startNowTs !== undefined ? { timerStartTime: startNowTs } : {}),
-        date: effectiveDueDate,
-        dueDate: effectiveDueDate,
+        date: selectedDate,
+        ...(effectiveDueDate !== undefined ? { dueDate: effectiveDueDate } : {}),
         priority: priority as any,
         categoryId: selectedCategoryId,
         subCategoryId: selectedSubCategoryId,
@@ -234,16 +265,6 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
         timerDuration: timerMs || undefined,
         timerDirection: resolvedTimerDirection,
       });
-
-      if (startImmediately && newTodoId && timerMs && timerDirection !== 'up') {
-        scheduleTimerCompletion(
-          String(newTodoId),
-          trimmedTitle,
-          timerMs,
-          false,
-          language
-        ).catch(() => {});
-      }
 
       // If user added subtasks in QuickAdd, create them linked to the new parent task
       if (newTodoId && subtasks.length > 0) {
@@ -1121,13 +1142,67 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
               onSubmitEditing={handleSubmit}
             />
 
+            {/* Inline sequential queue notice (zero popup friction) */}
+            {timerDirection === 'down' && Boolean(timerMs && timerMs > 0) && overlapInfo.hasOverlap && (
+              <View style={[styles.queueNotice, isArabic && styles.rowRtl]}>
+                <Ionicons
+                  name={scheduleMode === 'sequential' && !startImmediately ? 'git-commit-outline' : 'layers-outline'}
+                  size={14}
+                  color={scheduleMode === 'sequential' && !startImmediately ? '#4ADE80' : '#FBBF24'}
+                />
+                <Text style={[styles.queueNoticeText, isArabic && { textAlign: 'right' }]} numberOfLines={1}>
+                  {scheduleMode === 'sequential' && !startImmediately
+                    ? (() => {
+                        const dt = new Date(overlapInfo.suggestedStartMs);
+                        const mins = dt.getHours() * 60 + dt.getMinutes();
+                        return isArabic
+                          ? `مجدولة بعد "${overlapInfo.conflictingTaskTitle || ''}" · ${formatTimeOfDay(mins, true)}`
+                          : `Queued after "${overlapInfo.conflictingTaskTitle || ''}" · ${formatTimeOfDay(mins, false)}`;
+                      })()
+                    : isArabic
+                    ? `بالتوازي مع "${overlapInfo.conflictingTaskTitle || ''}"`
+                    : `Running alongside "${overlapInfo.conflictingTaskTitle || ''}"`}
+                </Text>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    if (scheduleMode === 'sequential' && !startImmediately) {
+                      setScheduleMode('concurrent');
+                    } else {
+                      setScheduleMode('sequential');
+                      setStartImmediately(false);
+                    }
+                  }}
+                  style={styles.queueTogglePill}
+                >
+                  <Text style={styles.queueToggleText}>
+                    {scheduleMode === 'sequential' && !startImmediately
+                      ? isArabic
+                        ? 'في نفس الوقت'
+                        : 'Run same time'
+                      : isArabic
+                      ? 'بعدها'
+                      : 'Queue after'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {/* Bottom Row: Icons (without text) on Left + Submit Button on Right */}
             <View style={[styles.toolsRow, isArabic && styles.rowRtl]}>
               {/* Left: Row of clean icons without text */}
-              <View style={[styles.iconsGroup, isArabic && styles.rowRtl]}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="always"
+                style={styles.iconsScroll}
+                contentContainerStyle={[styles.iconsGroup, isArabic && styles.iconsGroupRtl]}
+              >
                 {/* 1. Date Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('date')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'date' && styles.iconBtnActive,
@@ -1137,7 +1212,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name="calendar-outline"
-                    size={20}
+                    size={19}
                     color={!isToday ? '#10b981' : activeOption === 'date' ? '#C9A6F2' : 'rgba(255, 255, 255, 0.70)'}
                   />
                   {!isToday && <View style={[styles.activeDot, { backgroundColor: '#10b981' }]} />}
@@ -1146,6 +1221,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 {/* 2. Timer / Clock Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('timer')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'timer' && styles.iconBtnActive,
@@ -1155,7 +1231,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name="time-outline"
-                    size={20}
+                    size={19}
                     color={Boolean(timerMs || timerDirection === 'up') ? '#ff8a00' : activeOption === 'timer' ? '#C9A6F2' : 'rgba(255, 255, 255, 0.70)'}
                   />
                   {Boolean(timerMs || timerDirection === 'up') && (
@@ -1166,6 +1242,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 {/* 3. Priority Flag Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('priority')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'priority' && styles.iconBtnActive,
@@ -1175,7 +1252,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name={priority ? 'flag' : 'flag-outline'}
-                    size={20}
+                    size={19}
                     color={
                       priority === 'Urgent'
                         ? '#f43f5e'
@@ -1195,6 +1272,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 {/* 4. Folder / Space Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('project')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'project' && styles.iconBtnActive,
@@ -1204,7 +1282,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name={hasSpaceOrProjectSelection ? 'folder' : 'folder-outline'}
-                    size={20}
+                    size={19}
                     color={hasSpaceOrProjectSelection ? '#38bdf8' : activeOption === 'project' ? '#C9A6F2' : 'rgba(255, 255, 255, 0.70)'}
                   />
                   {hasSpaceOrProjectSelection && (
@@ -1215,6 +1293,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 {/* 5. Goal Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('goal')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'goal' && styles.iconBtnActive,
@@ -1224,7 +1303,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name={selectedGoalId ? 'trophy' : 'trophy-outline'}
-                    size={19}
+                    size={18}
                     color={selectedGoalId ? '#f59e0b' : activeOption === 'goal' ? '#C9A6F2' : 'rgba(255, 255, 255, 0.70)'}
                   />
                   {selectedGoalId && (
@@ -1235,6 +1314,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 {/* 6. Subtasks Icon */}
                 <TouchableOpacity
                   onPress={() => toggleOption('subtasks')}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   style={[
                     styles.iconBtn,
                     activeOption === 'subtasks' && styles.iconBtnActive,
@@ -1244,7 +1324,7 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                 >
                   <Ionicons
                     name="list-outline"
-                    size={20}
+                    size={19}
                     color={subtasks.length > 0 ? '#10b981' : activeOption === 'subtasks' ? '#C9A6F2' : 'rgba(255, 255, 255, 0.70)'}
                   />
                   {subtasks.length > 0 && (
@@ -1253,14 +1333,18 @@ export const QuickAddTaskModal: React.FC<QuickAddTaskModalProps> = ({
                     </View>
                   )}
                 </TouchableOpacity>
-              </View>
+              </ScrollView>
 
               {/* Right: Start Now toggle + Circular Submit Button (↑) */}
               <View style={[styles.rightActionsGroup, isArabic && styles.rowRtl]}>
                 <TouchableOpacity
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
-                    setStartImmediately((prev) => !prev);
+                    setStartImmediately((prev) => {
+                      const next = !prev;
+                      if (next) setScheduleMode('concurrent');
+                      return next;
+                    });
                   }}
                   style={[
                     styles.startNowPill,
@@ -1567,7 +1651,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingTop: 14,
     paddingBottom: 10,
     shadowColor: '#000000',
@@ -1586,23 +1670,65 @@ const styles = StyleSheet.create({
     padding: 0,
     marginBottom: 10,
   },
+  queueNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(74, 222, 128, 0.35)',
+    backgroundColor: 'rgba(74, 222, 128, 0.08)',
+  },
+  queueNoticeText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DCFCE7',
+  },
+  queueTogglePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    flexShrink: 0,
+  },
+  queueToggleText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
   toolsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
     paddingTop: 4,
     borderTopWidth: 1,
     borderTopColor: 'rgba(255, 255, 255, 0.06)',
   },
+  iconsScroll: {
+    flex: 1,
+    minWidth: 0,
+  },
   iconsGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 2,
+    flexGrow: 1,
+  },
+  iconsGroupRtl: {
+    flexDirection: 'row-reverse',
   },
   iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -1615,16 +1741,16 @@ const styles = StyleSheet.create({
   },
   activeDot: {
     position: 'absolute',
-    top: 5,
-    right: 5,
+    top: 4,
+    right: 4,
     width: 5,
     height: 5,
     borderRadius: 2.5,
   },
   badgeCount: {
     position: 'absolute',
-    top: 3,
-    right: 3,
+    top: 1,
+    right: 1,
     backgroundColor: '#10b981',
     borderRadius: 8,
     minWidth: 14,
@@ -1642,17 +1768,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 0,
   },
   startNowPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     height: 32,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
     backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    flexShrink: 0,
   },
   startNowPillActive: {
     backgroundColor: '#C8F135',
@@ -1667,11 +1795,12 @@ const styles = StyleSheet.create({
     color: '#16270E',
   },
   submitBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   submitBtnReady: {
     backgroundColor: '#8E2CAC',

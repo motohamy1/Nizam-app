@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CardParticleField from './CardParticleField';
-import { getServerNow } from '@/utils/offlineStorage';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import { textOn } from '@/utils/colorUtils';
 
 const formatTime = (ms: number) => {
@@ -37,14 +37,7 @@ export function useTimelineTimer(task: any): TimelineTimerState {
   const status = task?.status;
   const isRunning = status === 'in_progress';
   const isPaused = status === 'paused';
-  const [now, setNow] = useState(() => getServerNow());
-
-  useEffect(() => {
-    if (!isRunning) return;
-    setNow(getServerNow());
-    const interval = setInterval(() => setNow(getServerNow()), 1000);
-    return () => clearInterval(interval);
-  }, [isRunning]);
+  const now = useSharedSecondTick(isRunning);
 
   const duration: number = task?.timerDuration || 0;
   const isCountUp = task?.timerDirection === 'up' || duration <= 0;

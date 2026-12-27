@@ -65,7 +65,7 @@ export const ScrollStack: React.FC<ScrollStackProps> = ({
   secondaryRelocateDelay = 12000,
 }) => {
   const { colors, isDarkMode } = useTheme();
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const effectiveVariant = sideCardVariant ?? (showWheel ? 'capsule' : 'wireframe');
 
   const cardArray = Children.toArray(children);

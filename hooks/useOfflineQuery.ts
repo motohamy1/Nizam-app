@@ -1,18 +1,20 @@
+import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import {
   applyOverlay,
   getCacheKey,
   getPendingTempTodosForCacheKey,
   hasPendingTemp,
+  isActiveAccountCacheKey,
   isDeletedTombstoned,
   memoryCache,
   reconcileOverlay,
   removeTempEntry,
-  subscribeToCache
+  scheduleCachePersist,
+  subscribeToCacheKey,
 } from '@/utils/offlineStorage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import NetInfo from '@react-native-community/netinfo';
 import { useQuery } from 'convex/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 const singleResultQueryKeys = [
   'auth.getUserSettings',
@@ -20,20 +22,21 @@ const singleResultQueryKeys = [
   'projects.getProject',
   'projects.getProjectMetadata',
   'projects.getSubCategory',
+  'spongy.getBotInsights',
+  'spongy.getDaySnapshot',
+  'spongy.getStreakRhythm',
   'todos.getById',
 ];
 
 const isEmptySingleResultCache = (queryKey: string, value: any) =>
   singleResultQueryKeys.includes(queryKey) && Array.isArray(value) && value.length === 0;
 
-// Last JSON we persisted per cache key.
-const lastPersistedJsonByKey: Record<string, string> = {};
-
-// Defensive read of the module-shared memory cache.
+// Cache persistence (debounced, account-scoped) lives in offlineStorage so an
+// account switch cancels any pending write from the previous account.
 const readMemoryCache = (key: string): any => {
   try {
     return memoryCache?.[key];
-  } catch (e) {
+  } catch {
     return undefined;
   }
 };
@@ -41,15 +44,14 @@ const readMemoryCache = (key: string): any => {
 const findInListCaches = (prefix: string, id: string): any => {
   try {
     for (const k of Object.keys(memoryCache)) {
-      if (k.startsWith(prefix)) {
-        const list = memoryCache[k];
-        if (Array.isArray(list)) {
-          const found = list.find((item: any) => item?._id === id);
-          if (found) return found;
-        }
+      if (!k.startsWith(prefix) || !isActiveAccountCacheKey(k)) continue;
+      const list = memoryCache[k];
+      if (Array.isArray(list)) {
+        const found = list.find((item: any) => item?._id === id);
+        if (found) return found;
       }
     }
-  } catch (e) {}
+  } catch {}
   return undefined;
 };
 
@@ -58,7 +60,6 @@ const readCachedValue = (queryKey: string, args: any, cacheKey: string): any => 
   if (memVal !== undefined && !isEmptySingleResultCache(queryKey, memVal)) {
     return memVal;
   }
-  // Fast instantaneous fallback lookup from list collections
   if (queryKey === 'todos.getById' && args?.id) {
     const found = findInListCaches('CACHE_todos', args.id);
     if (found) {
@@ -76,8 +77,6 @@ const readCachedValue = (queryKey: string, args: any, cacheKey: string): any => 
   return undefined;
 };
 
-// Only client-created temp docs are "offline ids". Real Convex ids must never
-// match, or the live subscription would be silently skipped.
 function hasOfflineId(args: any): boolean {
   if (!args || typeof args !== 'object' || args === 'skip') return false;
   for (const key of Object.keys(args)) {
@@ -92,14 +91,10 @@ function hasOfflineId(args: any): boolean {
   return false;
 }
 
-// Re-apply unacknowledged optimistic state to whatever the server (or cache)
-// returned, so a subscription update can no longer wipe a fresh pause/start/
-// create until the server has echoed the same values (or the overlay TTLs).
 function withPendingState(cacheKey: string, data: any, isServerData: boolean = false): any {
   if (data === undefined || data === null) return data;
 
   if (Array.isArray(data)) {
-    // Drop unregistered temp docs and locally tombstoned (deleted) docs
     const fresh = data.filter((item: any) => {
       const id = item?._id;
       if (!id) return false;
@@ -115,11 +110,9 @@ function withPendingState(cacheKey: string, data: any, isServerData: boolean = f
         }
         return item;
       })
-      .filter(Boolean); // remove tombstoned/null items
+      .filter(Boolean);
 
     const seen = new Set(merged.map((i: any) => i?._id));
-    // A server doc carrying localId === tempId IS this temp doc, already
-    // synced. Retire the temp immediately instead of rendering a duplicate.
     const serverLocalIds = new Set(
       merged.map((i: any) => i?.localId).filter((l: any) => typeof l === 'string' && l.startsWith('temp_'))
     );
@@ -147,11 +140,15 @@ function withPendingState(cacheKey: string, data: any, isServerData: boolean = f
 
 export function useOfflineQuery<T = any>(queryKey: string, queryFn: any, args?: any): T | undefined {
   const isSkipped = args === 'skip';
-  const convexArgs = (isSkipped || hasOfflineId(args)) ? 'skip' : args;
+  const convexArgs = isSkipped || hasOfflineId(args) ? 'skip' : args;
   const convexData = useQuery(queryFn, convexArgs);
   const cacheKey = getCacheKey(queryKey, args);
+  const argsRef = useRef(args);
+  argsRef.current = args;
 
-  // Synchronously initialize with in-memory cache if available
+  const isConnected = useNetworkStatus();
+  const isOffline = !isConnected;
+
   const [prevCacheKey, setPrevCacheKey] = useState(cacheKey);
   const [offlineData, setOfflineData] = useState<any>(() => {
     if (isSkipped) return undefined;
@@ -163,18 +160,13 @@ export function useOfflineQuery<T = any>(queryKey: string, queryFn: any, args?: 
     setOfflineData(isSkipped ? undefined : readCachedValue(queryKey, args, cacheKey));
   }
 
-  const [isOffline, setIsOffline] = useState(false);
-
-  // Network listener
-  useEffect(() => {
-    NetInfo.fetch().then((state) => setIsOffline(!state.isConnected));
-    const unsub = NetInfo.addEventListener((state) => setIsOffline(!state.isConnected));
-    return unsub;
-  }, []);
-
-  // Asynchronously backfill from persistent storage if memory cache was empty
+  // Only read AsyncStorage when the in-memory cache is cold for this key.
   useEffect(() => {
     if (isSkipped) return;
+    const warm = readMemoryCache(cacheKey);
+    if (warm !== undefined && !isEmptySingleResultCache(queryKey, warm)) {
+      return;
+    }
     let cancelled = false;
     AsyncStorage.getItem(cacheKey)
       .then((value) => {
@@ -185,7 +177,7 @@ export function useOfflineQuery<T = any>(queryKey: string, queryFn: any, args?: 
             memoryCache[cacheKey] = parsed;
             setOfflineData(parsed);
           }
-        } catch (_) {
+        } catch {
           // ignore parse error
         }
       })
@@ -195,35 +187,25 @@ export function useOfflineQuery<T = any>(queryKey: string, queryFn: any, args?: 
     };
   }, [cacheKey, queryKey, isSkipped]);
 
-  // Subscribe to offlineStorage events (fires on any optimistic update or cache change)
+  // Key-scoped cache subscription with stable deps (no inline args churn).
   useEffect(() => {
     if (isSkipped) return;
-    const unsub = subscribeToCache(() => {
-      const memVal = readCachedValue(queryKey, args, cacheKey);
+    return subscribeToCacheKey(cacheKey, () => {
+      const memVal = readCachedValue(queryKey, argsRef.current, cacheKey);
       if (memVal !== undefined) {
         setOfflineData(memVal);
       }
     });
-    return unsub;
-  }, [cacheKey, isSkipped, queryKey, args]);
+  }, [cacheKey, isSkipped, queryKey]);
 
-  // When live Convex server data arrives, update cache & persistence.
+  // Update in-memory cache immediately and debounce persistence off-gesture.
   useEffect(() => {
     if (convexData !== undefined && !isSkipped) {
       memoryCache[cacheKey] = convexData;
-      try {
-        const json = JSON.stringify(convexData);
-        if (lastPersistedJsonByKey[cacheKey] !== json) {
-          lastPersistedJsonByKey[cacheKey] = json;
-          AsyncStorage.setItem(cacheKey, json).catch(() => {});
-        }
-      } catch (_) {
-        AsyncStorage.setItem(cacheKey, JSON.stringify(convexData)).catch(() => {});
-      }
+      scheduleCachePersist(cacheKey, convexData);
     }
   }, [convexData, cacheKey, isSkipped]);
 
-  // Overlay pending optimistic changes and locally-created docs on every render
   return useMemo(() => {
     if (isSkipped) return undefined;
     const base = isOffline

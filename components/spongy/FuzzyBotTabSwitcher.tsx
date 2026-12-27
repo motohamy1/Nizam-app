@@ -611,11 +611,11 @@ export const FuzzyBotTabSwitcher: React.FC<FuzzyBotTabSwitcherProps> = ({
   const labelFor = (tab: HomeMode) =>
     tab === 'spongy'
       ? isArabic
-        ? 'سبونجي'
-        : 'Spongy'
+        ? 'نظامي'
+        : 'Nizamy'
       : isArabic
-        ? 'العادي'
-        : 'Normal';
+        ? 'الرئيسية'
+        : 'Home';
 
   return (
     <Animated.View

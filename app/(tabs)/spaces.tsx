@@ -614,7 +614,7 @@ const CategoriesView = ({ styles, colors, onSelectCategory, onAddCategory, onEdi
           : (progressPct > 0 ? (isArabic ? 'قيد العمل' : 'Running') : (isArabic ? 'نشط' : 'Active'));
 
         return (
-          <Reanimated.View key={cat._id} entering={FadeInDown.duration(450).delay(i * 60)}>
+          <Reanimated.View key={cat._id} entering={i < 6 ? FadeInDown.duration(240).delay(i * 20) : undefined}>
             <CategoryCard
               id={cat._id}
               name={cat.name}
@@ -918,7 +918,7 @@ const CategoryDetailView = ({
             return (
               <Reanimated.View
                 key={project._id}
-                entering={FadeInDown.duration(450).delay(i * 50)}
+                entering={i < 6 ? FadeInDown.duration(240).delay(i * 20) : undefined}
                 style={{ width: '48%' }}
               >
                 <ProjectFolderCard
@@ -1473,7 +1473,7 @@ const SubCategoryProjectsView = ({
           }));
 
           return (
-            <Reanimated.View key={project._id} entering={FadeInDown.duration(450).delay(i * 50)} style={{ width: '48%' }}>
+            <Reanimated.View key={project._id} entering={i < 6 ? FadeInDown.duration(240).delay(i * 20) : undefined} style={{ width: '48%' }}>
               <ProjectFolderCard
                 id={project._id}
                 name={project.name}
@@ -1571,7 +1571,7 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
     type?: 'project' | 'task' | 'resource'
   } | null>(null);
 
-  const homeStyles = createHomeStyles(colors);
+  const homeStyles = React.useMemo(() => createHomeStyles(colors), [colors]);
 
   // Persist and restore checklist/tasks open state per project
   useEffect(() => {
@@ -2080,80 +2080,90 @@ const ProjectDetailView = ({ styles, colors, projectId, onDeleteProject, userId,
           )}
         </View>
       </KeyboardAwareFormScrollView>
-      <AddResourceModal visible={showAddResource} onClose={() => setShowAddResource(false)} colors={colors} styles={styles} onAdd={(type, title, url, note) => userId && addResource({ userId, projectId: project._id, type, title, url, note })} />
-      
-      <TimerModal 
-        visible={isTimerModalVisible}
-        onClose={() => { setTimerModalVisible(false); setSelectedTodoId(null); }}
-        onSave={(ms, due, dt) => { if (selectedTodoId) setTimerMutation({ id: selectedTodoId, duration: ms, dueDate: due, date: dt }); }}
-        initialDate={todos.find(t => t._id === selectedTodoId)?.date}
-      />
+      {showAddResource && (
+        <AddResourceModal visible onClose={() => setShowAddResource(false)} colors={colors} styles={styles} onAdd={(type, title, url, note) => userId && addResource({ userId, projectId: project._id, type, title, url, note })} />
+      )}
 
-      <UniversalLinkPickerModal
-        visible={isProjectModalVisible}
-        onClose={() => { setProjectModalVisible(false); setSelectedTodoId(null); }}
-        onSelect={(selection) => { 
-          if (!selectedTodoId) return;
-          const currentTodo = todos.find(t => t._id === selectedTodoId);
-          if (selection.type === 'none') {
-            linkTodoProjectMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: undefined, goalId: undefined });
-          } else if (selection.type === 'goal') {
-            linkTodoProjectMutation({
-              id: selectedTodoId,
-              goalId: selection.goalId,
-              categoryId: currentTodo?.categoryId,
-              subCategoryId: currentTodo?.subCategoryId,
-              projectId: currentTodo?.projectId,
-            });
-          } else if (selection.type === 'category') {
-            linkTodoProjectMutation({
-              id: selectedTodoId,
-              categoryId: selection.categoryId,
-              subCategoryId: undefined,
-              projectId: undefined,
-              goalId: currentTodo?.goalId,
-            });
-          } else if (selection.type === 'subCategory') {
-            linkTodoProjectMutation({
-              id: selectedTodoId,
-              categoryId: selection.categoryId,
-              subCategoryId: selection.subCategoryId,
-              projectId: undefined,
-              goalId: currentTodo?.goalId,
-            });
-          } else if (selection.type === 'project') {
-            linkTodoProjectMutation({
-              id: selectedTodoId,
-              categoryId: undefined,
-              subCategoryId: undefined,
-              projectId: selection.projectId,
-              goalId: currentTodo?.goalId,
-            });
-          }
-        }}
-      />
+      {isTimerModalVisible && (
+        <TimerModal
+          visible
+          onClose={() => { setTimerModalVisible(false); setSelectedTodoId(null); }}
+          onSave={(ms, due, dt) => { if (selectedTodoId) setTimerMutation({ id: selectedTodoId, duration: ms, dueDate: due, date: dt }); }}
+          initialDate={todos.find(t => t._id === selectedTodoId)?.date}
+        />
+      )}
 
-      <UniversalLinkPickerModal
-        visible={isGoalPickerVisible}
-        onClose={() => setIsGoalPickerVisible(false)}
-        onSelect={(selection) => {
-          if (selection.type === 'goal') {
-            linkProjectToGoal({ projectId: project._id, goalId: selection.goalId });
-          } else if (selection.type === 'none') {
-            linkProjectToGoal({ projectId: project._id, goalId: undefined });
-          }
-          setIsGoalPickerVisible(false);
-        }}
-        currentGoalId={project?.goalId}
-      />
+      {isProjectModalVisible && (
+        <UniversalLinkPickerModal
+          visible
+          onClose={() => { setProjectModalVisible(false); setSelectedTodoId(null); }}
+          onSelect={(selection) => {
+            if (!selectedTodoId) return;
+            const currentTodo = todos.find(t => t._id === selectedTodoId);
+            if (selection.type === 'none') {
+              linkTodoProjectMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: undefined, goalId: undefined });
+            } else if (selection.type === 'goal') {
+              linkTodoProjectMutation({
+                id: selectedTodoId,
+                goalId: selection.goalId,
+                categoryId: currentTodo?.categoryId,
+                subCategoryId: currentTodo?.subCategoryId,
+                projectId: currentTodo?.projectId,
+              });
+            } else if (selection.type === 'category') {
+              linkTodoProjectMutation({
+                id: selectedTodoId,
+                categoryId: selection.categoryId,
+                subCategoryId: undefined,
+                projectId: undefined,
+                goalId: currentTodo?.goalId,
+              });
+            } else if (selection.type === 'subCategory') {
+              linkTodoProjectMutation({
+                id: selectedTodoId,
+                categoryId: selection.categoryId,
+                subCategoryId: selection.subCategoryId,
+                projectId: undefined,
+                goalId: currentTodo?.goalId,
+              });
+            } else if (selection.type === 'project') {
+              linkTodoProjectMutation({
+                id: selectedTodoId,
+                categoryId: undefined,
+                subCategoryId: undefined,
+                projectId: selection.projectId,
+                goalId: currentTodo?.goalId,
+              });
+            }
+          }}
+        />
+      )}
 
-      <ActionModal 
-        visible={isActionModalVisible}
-        onClose={() => { setActionModalVisible(false); setActionConfig(null); }}
-        title={actionConfig?.title || ''}
-        isArabic={isArabic}
-        options={actionConfig?.options || []}
-      />
+      {isGoalPickerVisible && (
+        <UniversalLinkPickerModal
+          visible
+          onClose={() => setIsGoalPickerVisible(false)}
+          onSelect={(selection) => {
+            if (selection.type === 'goal') {
+              linkProjectToGoal({ projectId: project._id, goalId: selection.goalId });
+            } else if (selection.type === 'none') {
+              linkProjectToGoal({ projectId: project._id, goalId: undefined });
+            }
+            setIsGoalPickerVisible(false);
+          }}
+          currentGoalId={project?.goalId}
+        />
+      )}
+
+      {isActionModalVisible && (
+        <ActionModal
+          visible
+          onClose={() => { setActionModalVisible(false); setActionConfig(null); }}
+          title={actionConfig?.title || ''}
+          isArabic={isArabic}
+          options={actionConfig?.options || []}
+        />
+      )}
     </>
   );
 };
@@ -2424,41 +2434,47 @@ const Projects: React.FC = () => {
 
       </View>
 
-      <AddCategoryModal 
-        visible={isAddingCategory} 
-        onClose={() => { setIsAddingCategory(false); setEditingCategory(null); }} 
-        colors={colors} styles={styles} 
-        onAdd={handleAddCategory} 
-        initialData={editingCategory || undefined}
-      />
-      {selectedCatId && (
-        <AddSubCategoryModal 
-          visible={isAddingSubCategory} 
-          onClose={() => { setIsAddingSubCategory(false); setEditingSubCategory(null); }} 
-          colors={colors} styles={styles} 
-          onAdd={handleAddSubCategory} 
+      {isAddingCategory && (
+        <AddCategoryModal
+          visible
+          onClose={() => { setIsAddingCategory(false); setEditingCategory(null); }}
+          colors={colors} styles={styles}
+          onAdd={handleAddCategory}
+          initialData={editingCategory || undefined}
+        />
+      )}
+      {selectedCatId && isAddingSubCategory && (
+        <AddSubCategoryModal
+          visible
+          onClose={() => { setIsAddingSubCategory(false); setEditingSubCategory(null); }}
+          colors={colors} styles={styles}
+          onAdd={handleAddSubCategory}
           initialData={editingSubCategory || undefined}
         />
       )}
-      {(selectedCatId || selectedSubId) && (
-        <AddProjectModal 
-          visible={isAddingProject} 
-          onClose={() => { setIsAddingProject(false); setEditingProject(null); }} 
+      {(selectedCatId || selectedSubId) && isAddingProject && (
+        <AddProjectModal
+          visible
+          onClose={() => { setIsAddingProject(false); setEditingProject(null); }}
           colors={colors} styles={styles}
           onAdd={handleAddProject}
           initialData={editingProject || undefined}
         />
       )}
 
-      <ActionModal 
-        visible={isActionModalVisible}
-        onClose={() => { setActionModalVisible(false); setActionConfig(null); }}
-        title={actionConfig?.title || ''}
-        isArabic={isArabic}
-        options={actionConfig?.options || []}
-      />
+      {isActionModalVisible && (
+        <ActionModal
+          visible
+          onClose={() => { setActionModalVisible(false); setActionConfig(null); }}
+          title={actionConfig?.title || ''}
+          isArabic={isArabic}
+          options={actionConfig?.options || []}
+        />
+      )}
 
-      <ScreenGuide visible={showGuide} tips={projectsTips} onDismiss={dismissGuide} isArabic={isArabic} />
+      {showGuide && (
+        <ScreenGuide visible tips={projectsTips} onDismiss={dismissGuide} isArabic={isArabic} />
+      )}
     </View>
   );
 };

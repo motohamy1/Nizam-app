@@ -3,13 +3,12 @@ import { Id } from '@/convex/_generated/dataModel';
 import { useAuth } from '@/hooks/useAuth';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import useTheme from '@/hooks/useTheme';
 import { isLightColor, modeColor } from '@/utils/colorUtils';
 import { useTranslation } from '@/utils/i18n';
 import { getServerNow } from '@/utils/offlineStorage';
 import { buildParentStartUpdates, buildPauseUpdates, buildSubtaskPauseUpdates, buildSubtaskStartUpdates, computeActualDurationMs, rollupSubTimers } from '@/utils/timerActions';
-import { scheduleReminderNotification, scheduleTimerCompletion, showTaskCompletedNotification } from '@/utils/notifications';
-import { useSubtaskTimerNotifications } from '@/hooks/useSubtaskTimerNotifications';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -47,7 +46,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
   const currentTodoId = taskStack.length > 0 ? taskStack[taskStack.length - 1] : todoId;
   const todo = useOfflineQuery<any>('todos.getById', api.todos.getById, currentTodoId ? { id: currentTodoId } : "skip");
   const subtasks = useOfflineQuery<any[]>('todos.getSubtasks', api.todos.getSubtasks, currentTodoId ? { parentId: currentTodoId } : "skip");
-  useSubtaskTimerNotifications(subtasks as any[], isArabic ? 'ar' : 'en');
   // Roll-up total for parents with no own timer (sum of subtask timers).
   const rollupTotal = useMemo(
     () => (!todo?.timerDuration && todo?.timerDirection !== 'up' && subtasks ? rollupSubTimers(subtasks as any[]).total : 0),
@@ -106,42 +104,36 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
   const [datePickerMode, setDatePickerMode] = useState<'date'|'time'>('date');
   const [dueDate, setDueDate] = useState<number | undefined>(undefined);
 
-  useEffect(() => {
+  const isModalTicking =
+    (todo?.status === 'in_progress' && Boolean(todo?.timerStartTime)) ||
+    (todo?.status !== 'paused' && todo?.status !== 'done' && rollupTotal > 0);
+  const modalSharedNow = useSharedSecondTick(isModalTicking);
 
-    let interval: any;
+  useEffect(() => {
     if (todo?.status === 'in_progress' && todo?.timerStartTime) {
-      const tick = () => {
-        const elapsed = Math.max(0, getServerNow() - todo.timerStartTime!);
-        if (todo.timerDirection === 'up' || !todo.timerDuration) {
-          setTimeLeft(elapsed);
-        } else {
-          setTimeLeft(Math.max(0, todo.timerDuration - elapsed));
-        }
-      };
-      tick();
-      interval = setInterval(tick, 1000);
+      const elapsed = Math.max(0, modalSharedNow - todo.timerStartTime);
+      if (todo.timerDirection === 'up' || !todo.timerDuration) {
+        setTimeLeft(elapsed);
+      } else {
+        setTimeLeft(Math.max(0, todo.timerDuration - elapsed));
+      }
     } else if (todo?.status === 'paused' && todo?.timeLeftAtPause !== undefined) {
       setTimeLeft(todo.timeLeftAtPause);
     } else if (todo?.status === 'done') {
-      // Show total elapsed time for completed tasks
       if (todo?.timerDirection === 'up') {
         setTimeLeft(todo?.timeLeftAtPause || 0);
       } else {
         setTimeLeft(todo?.timerDuration || 0);
       }
     } else if (rollupTotal > 0) {
-      // Roll-up parent (no own timer): live sum of subtask clocks.
-      const tickRoll = () => setTimeLeft(rollupSubTimers((subtasks || []) as any[]).remaining);
-      tickRoll();
-      interval = setInterval(tickRoll, 1000);
+      setTimeLeft(rollupSubTimers((subtasks || []) as any[]).remaining);
     } else {
       const computedMs = (parseInt(hours) || 0) * 3600000 + (parseInt(minutes) || 0) * 60000;
       const tDuration = todo?.timerDuration || computedMs;
       const tDirection = todo?.timerDirection || timerDirection;
       setTimeLeft(tDirection === 'up' ? 0 : tDuration);
     }
-    return () => clearInterval(interval);
-  }, [todo?.status, todo?.timerStartTime, todo?.timerDuration, todo?.timeLeftAtPause, todo?.timerDirection, timerDirection, hours, minutes, rollupTotal, subtasks]);
+  }, [todo?.status, todo?.timerStartTime, todo?.timerDuration, todo?.timeLeftAtPause, todo?.timerDirection, timerDirection, hours, minutes, rollupTotal, subtasks, modalSharedNow]);
 
 
   // Only initialize form state when navigating to a *different* task
@@ -285,15 +277,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
         ...(resolvedTimerDir ? { timerDirection: resolvedTimerDir } : {}),
       }).then((parentIdResult: any) => {
         const parentId = typeof parentIdResult === 'string' ? parentIdResult : parentIdResult?._id;
-        if (shouldStartNow && parentId && ms > 0 && resolvedTimerDir !== 'up') {
-          scheduleTimerCompletion(
-            String(parentId),
-            effectiveTitle,
-            ms,
-            false,
-            isArabic ? 'ar' : 'en'
-          ).catch(() => {});
-        }
         for (const sub of pendingSubtasks) {
           const subLink = sub.link && sub.link.type !== 'none' ? {
             ...(sub.link.categoryId ? { categoryId: sub.link.categoryId as any } : {}),
@@ -1160,7 +1143,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                             status: 'done',
                             ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
                           });
-                          showTaskCompletedNotification(todo?.text || editText, isArabic ? 'ar' : 'en');
                         }}
                       >
                         <Ionicons name="checkmark-circle" size={20} color={colors.success} />
@@ -1252,7 +1234,6 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ visible, onClose, tod
                           status: 'done',
                           ...(actualDurationMs && actualDurationMs > 0 ? { actualDurationMs } : {}),
                         });
-                        showTaskCompletedNotification(todo?.text || editText, isArabic ? 'ar' : 'en');
                       }
                     }}
                     style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: status === 'done' ? colors.success : 'transparent', backgroundColor: status === 'done' ? colors.success : 'transparent' }}

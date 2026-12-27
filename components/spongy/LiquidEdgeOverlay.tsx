@@ -32,10 +32,10 @@ interface LiquidEdgeOverlayProps {
 }
 
 /**
- * Renders the React Bits LiquidDrag curved meniscus edge, chromatic RGB/pastel
- * dispersion ribbons, and velocity-reactive specular gleam ridge via SVG on the UI thread.
+ * Renders the curved meniscus edge with dual chromatic ribbons and a core
+ * gleam ridge (trimmed from 7 to 3 SVG paths for smoother swipe frame times).
  */
-export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
+export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = React.memo(({
   width,
   height,
   progress,
@@ -66,46 +66,6 @@ export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
     };
   });
 
-  const shadowBandProps = useAnimatedProps(() => {
-    const p = progress.value - Math.floor(progress.value);
-    const amount = smoothstep(0.0, 0.18, Math.min(p, 1.0 - p));
-    return {
-      d: buildLiquidMeniscusPath(
-        width,
-        height,
-        p,
-        velocity.value,
-        pointerY.value,
-        dist,
-        rtl,
-        rtl ? 8 : -8,
-        'none'
-      ),
-      strokeWidth: thickness * 1.35,
-      strokeOpacity: 0.18 * amount,
-    };
-  });
-
-  const bandProps = useAnimatedProps(() => {
-    const p = progress.value - Math.floor(progress.value);
-    const amount = smoothstep(0.0, 0.18, Math.min(p, 1.0 - p));
-    return {
-      d: buildLiquidMeniscusPath(
-        width,
-        height,
-        p,
-        velocity.value,
-        pointerY.value,
-        dist,
-        rtl,
-        0,
-        'none'
-      ),
-      strokeWidth: thickness * (0.9 + 0.3 * amount),
-      strokeOpacity: config.bandOpacity * amount * sh,
-    };
-  });
-
   const dispLeftProps = useAnimatedProps(() => {
     const p = progress.value - Math.floor(progress.value);
     const amount = smoothstep(0.0, 0.18, Math.min(p, 1.0 - p));
@@ -123,8 +83,8 @@ export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
         -split,
         'none'
       ),
-      strokeWidth: Math.max(2, thickness * 0.22 * disp),
-      strokeOpacity: clampNum(0.46 * disp * amount, 0, 0.72),
+      strokeWidth: Math.max(2, thickness * 0.28 * disp),
+      strokeOpacity: clampNum(0.5 * disp * amount, 0, 0.72),
     };
   });
 
@@ -145,8 +105,8 @@ export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
         split,
         'none'
       ),
-      strokeWidth: Math.max(2, thickness * 0.22 * disp),
-      strokeOpacity: clampNum(0.46 * disp * amount, 0, 0.72),
+      strokeWidth: Math.max(2, thickness * 0.28 * disp),
+      strokeOpacity: clampNum(0.5 * disp * amount, 0, 0.72),
     };
   });
 
@@ -165,54 +125,8 @@ export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
         0,
         'none'
       ),
-      strokeWidth: Math.max(1.5, thickness * 0.14),
+      strokeWidth: Math.max(2, thickness * 0.24),
       strokeOpacity: clampNum(config.highlightOpacity * sh * amount, 0, 0.85),
-    };
-  });
-
-  const leadingGlintProps = useAnimatedProps(() => {
-    const p = progress.value - Math.floor(progress.value);
-    const amount = smoothstep(0.0, 0.18, Math.min(p, 1.0 - p));
-    const speed = clampNum(velocity.value, -3, 3);
-    const glint = smoothstep(-1.25, 1.25, rtl ? -speed : speed);
-    const offset = -thickness * 0.34;
-    return {
-      d: buildLiquidMeniscusPath(
-        width,
-        height,
-        p,
-        velocity.value,
-        pointerY.value,
-        dist,
-        rtl,
-        offset,
-        'none'
-      ),
-      strokeWidth: Math.max(1, thickness * 0.08),
-      strokeOpacity: clampNum((0.35 * (1 - glint) + 0.06 * glint) * sh * amount, 0, 0.65),
-    };
-  });
-
-  const trailingGlintProps = useAnimatedProps(() => {
-    const p = progress.value - Math.floor(progress.value);
-    const amount = smoothstep(0.0, 0.18, Math.min(p, 1.0 - p));
-    const speed = clampNum(velocity.value, -3, 3);
-    const glint = smoothstep(-1.25, 1.25, rtl ? -speed : speed);
-    const offset = thickness * 0.42;
-    return {
-      d: buildLiquidMeniscusPath(
-        width,
-        height,
-        p,
-        velocity.value,
-        pointerY.value,
-        dist,
-        rtl,
-        offset,
-        'none'
-      ),
-      strokeWidth: Math.max(1, thickness * 0.09),
-      strokeOpacity: clampNum((0.06 * (1 - glint) + 0.36 * glint) * sh * amount, 0, 0.65),
     };
   });
 
@@ -222,15 +136,12 @@ export const LiquidEdgeOverlay: React.FC<LiquidEdgeOverlayProps> = ({
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, containerStyle]}>
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
         <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-          <AnimatedPath animatedProps={shadowBandProps} fill="none" stroke="#0E0F14" strokeLinecap="round" />
-          <AnimatedPath animatedProps={bandProps} fill="none" stroke={sheen} strokeLinecap="round" />
           <AnimatedPath animatedProps={dispLeftProps} fill="none" stroke={colA} strokeLinecap="round" />
           <AnimatedPath animatedProps={dispRightProps} fill="none" stroke={colB} strokeLinecap="round" />
-          <AnimatedPath animatedProps={leadingGlintProps} fill="none" stroke={sheen} strokeLinecap="round" />
-          <AnimatedPath animatedProps={trailingGlintProps} fill="none" stroke={sheen} strokeLinecap="round" />
           <AnimatedPath animatedProps={coreGleamProps} fill="none" stroke={sheen} strokeLinecap="round" />
         </Svg>
       </View>
     </Animated.View>
   );
-};
+});
+LiquidEdgeOverlay.displayName = 'LiquidEdgeOverlay';

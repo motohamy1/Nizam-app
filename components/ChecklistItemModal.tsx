@@ -81,7 +81,7 @@ const ChecklistItemForm: React.FC<{
   const isDarkMode = true;
   const { userId, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createCardFrame({ pastel: 'rgba(175, 230, 7, 0.20)', ink: '#AFE607' }, true, '#AFE607');
   const scrollViewRef = useRef<ScrollViewInstance>(null);
 
@@ -554,7 +554,7 @@ const ChecklistItemModal: React.FC<ChecklistItemModalProps> = ({
   const isDarkMode = true;
   const { language } = useAuth();
   const { isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
 
   const item = useOfflineQuery<any>('todos.getById', api.todos.getById, itemId ? { id: itemId } : 'skip');
   const children = useOfflineQuery<any[]>('todos.getSubtasks', api.todos.getSubtasks, itemId ? { parentId: itemId } : 'skip');

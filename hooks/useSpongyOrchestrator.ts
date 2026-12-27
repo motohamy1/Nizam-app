@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { api } from '@/convex/_generated/api';
 import { useAuth } from '@/hooks/useAuth';
+import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import useTheme from '@/hooks/useTheme';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { useSpongyOfflineQueue } from '@/hooks/useSpongyOfflineQueue';
@@ -354,17 +355,20 @@ export function useSpongyOrchestrator(
   const sevenDayKeys = useMemo(() => getRecentDayKeys(7), []);
   const timeZoneOffsetMins = useMemo(() => new Date().getTimezoneOffset(), []);
 
-  const snapshot = useQuery(
+  const snapshot = useOfflineQuery<SpongyDaySnapshot>(
+    'spongy.getDaySnapshot',
     apiAny.spongy.getDaySnapshot,
     userId ? { userId, dayKey: selectedDayKey } : 'skip'
   );
 
-  const streakRhythm = useQuery(
+  const streakRhythm = useOfflineQuery<SpongyStreakRhythm>(
+    'spongy.getStreakRhythm',
     apiAny.spongy.getStreakRhythm,
     userId ? { userId, dayKeys: sevenDayKeys } : 'skip'
   );
 
-  const botInsights = useQuery(
+  const botInsights = useOfflineQuery<SpongyBotInsights>(
+    'spongy.getBotInsights',
     apiAny.spongy.getBotInsights,
     userId ? { userId } : 'skip'
   );
@@ -395,6 +399,7 @@ export function useSpongyOrchestrator(
   const softDeleteLogMut = useMutation(apiAny.spongy.softDeleteActivityLog);
   const restoreLogMut = useMutation(apiAny.spongy.restoreActivityLog);
   const reconcileOvertimeMut = useMutation(apiAny.spongy.reconcileOvertimeBridge);
+  const confirmAutoCompletedMut = useMutation(apiAny.spongy.confirmAutoCompleted);
   const rescueYesterdayMut = useMutation(apiAny.spongy.rescueYesterday);
   const resolveOverlapMut = useMutation(apiAny.spongy.resolveOverlapChoice);
   const confirmLinkMut = useMutation(apiAny.spongy.confirmSuggestedLink);
@@ -719,18 +724,9 @@ export function useSpongyOrchestrator(
         dayKey: selectedDayKey,
         nowMs: Date.now(),
       });
-      if (res?.success && res?.todoId && res?.direction !== 'up' && res?.remainingMs) {
-        scheduleTimerCompletion(
-          String(res.todoId),
-          res.title || 'Focus',
-          res.remainingMs,
-          false,
-          language
-        ).catch(() => {});
-      }
       return res;
     },
-    [activateActivityLogMut, language, selectedDayKey, userId]
+    [activateActivityLogMut, selectedDayKey, userId]
   );
 
   const introCompleted = useMemo(() => {
@@ -778,6 +774,7 @@ export function useSpongyOrchestrator(
       updateActivityLog: updateActivityLogMut,
       restoreLog: restoreLogMut,
       reconcileOvertime: reconcileOvertimeMut,
+      confirmAutoCompleted: confirmAutoCompletedMut,
       rescueYesterday: rescueYesterdayMut,
       resolveOverlap: resolveOverlapMut,
       confirmLink: confirmLinkMut,

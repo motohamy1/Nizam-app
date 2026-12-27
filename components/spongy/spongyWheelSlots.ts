@@ -9,6 +9,7 @@ import type {
 } from '@/hooks/useSpongyOrchestrator';
 import type { CrewBotKey } from './FreeCrewDock';
 import { isExplicitClockTime } from '@/utils/timerActions';
+import { computeTaskTimelineSlices, type TaskTimelineModel } from '@/utils/taskTimeline';
 import {
   format24hTime,
   formatDurationCompact,
@@ -46,7 +47,8 @@ export type WheelTokenVariant =
 
 export type WheelRailState =
   | 'focus_live'
-  | 'focus_live_preview'
+  | 'focus_planned'
+  | 'focus_paused'
   | 'focus'
   | 'reactive'
   | 'drift'
@@ -56,10 +58,13 @@ export type WheelRailState =
 
 export interface WheelRailSegment {
   id: string;
-  startSlotPos: number;
-  endSlotPos: number;
+  startHourPos: number;
+  endHourPos: number;
   state: Exclude<WheelRailState, 'idle'>;
   bots: CrewBotKey[];
+  lane: number;
+  laneCount: number;
+  taskId?: string;
 }
 
 export type WheelActionMarkerKind =
@@ -96,8 +101,16 @@ export interface WheelChronSlot {
   id: string;
   sortMinutes: number;
   endMinutes?: number;
+  /** True chronological position in hours relative to startHour. */
+  hourPos: number;
+  /** Slightly relaxed position in hours so nearby floating cards never collide. */
+  displayHourPos: number;
   timeLabel: string;
   rangeLabel: string;
+  expectedEndLabel?: string;
+  pausedDurationLabel?: string;
+  taskSymbol?: string;
+  taskTimelineModel?: TaskTimelineModel;
   kind: WheelSlotKind;
   railState: WheelRailState;
   actionMarkers?: WheelActionMarker[];
@@ -144,13 +157,16 @@ export interface BuildWheelSlotsInput {
   isArabic: boolean;
 }
 
+const MIN_CARD_HOUR_GAP = 0.46;
+const MAX_WHEEL_HOURS = 28;
+
 function minutesOfDay(ts: number): number {
   const d = new Date(ts);
-  return d.getHours() * 60 + d.getMinutes();
+  return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
 }
 
 function formatHourMin(totalMins: number): string {
-  const wrapped = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+  const wrapped = ((Math.floor(totalMins) % 1440) + 1440) % 1440;
   const h = Math.floor(wrapped / 60);
   const m = wrapped % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
@@ -189,6 +205,23 @@ function inferBotsFromLog(log: SpongyActivityLog, carveOuts?: SpongyActivityLog[
   checkOne(log);
   if (carveOuts) carveOuts.forEach(checkOne);
   return Array.from(set);
+}
+
+function inferBotsFromTodo(todo: any): CrewBotKey[] {
+  const bots: CrewBotKey[] = [];
+  if (todo?.goalId) bots.push('goals');
+  if (todo?.projectId || todo?.categoryId || todo?.subCategoryId) bots.push('spaces');
+  if (todo?.status === 'in_progress') bots.push('streak');
+  return Array.from(new Set(bots));
+}
+
+function resolveTaskSymbol(todo: any): string {
+  if (todo?.type === 'meeting' || todo?.meetingLink) return 'videocam';
+  if (todo?.type === 'appointment' || todo?.location) return 'calendar';
+  if (todo?.type === 'reminder') return 'notifications';
+  if (todo?.goalId) return 'flag';
+  if (todo?.projectId || todo?.categoryId || todo?.subCategoryId) return 'layers';
+  return 'flash';
 }
 
 function bucketAccent(bucket: string): WheelChronSlot['accentKey'] {
@@ -234,10 +267,13 @@ function actorOfLog(log: SpongyActivityLog): WheelChronSlot['actor'] {
   return 'spongy';
 }
 
-function railStateForSlot(slot: Pick<WheelChronSlot, 'kind' | 'runningTodo'>): WheelRailState {
+function railStateForSlot(
+  slot: Pick<WheelChronSlot, 'kind' | 'runningTodo' | 'log'>
+): WheelRailState {
+  if (slot.log?.isFuzzyDuration) return 'idle';
   switch (slot.kind) {
     case 'live':
-      return slot.runningTodo ? 'focus_live' : 'idle';
+      return 'idle';
     case 'focus':
     case 'envelope':
     case 'parallel':
@@ -408,189 +444,16 @@ function mapReceiptToActionMarker(
   return null;
 }
 
-const RAIL_STATE_PRIORITY: Record<Exclude<WheelRailState, 'idle'>, number> = {
+const BACKGROUND_PRIORITY: Record<Exclude<WheelRailState, 'idle'>, number> = {
   unlogged: 1,
   rest: 2,
   drift: 3,
   reactive: 4,
   focus: 5,
-  focus_live_preview: 6,
-  focus_live: 7,
+  focus_paused: 6,
+  focus_planned: 7,
+  focus_live: 8,
 };
-
-function minuteToSlotPos(
-  minute: number,
-  slots: WheelChronSlot[],
-  anchorIndex?: number
-): number {
-  const n = slots.length;
-  if (n === 0) return 0;
-  if (
-    anchorIndex !== undefined &&
-    anchorIndex >= 0 &&
-    anchorIndex < n &&
-    slots[anchorIndex].sortMinutes === minute
-  ) {
-    return anchorIndex;
-  }
-  if (n === 1) {
-    return Math.max(-0.5, Math.min(1, (minute - slots[0].sortMinutes) / 60));
-  }
-  if (minute <= slots[0].sortMinutes) {
-    return Math.max(-0.5, (minute - slots[0].sortMinutes) / 60);
-  }
-  if (minute >= slots[n - 1].sortMinutes) {
-    return Math.min(n, n - 1 + (minute - slots[n - 1].sortMinutes) / 60);
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const a = slots[i].sortMinutes;
-    const b = slots[i + 1].sortMinutes;
-    if (minute >= a && minute < b) {
-      const span = b - a;
-      if (span <= 0) return i;
-      return i + (minute - a) / span;
-    }
-  }
-  return n - 1;
-}
-
-function buildRailSegments(
-  finalSlots: WheelChronSlot[],
-  isToday: boolean,
-  wakeMins: number,
-  nowMins: number,
-  runningTodo: any | null
-): WheelRailSegment[] {
-  const rawIntervals: {
-    startSlotPos: number;
-    endSlotPos: number;
-    state: Exclude<WheelRailState, 'idle'>;
-    priority: number;
-    bots: CrewBotKey[];
-  }[] = [];
-
-  for (let idx = 0; idx < finalSlots.length; idx++) {
-    const slot = finalSlots[idx];
-    if (slot.railState === 'idle' || slot.kind === 'live') continue;
-    const startMin = slot.sortMinutes;
-    const rawEnd = slot.endMinutes ?? slot.sortMinutes + 60;
-    const endMin = rawEnd < startMin ? rawEnd + 1440 : rawEnd;
-    const startSlotPos = minuteToSlotPos(startMin, finalSlots, idx);
-    let endSlotPos = minuteToSlotPos(endMin, finalSlots);
-    if (slot.railState !== 'unlogged') {
-      endSlotPos = Math.max(endSlotPos, startSlotPos + 0.08);
-    }
-    if (endSlotPos > startSlotPos + 0.001) {
-      rawIntervals.push({
-        startSlotPos,
-        endSlotPos,
-        state: slot.railState,
-        priority: RAIL_STATE_PRIORITY[slot.railState],
-        bots: slot.bots,
-      });
-    }
-  }
-
-  if (isToday && runningTodo && typeof runningTodo.timerStartTime === 'number') {
-    let liveStartMin = minutesOfDay(runningTodo.timerStartTime);
-    if (liveStartMin < wakeMins - 180) liveStartMin += 1440;
-    if (liveStartMin > nowMins) liveStartMin = nowMins;
-
-    const nowSlotIdx = finalSlots.findIndex((s) => s.isNow);
-    const hasExplicitDur =
-      typeof runningTodo.timerDuration === 'number' && runningTodo.timerDuration > 0;
-    const plannedDurationMins = hasExplicitDur
-      ? Math.max(5, Math.round(runningTodo.timerDuration / 60000))
-      : 30;
-    const livePreviewEndMin = Math.max(nowMins, liveStartMin + plannedDurationMins);
-    const liveBots: CrewBotKey[] =
-      nowSlotIdx >= 0 ? finalSlots[nowSlotIdx].bots : ['streak'];
-
-    const anchorIdx = nowSlotIdx >= 0 ? nowSlotIdx : undefined;
-    const startPos = minuteToSlotPos(liveStartMin, finalSlots, anchorIdx);
-    const previewEndPos = Math.max(
-      startPos + 0.25,
-      minuteToSlotPos(livePreviewEndMin, finalSlots)
-    );
-    rawIntervals.push({
-      startSlotPos: startPos,
-      endSlotPos: previewEndPos,
-      state: 'focus_live_preview',
-      priority: RAIL_STATE_PRIORITY.focus_live_preview,
-      bots: liveBots,
-    });
-
-    if (nowMins > liveStartMin) {
-      const nowPos = minuteToSlotPos(nowMins, finalSlots, anchorIdx);
-      if (nowPos > startPos + 0.001) {
-        rawIntervals.push({
-          startSlotPos: startPos,
-          endSlotPos: nowPos,
-          state: 'focus_live',
-          priority: RAIL_STATE_PRIORITY.focus_live,
-          bots: liveBots,
-        });
-      }
-    }
-  }
-
-  if (rawIntervals.length === 0) return [];
-
-  const coords: number[] = [];
-  for (const r of rawIntervals) {
-    coords.push(r.startSlotPos, r.endSlotPos);
-  }
-  coords.sort((a, b) => a - b);
-
-  const uniqueCoords: number[] = [];
-  for (const c of coords) {
-    if (uniqueCoords.length === 0 || c - uniqueCoords[uniqueCoords.length - 1] > 1e-4) {
-      uniqueCoords.push(c);
-    }
-  }
-
-  const merged: WheelRailSegment[] = [];
-  let lastBotsKey = '';
-
-  for (let i = 0; i < uniqueCoords.length - 1; i++) {
-    const a = uniqueCoords[i];
-    const b = uniqueCoords[i + 1];
-    if (b - a <= 1e-4) continue;
-    const mid = (a + b) / 2;
-
-    let best: (typeof rawIntervals)[number] | null = null;
-    for (const r of rawIntervals) {
-      if (r.startSlotPos <= mid && r.endSlotPos >= mid) {
-        if (!best || r.priority > best.priority) {
-          best = r;
-        }
-      }
-    }
-    if (!best) continue;
-
-    const botsKey = best.bots.slice().sort().join(',');
-    const prev = merged[merged.length - 1];
-    if (
-      prev &&
-      prev.state === best.state &&
-      lastBotsKey === botsKey &&
-      Math.abs(prev.endSlotPos - a) <= 1e-4
-    ) {
-      prev.endSlotPos = b;
-    } else {
-      merged.push({
-        id: `rail_${merged.length}_${best.state}`,
-        startSlotPos: a,
-        endSlotPos: b,
-        state: best.state,
-        bots: best.bots,
-      });
-      lastBotsKey = botsKey;
-    }
-  }
-
-  return merged;
-}
 
 function formatSlotClock(ms: number): string {
   const safe = Math.max(0, Math.floor(ms / 1000));
@@ -619,10 +482,26 @@ function getLiveOrPausedReadout(todo: any, nowMs: number): string | undefined {
   return dur > 0 ? formatDurationCompact(dur, false) : undefined;
 }
 
+function isCardVariant(variant: WheelTokenVariant): boolean {
+  return (
+    variant === 'planned_pill' ||
+    variant === 'live_timer' ||
+    variant === 'activity_chip' ||
+    variant === 'gap_pill' ||
+    variant === 'start_pill' ||
+    variant === 'stack_badges' ||
+    variant === 'parallel_pair'
+  );
+}
+
 export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   slots: WheelChronSlot[];
   railSegments: WheelRailSegment[];
   defaultIndex: number;
+  startHour: number;
+  endHour: number;
+  nowHourPos: number | null;
+  defaultHourPos: number;
 } {
   const {
     selectedDayKey,
@@ -633,15 +512,15 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     messages,
     dayTasks,
     runningTodo,
-    focusedActiveTodo,
-    activeTaskPosition,
     autoCompletedTodo,
-    catchUpSummary,
     latestSpongyMessage,
     isArabic,
   } = input;
 
   const isToday = selectedDayKey === todayDayKey;
+  const [selY, selM, selD] = selectedDayKey.split('-').map(Number);
+  const dayStartMs = new Date(selY, (selM || 1) - 1, selD || 1, 0, 0, 0, 0).getTime();
+
   const wakeMins = typeof session?.wakeBaselineMins === 'number' ? session.wakeBaselineMins : 8 * 60;
   const rawSleepMins =
     typeof session?.sleepCutoffMins === 'number' ? session.sleepCutoffMins : 23 * 60;
@@ -656,6 +535,87 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     if (sm < wakeMins - 180) sm += 1440;
     startedMins = sm;
   }
+
+  const tsToDayMinutes = (ts: number): number => {
+    const raw = (ts - dayStartMs) / 60000;
+    if (raw < wakeMins - 180 && isToday && ts > dayStartMs) {
+      return raw + 1440;
+    }
+    return raw;
+  };
+
+  // Gather unfinished timed/active tasks for this day (preserving multi-task visibility)
+  const taskCandidates: any[] = [];
+  const seenTaskIds = new Set<string>();
+  for (const todo of dayTasks || []) {
+    if (!todo || todo.status === 'done' || todo.parentId) continue;
+    if (todo.type && todo.type !== 'task') continue;
+    const isActive = todo.status === 'in_progress' || todo.status === 'paused';
+    const hasCountdown =
+      todo.timerDirection !== 'up' &&
+      typeof todo.timerDuration === 'number' &&
+      todo.timerDuration > 0;
+    if (!isActive && !hasCountdown && !isExplicitClockTime(todo.dueDate)) continue;
+    const tid = String(todo._id);
+    if (seenTaskIds.has(tid)) continue;
+    seenTaskIds.add(tid);
+    taskCandidates.push(todo);
+  }
+  if (isToday && runningTodo && !seenTaskIds.has(String(runningTodo._id))) {
+    seenTaskIds.add(String(runningTodo._id));
+    taskCandidates.unshift(runningTodo);
+  }
+
+  // Compute task timeline models so hour bounds cover all worked slices & shifted expected ends
+  const taskModels = taskCandidates.map((todo) => ({
+    todo,
+    model: computeTaskTimelineSlices(
+      todo,
+      nowMs,
+      isExplicitClockTime(todo.dueDate)
+        ? todo.dueDate
+        : todo._creationTime ?? nowMs
+    ),
+  }));
+
+  // Determine continuous hour range (startHour .. endHour)
+  let startHour = Math.floor(wakeMins / 60);
+  let endHour = Math.ceil(sleepMins / 60);
+  if (isToday) {
+    startHour = Math.min(startHour, Math.max(0, nowHour - 1), Math.floor(startedMins / 60));
+    endHour = Math.max(endHour, nowHour + 2);
+  }
+  if (session?.morningGapStatus === 'pending' && session.morningGapFromMs) {
+    startHour = Math.min(startHour, Math.floor(tsToDayMinutes(session.morningGapFromMs) / 60));
+  }
+  for (const log of logs || []) {
+    if (log.isDeleted || log.isFuzzyDuration) continue;
+    if (typeof log.startTime === 'number') {
+      const sm = tsToDayMinutes(log.startTime);
+      startHour = Math.min(startHour, Math.floor(sm / 60));
+    }
+    if (typeof log.endTime === 'number') {
+      const em = tsToDayMinutes(log.endTime);
+      endHour = Math.max(endHour, Math.ceil(em / 60));
+    }
+  }
+  for (const { model } of taskModels) {
+    for (const g of model.groups) {
+      const sm = tsToDayMinutes(g.startMs);
+      const em = tsToDayMinutes(g.endMs);
+      startHour = Math.min(startHour, Math.floor(sm / 60));
+      endHour = Math.max(endHour, Math.ceil(em / 60));
+    }
+  }
+  startHour = Math.max(0, startHour);
+  endHour = Math.min(startHour + MAX_WHEEL_HOURS, Math.max(startHour + 8, endHour));
+
+  const minToHourPos = (dayMin: number) => (dayMin - startHour * 60) / 60;
+  const tsToHourPos = (ts: number) => minToHourPos(tsToDayMinutes(ts));
+  const maxHourPos = endHour - startHour;
+  const nowHourPos = isToday
+    ? Math.max(0, Math.min(maxHourPos, minToHourPos(nowMins)))
+    : null;
 
   const latestReceipts = latestSpongyMessage?.receiptItems || [];
   const latestSuggested = (latestSpongyMessage?.suggestedLinks || []).filter((s) => !s.resolved);
@@ -676,13 +636,12 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
   }
 
-  const rawSlots: Array<Omit<WheelChronSlot, 'railState'>> = [];
-  const slots = {
-    push: (s: Omit<WheelChronSlot, 'railState'>) => rawSlots.push(s),
-  };
+  const rawSlots: Array<Omit<WheelChronSlot, 'railState' | 'hourPos' | 'displayHourPos'>> = [];
+  const pushSlot = (s: Omit<WheelChronSlot, 'railState' | 'hourPos' | 'displayHourPos'>) =>
+    rawSlots.push(s);
+
   const childrenByEnvelope = new Map<string, SpongyActivityLog[]>();
   const topLevelLogs: SpongyActivityLog[] = [];
-
   for (const log of logs || []) {
     if (log.isDeleted) continue;
     if (log.parentEnvelopeId) {
@@ -696,18 +655,21 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
 
   const occupiedHours = new Set<number>();
   const usedParallel = new Set<string>();
+  const backgroundIntervals: Array<{
+    startHourPos: number;
+    endHourPos: number;
+    state: Exclude<WheelRailState, 'idle'>;
+    priority: number;
+    bots: CrewBotKey[];
+  }> = [];
 
   if (session?.morningGapStatus === 'pending') {
-    const fromMins = session.morningGapFromMs ? minutesOfDay(session.morningGapFromMs) : wakeMins;
-    const toMins = session.morningGapToMs ? minutesOfDay(session.morningGapToMs) : nowMins;
-    const gapHrs =
-      session.morningGapFromMs && session.morningGapToMs
-        ? Math.max(1, Math.round((session.morningGapToMs - session.morningGapFromMs) / 3600000))
-        : 1;
+    const fromMins = session.morningGapFromMs ? tsToDayMinutes(session.morningGapFromMs) : wakeMins;
+    const toMins = session.morningGapToMs ? tsToDayMinutes(session.morningGapToMs) : nowMins;
     const gapMs =
       session.morningGapFromMs && session.morningGapToMs
         ? Math.max(60000, session.morningGapToMs - session.morningGapFromMs)
-        : gapHrs * 3600000;
+        : Math.max(60000, (toMins - fromMins) * 60000);
     const fromStr = session.morningGapFromMs
       ? format24hTime(session.morningGapFromMs)
       : formatMinutes24h(wakeMins);
@@ -716,7 +678,17 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       : format24hTime(nowMs);
     occupiedHours.add(Math.floor(fromMins / 60));
 
-    slots.push({
+    const startHp = Math.max(0, minToHourPos(fromMins));
+    const endHp = Math.min(maxHourPos, Math.max(startHp + 0.08, minToHourPos(toMins)));
+    backgroundIntervals.push({
+      startHourPos: startHp,
+      endHourPos: endHp,
+      state: 'drift',
+      priority: BACKGROUND_PRIORITY.drift,
+      bots: ['streak'],
+    });
+
+    pushSlot({
       id: 'morning_gap',
       sortMinutes: fromMins,
       endMinutes: toMins,
@@ -738,7 +710,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   }
 
   if (session?.mode === 'day_off_planned' || session?.mode === 'day_off_unplanned') {
-    slots.push({
+    pushSlot({
       id: 'day_off',
       sortMinutes: Math.max(wakeMins, Math.min(nowMins, wakeMins + 60)),
       timeLabel: formatMinutes24h(wakeMins),
@@ -756,9 +728,15 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  if (isToday && !session?.startedAt && session?.morningGapStatus !== 'pending' && session?.mode !== 'day_off_planned' && session?.mode !== 'day_off_unplanned') {
+  if (
+    isToday &&
+    !session?.startedAt &&
+    session?.morningGapStatus !== 'pending' &&
+    session?.mode !== 'day_off_planned' &&
+    session?.mode !== 'day_off_unplanned'
+  ) {
     occupiedHours.add(Math.floor(wakeMins / 60));
-    slots.push({
+    pushSlot({
       id: 'pre_start',
       sortMinutes: wakeMins,
       timeLabel: formatMinutes24h(wakeMins),
@@ -776,25 +754,35 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
+  // Activity logs: timed logs paint background rail; fuzzy notes stay compact chips with ZERO rail fill
   for (const log of topLevelLogs) {
-    if (log.parallelLaneGroupId) {
+    const isFuzzy = Boolean(log.isFuzzyDuration || !log.startTime || !log.endTime || log.endTime <= log.startTime);
+
+    if (log.parallelLaneGroupId && !isFuzzy) {
       if (usedParallel.has(log.parallelLaneGroupId)) continue;
       usedParallel.add(log.parallelLaneGroupId);
       const group = topLevelLogs.filter((l) => l.parallelLaneGroupId === log.parallelLaneGroupId);
       const anchor = group[0];
       const baseTs = anchor.startTime ?? anchor._creationTime ?? nowMs;
-      let startM = minutesOfDay(baseTs);
-      if (startM < wakeMins - 180) startM += 1440;
+      const startM = tsToDayMinutes(baseTs);
       const maxDur = group.reduce((m, item) => Math.max(m, item.durationMs || 0), 0);
-      const endM = startM + Math.max(15, Math.round(maxDur / 60000));
+      const endM = startM + Math.max(5, maxDur / 60000);
       occupiedHours.add(Math.floor(startM / 60));
-      const matchedBots = Array.from(
-        new Set(group.flatMap((item) => inferBotsFromLog(item)))
-      );
+      const matchedBots = Array.from(new Set(group.flatMap((item) => inferBotsFromLog(item))));
       const matchedReceipts = group.flatMap((item) => receiptByTargetId.get(item._id) || []);
       const matchedSuggestions = group.flatMap((item) => suggestedByLogId.get(item._id) || []);
 
-      slots.push({
+      const startHp = Math.max(0, minToHourPos(startM));
+      const endHp = Math.min(maxHourPos, Math.max(startHp + 0.04, minToHourPos(endM)));
+      backgroundIntervals.push({
+        startHourPos: startHp,
+        endHourPos: endHp,
+        state: 'focus',
+        priority: BACKGROUND_PRIORITY.focus,
+        bots: matchedBots,
+      });
+
+      pushSlot({
         id: `par_${log.parallelLaneGroupId}`,
         sortMinutes: startM,
         endMinutes: endM,
@@ -825,12 +813,13 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
 
     const baseTs = log.startTime ?? log._creationTime ?? nowMs;
-    let startM = minutesOfDay(baseTs);
-    if (log.startTime && startM < wakeMins - 180) startM += 1440;
-    const durMins = Math.max(15, Math.round((log.durationMs || 0) / 60000));
-    const endM = log.endTime ? minutesOfDay(log.endTime) : startM + durMins;
+    const startM = tsToDayMinutes(baseTs);
+    const durMins = Math.max(1, (log.durationMs || 0) / 60000);
+    const endM = log.endTime ? tsToDayMinutes(log.endTime) : startM + durMins;
     const adjustedEndM = endM < startM ? endM + 1440 : endM;
-    occupiedHours.add(Math.floor(startM / 60));
+    if (!isFuzzy) {
+      occupiedHours.add(Math.floor(startM / 60));
+    }
 
     const carveOuts = childrenByEnvelope.get(log._id) || [];
     const matchedReceipts = receiptByTargetId.get(log._id) || [];
@@ -848,16 +837,38 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       bots.push('spaces');
     }
 
-    const timeLabel = log.isFuzzyDuration
+    const timeLabel = isFuzzy
       ? `~${shortDur(log.durationMs || 0, isArabic)}`
       : formatHourMin(startM);
-    const rangeLabel = log.isFuzzyDuration
+    const rangeLabel = isFuzzy
       ? isArabic
         ? `مدة مرنة · ${formatDurationCompact(log.durationMs || 0, true)}`
         : `Flexible · ${formatDurationCompact(log.durationMs || 0, false)}`
       : `${formatHourMin(startM)} - ${formatHourMin(adjustedEndM)}`;
 
-    if (carveOuts.length > 0) {
+    const logRailState: Exclude<WheelRailState, 'idle'> =
+      log.bucket === 'planned_focus'
+        ? 'focus'
+        : log.bucket === 'reactive_work'
+        ? 'reactive'
+        : log.bucket === 'rest'
+        ? 'rest'
+        : 'drift';
+
+    // Only timed (non-fuzzy) logs paint the outer chronometer rail
+    if (!isFuzzy) {
+      const startHp = Math.max(0, minToHourPos(startM));
+      const endHp = Math.min(maxHourPos, Math.max(startHp + 0.04, minToHourPos(adjustedEndM)));
+      backgroundIntervals.push({
+        startHourPos: startHp,
+        endHourPos: endHp,
+        state: logRailState,
+        priority: BACKGROUND_PRIORITY[logRailState],
+        bots,
+      });
+    }
+
+    if (carveOuts.length > 0 && !isFuzzy) {
       const badges: WheelStackBadge[] = [
         { bg: '#DBD4FD', fg: '#23173D', text: shortDur(log.durationMs || 0, isArabic) },
         ...carveOuts.slice(0, 2).map((c) => ({
@@ -865,7 +876,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
           text: shortDur(c.durationMs || 0, isArabic),
         })),
       ];
-      slots.push({
+      pushSlot({
         id: `env_${log._id}`,
         sortMinutes: startM,
         endMinutes: adjustedEndM,
@@ -919,7 +930,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       subParts.push(isArabic ? 'لا خصم على الاستمرارية' : 'Streak safe');
     }
 
-    slots.push({
+    pushSlot({
       id: `log_${log._id}`,
       sortMinutes: startM,
       endMinutes: adjustedEndM,
@@ -933,7 +944,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       tokenVariant: 'activity_chip',
       primaryTokenText: compactTitle,
       secondaryTokenText: durShort,
-      accentKey: bucketAccent(log.bucket),
+      accentKey: isFuzzy ? 'muted' : bucketAccent(log.bucket),
       log,
       receiptItems: matchedReceipts.length > 0 ? matchedReceipts : undefined,
       suggestedLinks: matchedSuggestions.length > 0 ? matchedSuggestions : undefined,
@@ -945,171 +956,258 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  // Scheduled unfinished tasks with explicit clock times (timeless/midnight tasks live in Today's tasks badge)
-  const pinnedActiveId = focusedActiveTodo?._id ?? runningTodo?._id ?? null;
-  for (const todo of dayTasks || []) {
-    if (todo.status === 'done') continue;
-    if (pinnedActiveId && todo._id === pinnedActiveId) continue;
-    if (!isExplicitClockTime(todo.dueDate)) continue;
-    let m = minutesOfDay(todo.dueDate);
-    if (m < wakeMins - 180) m += 1440;
-    occupiedHours.add(Math.floor(m / 60));
-    const bots: CrewBotKey[] = [];
-    if (todo.goalId) bots.push('goals');
-    if (todo.projectId) bots.push('spaces');
-    const taskStatus = todo.status || 'not_started';
-    const isPaused = taskStatus === 'paused';
+  // Allocate up to 2 concentric rail lanes across all active/paused/planned task groups
+  interface TaskLaneSpan {
+    taskId: string;
+    startHourPos: number;
+    endHourPos: number;
+    lane: number;
+    laneCount: number;
+  }
+  const taskSpans: TaskLaneSpan[] = [];
+  const laneByTaskKey = new Map<string, { lane: number; laneCount: number }>();
+
+  for (const { todo, model } of taskModels) {
+    for (const group of model.groups) {
+      const startHp = Math.max(0, tsToHourPos(group.startMs));
+      const endHp = Math.min(maxHourPos, Math.max(startHp + 0.03, tsToHourPos(group.endMs)));
+      if (endHp <= startHp + 0.002) continue;
+      taskSpans.push({
+        taskId: String(todo._id),
+        startHourPos: startHp,
+        endHourPos: endHp,
+        lane: 0,
+        laneCount: 1,
+      });
+    }
+  }
+
+  // Greedy 2-lane interval allocator for overlapping task spans
+  taskSpans.sort((a, b) => a.startHourPos - b.startHourPos || b.endHourPos - a.endHourPos);
+  const clusters: TaskLaneSpan[][] = [];
+  let currentCluster: TaskLaneSpan[] = [];
+  let clusterEnd = -1;
+  for (const span of taskSpans) {
+    if (currentCluster.length > 0 && span.startHourPos >= clusterEnd - 1e-4) {
+      clusters.push(currentCluster);
+      currentCluster = [];
+      clusterEnd = -1;
+    }
+    currentCluster.push(span);
+    clusterEnd = currentCluster.length === 1 ? span.endHourPos : Math.max(clusterEnd, span.endHourPos);
+  }
+  if (currentCluster.length > 0) clusters.push(currentCluster);
+
+  for (const cluster of clusters) {
+    const laneEnds: number[] = [];
+    for (const span of cluster) {
+      let lane = laneEnds.findIndex((e) => span.startHourPos >= e - 1e-4);
+      if (lane === -1) {
+        if (laneEnds.length < 2) {
+          lane = laneEnds.length;
+          laneEnds.push(span.endHourPos);
+        } else {
+          // Cap concentric wheel rails cleanly at 2 parallel lanes
+          lane = laneEnds[0] <= laneEnds[1] ? 0 : 1;
+          laneEnds[lane] = Math.max(laneEnds[lane], span.endHourPos);
+        }
+      } else {
+        laneEnds[lane] = span.endHourPos;
+      }
+      span.lane = lane;
+    }
+    const laneCount = Math.min(2, Math.max(1, laneEnds.length));
+    for (const span of cluster) {
+      span.laneCount = laneCount;
+      const existing = laneByTaskKey.get(span.taskId);
+      if (!existing || laneCount > existing.laneCount) {
+        laneByTaskKey.set(span.taskId, { lane: span.lane, laneCount });
+      }
+    }
+  }
+
+  // Emit crisp task rail segments (solid green work, gray pause gap, hollow green planned remaining)
+  const taskRailSegments: WheelRailSegment[] = [];
+  let activeCount = 0;
+  for (const { todo } of taskModels) {
+    if (todo.status === 'in_progress' || todo.status === 'paused') activeCount++;
+  }
+
+  for (const { todo, model } of taskModels) {
+    const tid = String(todo._id);
+    const taskStatus = model.status;
     const isRunning = taskStatus === 'in_progress';
-    const readout = isPaused
+    const isPaused = taskStatus === 'paused';
+    const bots = inferBotsFromTodo(todo);
+    const laneInfo = laneByTaskKey.get(tid) ?? { lane: 0, laneCount: 1 };
+
+    let segIdx = 0;
+    for (const group of model.groups) {
+      for (const slice of group.slices) {
+        const startHp = Math.max(0, tsToHourPos(slice.startMs));
+        const endHp = Math.min(maxHourPos, tsToHourPos(slice.endMs));
+        if (endHp <= startHp + 0.002) continue;
+        let state: Exclude<WheelRailState, 'idle'>;
+        if (slice.kind === 'work') {
+          state = isRunning || isPaused ? 'focus_live' : 'focus';
+        } else if (slice.kind === 'pause') {
+          state = 'focus_paused';
+        } else {
+          state = 'focus_planned';
+        }
+        taskRailSegments.push({
+          id: `task_${tid}_${group.partIndex}_${segIdx++}_${state}`,
+          startHourPos: startHp,
+          endHourPos: endHp,
+          state,
+          bots,
+          lane: laneInfo.lane,
+          laneCount: laneInfo.laneCount,
+          taskId: tid,
+        });
+      }
+    }
+
+    // Build visible slot card for each active, paused, or scheduled countdown task
+    const slotMinutes = isRunning || isPaused
+      ? nowMins
+      : tsToDayMinutes(model.anchorStartMs);
+    const expectedEndLabel =
+      model.isCountdown && model.expectedEndMs > 0
+        ? format24hTime(model.expectedEndMs)
+        : undefined;
+    const pausedDurationLabel =
+      isPaused && typeof todo.timerPausedAt === 'number'
+        ? formatDurationCompact(Math.max(0, nowMs - todo.timerPausedAt), isArabic)
+        : undefined;
+
+    const readout = isRunning || isPaused
       ? getLiveOrPausedReadout(todo, nowMs)
       : todo.timerDuration
       ? shortDur(todo.timerDuration, isArabic)
       : undefined;
-    const matchedReceipts = receiptByTargetId.get(String(todo._id)) || [];
 
-    slots.push({
-      id: `todo_${todo._id}`,
-      sortMinutes: m,
-      timeLabel: formatHourMin(m),
-      rangeLabel: isArabic
-        ? `${isPaused ? 'متوقف' : 'مهمة'} · ${formatHourMin(m)}`
-        : `${isPaused ? 'Paused' : 'Task'} · ${formatHourMin(m)}`,
-      kind: 'planned',
-      actor: todo.goalId ? 'goals' : todo.projectId ? 'spaces' : 'user',
+    const matchedReceipts = receiptByTargetId.get(tid) || [];
+    const timeLabel = formatHourMin(slotMinutes);
+    const rangeLabel = isRunning
+      ? isArabic
+        ? `مباشر · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`
+        : `LIVE · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`
+      : isPaused
+      ? isArabic
+        ? `متوقف · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`
+        : `PAUSED · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`
+      : isArabic
+      ? `مخطط · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`
+      : `PLANNED · ${timeLabel}${expectedEndLabel ? ` → ${expectedEndLabel}` : ''}`;
+
+    const subtitle = isRunning
+      ? model.isCountdown && expectedEndLabel
+        ? isArabic
+          ? `ينتهي ${expectedEndLabel}`
+          : `Ends ${expectedEndLabel}`
+        : isArabic
+        ? 'جلسة تركيز نشطة الآن'
+        : 'Live focus session'
+      : isPaused
+      ? isArabic
+        ? `متوقف مؤقتاً${expectedEndLabel ? ` · النهاية المتوقعة ${expectedEndLabel}` : ''}`
+        : `Paused${expectedEndLabel ? ` · Est. ${expectedEndLabel}` : ''}`
+      : todo.timerDuration
+      ? `${formatDurationCompact(todo.timerDuration, isArabic)}${expectedEndLabel ? ` · ${expectedEndLabel}` : ''}`
+      : isArabic
+      ? 'مهمة مجدولة'
+      : 'Scheduled task';
+
+    if (isRunning || isPaused) {
+      occupiedHours.add(nowHour);
+    } else {
+      occupiedHours.add(Math.floor(slotMinutes / 60));
+    }
+
+    pushSlot({
+      id: `todo_${tid}`,
+      sortMinutes: slotMinutes,
+      endMinutes: model.isCountdown ? tsToDayMinutes(model.expectedEndMs) : undefined,
+      timeLabel,
+      rangeLabel,
+      expectedEndLabel,
+      pausedDurationLabel,
+      taskSymbol: resolveTaskSymbol(todo),
+      taskTimelineModel: model,
+      kind: isRunning || isPaused ? 'live' : 'planned',
+      actor: todo.goalId ? 'goals' : todo.projectId ? 'spaces' : isRunning ? 'streak' : 'user',
       bots,
       title: todo.text,
-      subtitle: isPaused
-        ? isArabic
-          ? `متوقف مؤقتاً${readout ? ` · ${readout}` : ''}`
-          : `Paused${readout ? ` · ${readout}` : ''}`
-        : todo.timerDuration
-        ? formatDurationCompact(todo.timerDuration, isArabic)
-        : isArabic
-        ? 'مهمة مجدولة في هذه الساعة'
-        : 'Scheduled for this hour',
-      tokenVariant: 'planned_pill',
+      subtitle,
+      tokenVariant: isRunning || isPaused ? 'live_timer' : 'planned_pill',
       primaryTokenText: todo.text,
       secondaryTokenText: readout,
-      accentKey: isPaused ? 'cream' : isRunning ? 'lime' : todo.goalId ? 'rose' : 'lavender',
+      accentKey: isPaused ? 'muted' : isRunning ? 'lime' : 'lime',
       taskStatus,
       taskDurationMs: todo.timerDuration,
+      runningTodo: isRunning ? todo : undefined,
       todo,
       receiptItems: matchedReceipts.length > 0 ? matchedReceipts : undefined,
       sourceMessageId: matchedReceipts.length > 0 ? latestSpongyMessage?._id : undefined,
+      isNow: isRunning || isPaused,
       isFresh: matchedReceipts.length > 0,
     });
   }
 
-  // Living NOW slot (only for today — always anchored to real current time)
-  if (isToday) {
+  // If today has NO active/paused task cards, keep a crisp NOW anchor slot
+  if (isToday && activeCount === 0) {
     const nowTime = formatHourMin(nowMins);
-    const primaryActive = focusedActiveTodo || runningTodo || null;
-    const isActiveRunning = Boolean(primaryActive && primaryActive.status === 'in_progress');
-    const isActivePaused = Boolean(primaryActive && primaryActive.status === 'paused');
     const hasOvertime = Boolean(autoCompletedTodo);
     occupiedHours.add(nowHour);
-
-    let title = isArabic ? 'الآن · لحظتك الحالية' : 'Now · Live Moment';
-    let subtitle = isArabic
-      ? 'سجّل ما تفعله الآن أو ابدأ جلسة تركيز'
-      : 'Log what you are doing or start a focus block';
-    let rangeLabel = isArabic ? `الوقت الحالي · ${nowTime}` : `NOW · ${nowTime}`;
-    let tokenText = isArabic ? 'الآن' : 'NOW';
-    let secondaryTokenText: string | undefined;
-    let accentKey: WheelChronSlot['accentKey'] = 'accent';
-
-    if (isActiveRunning && primaryActive) {
-      const liveReadout = getLiveOrPausedReadout(primaryActive, nowMs);
-      const elapsedMs =
-        typeof primaryActive.timerStartTime === 'number'
-          ? Math.max(0, nowMs - primaryActive.timerStartTime)
-          : 0;
-      title = primaryActive.text;
-      subtitle =
-        typeof primaryActive.timerStartTime === 'number'
-          ? isArabic
-            ? `مؤقت تركيز نشط · ${formatDurationCompact(elapsedMs, true)}`
-            : `Live focus session · ${formatDurationCompact(elapsedMs, false)}`
-          : isArabic
-          ? 'مهمة قيد التنفيذ الآن'
-          : 'Active task in progress';
-      rangeLabel = isArabic ? `مباشر · ${nowTime}` : `LIVE · ${nowTime}`;
-      tokenText = primaryActive.text;
-      secondaryTokenText = liveReadout;
-      accentKey = 'lime';
-    } else if (isActivePaused && primaryActive) {
-      const pausedReadout = getLiveOrPausedReadout(primaryActive, nowMs);
-      title = primaryActive.text;
-      subtitle = isArabic
-        ? `متوقف مؤقتاً${pausedReadout ? ` · ${pausedReadout}` : ''}`
-        : `Paused${pausedReadout ? ` · ${pausedReadout}` : ''}`;
-      rangeLabel = isArabic ? `متوقف · ${nowTime}` : `PAUSED · ${nowTime}`;
-      tokenText = primaryActive.text;
-      secondaryTokenText = pausedReadout;
-      accentKey = 'cream';
-    } else if (hasOvertime) {
-      title = autoCompletedTodo.text;
-      subtitle = isArabic
-        ? 'انتهى المؤقت — لازلت تعمل عليه؟'
-        : 'Timer hit 00:00 — still working?';
-      tokenText = isArabic ? '+ وقت' : '+ OVER';
-      accentKey = 'cream';
-    }
-
-    slots.push({
+    pushSlot({
       id: 'now',
       sortMinutes: nowMins,
       timeLabel: nowTime,
-      rangeLabel,
+      rangeLabel: isArabic ? `الوقت الحالي · ${nowTime}` : `NOW · ${nowTime}`,
       kind: 'live',
-      actor: isActiveRunning ? 'streak' : isActivePaused ? 'user' : 'spongy',
-      bots: isActiveRunning ? ['streak'] : [],
-      title,
-      subtitle,
+      actor: 'spongy',
+      bots: [],
+      title: hasOvertime
+        ? autoCompletedTodo.text
+        : isArabic
+        ? 'الآن · لحظتك الحالية'
+        : 'Now · Live Moment',
+      subtitle: hasOvertime
+        ? isArabic
+          ? 'انتهى المؤقت — لازلت تعمل عليه؟'
+          : 'Timer hit 00:00 — still working?'
+        : isArabic
+        ? 'سجّل ما تفعله الآن أو ابدأ جلسة تركيز'
+        : 'Log what you are doing or start a focus block',
       tokenVariant: 'live_timer',
-      primaryTokenText: tokenText,
-      secondaryTokenText,
-      accentKey,
-      taskStatus: isActiveRunning
-        ? 'in_progress'
-        : isActivePaused
-        ? 'paused'
-        : undefined,
-      taskDurationMs: primaryActive?.timerDuration,
-      activeTaskPosition:
-        (isActiveRunning || isActivePaused) && activeTaskPosition
-          ? activeTaskPosition
-          : undefined,
-      runningTodo: isActiveRunning ? primaryActive : undefined,
-      todo: isActiveRunning || isActivePaused ? primaryActive : autoCompletedTodo || undefined,
+      primaryTokenText: hasOvertime ? (isArabic ? '+ وقت' : '+ OVER') : isArabic ? 'الآن' : 'NOW',
+      accentKey: hasOvertime ? 'cream' : 'accent',
+      todo: autoCompletedTodo || undefined,
       isNow: true,
     });
   }
 
-  // Build real hour-by-hour awake-day scope (seamlessly crossing midnight & auto-extending to NOW)
-  let startHour = Math.floor(wakeMins / 60);
-  let endHour = Math.ceil(sleepMins / 60);
-  if (isToday) {
-    if (nowHour < startHour) startHour = Math.max(0, nowHour - 1);
-    if (nowHour > endHour) endHour = nowHour + 1;
-    const startedHr = Math.floor(startedMins / 60);
-    if (startedHr < startHour) startHour = startedHr;
-  }
-  endHour = Math.min(startHour + 23, Math.max(startHour + 8, endHour));
+  // Past unlogged hours paint subtle dashed amber rail indicators on the continuous clock
   const accountabilityStartHour = Math.min(
     Math.floor(wakeMins / 60),
     Math.floor(startedMins / 60)
   );
-
   for (let hr = startHour; hr <= endHour; hr++) {
     if (occupiedHours.has(hr)) continue;
-    const m = hr * 60;
-    const lbl = formatHourMin(m);
-    const endLbl = formatHourMin(m + 60);
     const isPastUnaccounted = isToday && hr < nowHour && hr >= accountabilityStartHour;
-
     if (isPastUnaccounted) {
-      slots.push({
+      const m = hr * 60;
+      const lbl = formatHourMin(m);
+      const endLbl = formatHourMin(m + 60);
+      backgroundIntervals.push({
+        startHourPos: minToHourPos(m),
+        endHourPos: minToHourPos(m + 60),
+        state: 'unlogged',
+        priority: BACKGROUND_PRIORITY.unlogged,
+        bots: [],
+      });
+      pushSlot({
         id: `unlogged_${hr}`,
         sortMinutes: m,
         endMinutes: m + 60,
@@ -1126,61 +1224,89 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
         primaryTokenText: '?',
         accentKey: 'muted',
       });
-    } else {
-      slots.push({
-        id: `hour_${hr}`,
-        sortMinutes: m,
-        endMinutes: m + 60,
-        timeLabel: lbl,
-        rangeLabel: `${lbl} - ${endLbl}`,
-        kind: 'free',
-        actor: 'free',
-        bots: [],
-        title: isArabic ? `الساعة ${lbl}` : `Hour ${lbl}`,
-        subtitle:
-          isToday && hr > nowHour
-            ? isArabic
-              ? 'ساعة قادمة متاحة. اضغط للتخطيط أو التذكير.'
-              : 'Upcoming open hour. Tap to plan or schedule.'
-            : isArabic
-            ? 'ساعة هادئة. اضغط لتسجيل نشاط فيها.'
-            : 'Quiet hour. Tap to log an activity.',
-        tokenVariant: 'quiet_hour',
-        primaryTokenText: '',
-        accentKey: 'muted',
-      });
     }
   }
 
-  // Guarantee at least 3 airy slots on completely empty archive days
-  if (rawSlots.length === 0) {
-    [wakeMins, wakeMins + 240, wakeMins + 480].forEach((m, idx) => {
-      const lbl = formatHourMin(m);
-      slots.push({
-        id: `empty_${idx}`,
-        sortMinutes: m,
-        timeLabel: lbl,
-        rangeLabel: isArabic ? 'لا توجد سجلات' : 'NO LOGS YET',
-        kind: 'free',
-        actor: 'free',
-        bots: [],
-        title: isArabic ? 'يوم هادئ' : 'Quiet Day',
-        subtitle: isArabic ? 'لم تُسجّل أنشطة في هذا اليوم.' : 'No activities recorded on this day.',
-        tokenVariant: 'free_pill',
-        primaryTokenText: isArabic ? 'فارغ' : 'FREE',
-        accentKey: 'muted',
-      });
+  // Sort slots chronologically and assign true hourPos + collision-relaxed displayHourPos
+  const finalSlots: WheelChronSlot[] = rawSlots
+    .sort((a, b) => {
+      if (a.sortMinutes !== b.sortMinutes) return a.sortMinutes - b.sortMinutes;
+      const rank = (s: typeof a) =>
+        s.taskStatus === 'in_progress' ? 0 : s.taskStatus === 'paused' ? 1 : 2;
+      return rank(a) - rank(b);
+    })
+    .map((s) => {
+      const hp = Math.max(0, Math.min(maxHourPos, minToHourPos(s.sortMinutes)));
+      return {
+        ...s,
+        hourPos: hp,
+        displayHourPos: hp,
+        railState: railStateForSlot(s),
+      };
     });
+
+  // Gentle vertical relaxation for floating cards only — ticks & rail stay 100% true-time
+  let prevCardDisplayPos = -Infinity;
+  for (const slot of finalSlots) {
+    if (!isCardVariant(slot.tokenVariant)) continue;
+    if (slot.displayHourPos - prevCardDisplayPos < MIN_CARD_HOUR_GAP) {
+      slot.displayHourPos = Math.min(maxHourPos + 0.5, prevCardDisplayPos + MIN_CARD_HOUR_GAP);
+    }
+    prevCardDisplayPos = slot.displayHourPos;
   }
 
-  const finalSlots: WheelChronSlot[] = rawSlots
-    .sort((a, b) => a.sortMinutes - b.sortMinutes)
-    .map((s) => ({
-      ...s,
-      railState: railStateForSlot(s),
-    }));
+  // Merge non-overlapping background rail segments cleanly (single lane)
+  const mergedBg: WheelRailSegment[] = [];
+  if (backgroundIntervals.length > 0) {
+    const coords: number[] = [];
+    for (const r of backgroundIntervals) {
+      coords.push(r.startHourPos, r.endHourPos);
+    }
+    coords.sort((a, b) => a - b);
+    const unique: number[] = [];
+    for (const c of coords) {
+      if (unique.length === 0 || c - unique[unique.length - 1] > 1e-4) unique.push(c);
+    }
+    let lastBotsKey = '';
+    for (let i = 0; i < unique.length - 1; i++) {
+      const a = unique[i];
+      const b = unique[i + 1];
+      if (b - a <= 1e-4) continue;
+      const mid = (a + b) / 2;
+      let best: (typeof backgroundIntervals)[number] | null = null;
+      for (const r of backgroundIntervals) {
+        if (r.startHourPos <= mid && r.endHourPos >= mid) {
+          if (!best || r.priority > best.priority) best = r;
+        }
+      }
+      if (!best) continue;
+      const botsKey = best.bots.slice().sort().join(',');
+      const prev = mergedBg[mergedBg.length - 1];
+      if (
+        prev &&
+        prev.state === best.state &&
+        lastBotsKey === botsKey &&
+        Math.abs(prev.endHourPos - a) <= 1e-4
+      ) {
+        prev.endHourPos = b;
+      } else {
+        mergedBg.push({
+          id: `bg_${mergedBg.length}_${best.state}`,
+          startHourPos: a,
+          endHourPos: b,
+          state: best.state,
+          bots: best.bots,
+          lane: 0,
+          laneCount: 1,
+        });
+        lastBotsKey = botsKey;
+      }
+    }
+  }
 
-  // Collect AI & app action markers for the day and attach each to its closest slot
+  const railSegments: WheelRailSegment[] = [...mergedBg, ...taskRailSegments];
+
+  // Collect AI & app action markers for the day and attach to closest slot
   const dayMarkers: WheelActionMarker[] = [];
   const seenMarkerIds = new Set<string>();
   const seenTodoTargets = new Set<string>();
@@ -1196,13 +1322,13 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
   }
 
-  // Also reflect directly created tasks on this day if not already represented by an AI receipt
   for (const todo of dayTasks || []) {
     const tid = String(todo._id);
     if (seenTodoTargets.has(tid)) continue;
     const createdTs = typeof todo._creationTime === 'number' ? todo._creationTime : undefined;
     if (!createdTs) continue;
-    const createdDayKey = `${new Date(createdTs).getFullYear()}-${String(new Date(createdTs).getMonth() + 1).padStart(2, '0')}-${String(new Date(createdTs).getDate()).padStart(2, '0')}`;
+    const cd = new Date(createdTs);
+    const createdDayKey = `${cd.getFullYear()}-${String(cd.getMonth() + 1).padStart(2, '0')}-${String(cd.getDate()).padStart(2, '0')}`;
     if (createdDayKey !== selectedDayKey) continue;
     const markerId = `todo_act_${tid}`;
     if (seenMarkerIds.has(markerId)) continue;
@@ -1220,8 +1346,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
 
   if (finalSlots.length > 0 && dayMarkers.length > 0) {
     for (const marker of dayMarkers) {
-      let m = minutesOfDay(marker.timeMs);
-      if (m < wakeMins - 180) m += 1440;
+      const m = tsToDayMinutes(marker.timeMs);
       let bestIdx = 0;
       let bestDiff = Infinity;
       for (let i = 0; i < finalSlots.length; i++) {
@@ -1239,22 +1364,25 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     }
   }
 
-  const railSegments = buildRailSegments(
-    finalSlots,
-    isToday,
-    wakeMins,
-    nowMins,
-    runningTodo
-  );
-
-  // Always focus NOW on Today so the wheel reflects the user's real current time immediately
   let defaultIndex = finalSlots.findIndex((s) => s.isNow);
   if (defaultIndex < 0) {
     const lastLogIdx = finalSlots.reduce((best, s, i) => (s.log ? i : best), -1);
     defaultIndex = lastLogIdx >= 0 ? lastLogIdx : 0;
   }
+  const defaultHourPos =
+    nowHourPos !== null
+      ? nowHourPos
+      : finalSlots[defaultIndex]?.hourPos ?? 0;
 
-  return { slots: finalSlots, railSegments, defaultIndex };
+  return {
+    slots: finalSlots,
+    railSegments,
+    defaultIndex,
+    startHour,
+    endHour,
+    nowHourPos,
+    defaultHourPos,
+  };
 }
 
 export function findSlotIndexForReceipt(

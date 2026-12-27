@@ -1,17 +1,19 @@
 import { api } from '@/convex/_generated/api';
 import {
-  getMutationQueue,
+  getMutationQueueForAccount,
   getIdMappings,
   saveIdMapping,
   removeQueuedMutation,
   bumpQueuedItemRetry,
   dropQueuedDependents,
+  queuedItemOwner,
   setServerClock,
   subscribeToQueue,
 } from '@/utils/offlineStorage';
 import NetInfo from '@react-native-community/netinfo';
 import { useConvex } from 'convex/react';
 import { useEffect, useRef } from 'react';
+import { useAuth } from '@/hooks/useAuth';
 
 const apiAny = api as any;
 
@@ -147,6 +149,11 @@ const remainingTempIds = (args: any, found: Set<string> = new Set()): Set<string
 
 export function useSyncManager() {
   const convex = useConvex();
+  const { userId } = useAuth();
+  const activeAccountRef = useRef<string | null>(userId ? String(userId) : null);
+  useEffect(() => {
+    activeAccountRef.current = userId ? String(userId) : null;
+  }, [userId]);
   const isSyncing = useRef(false);
   const rerunRequested = useRef(false);
 
@@ -181,7 +188,7 @@ export function useSyncManager() {
       unsubQueue();
       clearInterval(retryInterval);
     };
-  }, [convex]);
+  }, [convex, userId]);
 
   const processQueue = async () => {
     if (isSyncing.current) {
@@ -191,7 +198,12 @@ export function useSyncManager() {
     isSyncing.current = true;
 
     try {
-      const queue = await getMutationQueue();
+      const accountId = activeAccountRef.current;
+      if (!accountId) {
+        isSyncing.current = false;
+        return;
+      }
+      const queue = await getMutationQueueForAccount(accountId);
       if (queue.length === 0) {
         isSyncing.current = false;
         return;
@@ -206,7 +218,11 @@ export function useSyncManager() {
       const idMap = { ...(await getIdMappings()) };
 
       for (let i = 0; i < queue.length; i++) {
+        // Stop immediately if the account switched mid-pass; remaining items
+        // belong to the previous account and must wait until it is active again.
+        if (activeAccountRef.current !== accountId) break;
         const item = queue[i];
+        if (queuedItemOwner(item) !== accountId) continue;
         const mutationFn = mutationMap[item.mutationPath];
 
         if (!mutationFn) {

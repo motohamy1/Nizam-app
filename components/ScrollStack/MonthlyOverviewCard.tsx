@@ -33,7 +33,7 @@ export const MonthlyOverviewCard: React.FC<MonthlyOverviewCardProps> = ({
   const { colors, isDarkMode } = useTheme();
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createMonthCardFrame(palette, isDarkMode, colors);
   const completionRate = totalTasks === 0 ? 0 : Math.round((completedTasks / totalTasks) * 100);
 

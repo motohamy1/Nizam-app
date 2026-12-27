@@ -17,6 +17,38 @@ import {
 const apiAny = api as any;
 const QUEUE_KEY = 'spongy_offline_queue_v1';
 
+// Account ids that were merged into another account (guest upgrade / guest ->
+// signed-in link). Items persisted before the switch keep their old userId,
+// so resolve them through this map on flush.
+const ownerAliases: Record<string, string> = {};
+
+const resolveOwner = (ownerId: string) => ownerAliases[ownerId] ?? ownerId;
+
+export async function retargetSpongyOfflineQueueOwners(
+  fromId: string,
+  toId: string
+): Promise<void> {
+  if (!fromId || !toId || fromId === toId) return;
+  ownerAliases[fromId] = toId;
+  try {
+    const raw = await AsyncStorage.getItem(QUEUE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    let changed = false;
+    const next = parsed.map((item: any) => {
+      if (item?.userId === fromId) {
+        changed = true;
+        return { ...item, userId: toId };
+      }
+      return item;
+    });
+    if (changed) {
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+    }
+  } catch {}
+}
+
 export interface QueuedSpongyCapture {
   localId: string;
   userId: string;
@@ -107,7 +139,8 @@ export function useSpongyOfflineQueue(userId: string | null | undefined) {
       try {
         let remaining = [...list];
         for (const item of list) {
-          if (item.userId !== userId) continue;
+          const itemOwner = resolveOwner(item.userId);
+          if (itemOwner !== userId) continue;
           try {
             let audioStorageId: string | undefined;
             if (item.audioUri) {
@@ -117,7 +150,7 @@ export function useSpongyOfflineQueue(userId: string | null | undefined) {
               );
             }
             const res = await orchestrateCapture({
-              userId: item.userId,
+              userId: itemOwner,
               dayKey: item.dayKey,
               recordedAt: item.recordedAt,
               text: item.text,

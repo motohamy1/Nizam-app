@@ -6,6 +6,47 @@ import { taskStatusValidator } from "./schema";
 import { insertWithLocalId } from "./idempotency";
 import { insertPassiveActivityLog } from "./spongy";
 
+const MAX_TIMER_SEGMENTS = 64;
+type TimerSegment = { startedAt: number; endedAt?: number };
+
+function openSegment(prev: TimerSegment[] | undefined, now: number): TimerSegment[] {
+  const next: TimerSegment[] = Array.isArray(prev)
+    ? prev.map((s) => ({
+        startedAt: s.startedAt,
+        ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+      }))
+    : [];
+  if (next.length > 0 && next[next.length - 1].endedAt === undefined) {
+    next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
+  }
+  next.push({ startedAt: now });
+  return next.slice(-MAX_TIMER_SEGMENTS);
+}
+
+function closeSegment(
+  prev: TimerSegment[] | undefined,
+  fallbackStart: number | undefined,
+  now: number
+): TimerSegment[] {
+  const next: TimerSegment[] = Array.isArray(prev)
+    ? prev.map((s) => ({
+        startedAt: s.startedAt,
+        ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+      }))
+    : [];
+  if (next.length > 0) {
+    const last = next[next.length - 1];
+    if (last.endedAt === undefined) {
+      last.endedAt = Math.max(last.startedAt, now);
+    }
+    return next.slice(-MAX_TIMER_SEGMENTS);
+  }
+  if (typeof fallbackStart === "number") {
+    return [{ startedAt: Math.min(fallbackStart, now), endedAt: now }];
+  }
+  return [];
+}
+
 
 export const get = query({
   args: { userId: v.union(v.id("users"), v.string()) },
@@ -14,8 +55,13 @@ export const get = query({
       .query("todos")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .order('desc')
-      .collect();
-    return todos.filter((t) => !t.parentId);
+      .take(1000);
+    return todos
+      .filter((t) => !t.parentId)
+      .map(({ aiChatHistory, ...rest }) => ({
+        ...rest,
+        hasAiChat: Boolean(aiChatHistory && aiChatHistory.length > 0),
+      }));
   },
 });
 
@@ -148,7 +194,10 @@ export const addTodo = mutation({
       ...(args.timerDuration && { timerDuration: args.timerDuration }),
       ...(resolvedTimerDirection && { timerDirection: resolvedTimerDirection }),
       ...(startTs !== undefined && { timerStartTime: startTs }),
-      ...(isStartingNow && { timerFirstStartTime: startTs }),
+      ...(isStartingNow && {
+        timerFirstStartTime: startTs,
+        timerSegments: [{ startedAt: startTs ?? Date.now() }],
+      }),
       ...(args.dueDate && { dueDate: args.dueDate }),
       ...(args.projectId && { projectId: args.projectId }),
       ...(args.date && { date: args.date }),
@@ -257,6 +306,8 @@ export const updateStatus = mutation({
         patch.timeLeftAtPause = Math.max(0, todo.timerDuration - elapsed);
       }
       patch.timerStartTime = undefined;
+      patch.timerPausedAt = now;
+      patch.timerSegments = closeSegment(todo.timerSegments, todo.timerStartTime, now);
     } else if (args.status === 'done') {
       if (args.actualDurationMs === undefined) {
         let computedActual: number | undefined;
@@ -274,9 +325,14 @@ export const updateStatus = mutation({
       }
       patch.timerStartTime = undefined;
       patch.timeLeftAtPause = undefined;
+      patch.timerPausedAt = undefined;
+      const closed = closeSegment(todo.timerSegments, todo.timerStartTime, now);
+      if (closed.length > 0) patch.timerSegments = closed;
     } else if (args.status === 'not_started') {
       patch.timerStartTime = undefined;
       patch.timeLeftAtPause = undefined;
+      patch.timerPausedAt = undefined;
+      patch.timerSegments = undefined;
     }
 
     await ctx.db.patch(args.id, patch);
@@ -441,6 +497,8 @@ export const resetTimer = mutation({
       timerStartTime: undefined,
       timerFirstStartTime: undefined,
       timeLeftAtPause: undefined,
+      timerPausedAt: undefined,
+      timerSegments: undefined,
       status: "not_started"
     });
   }
@@ -454,6 +512,8 @@ export const removeTimer = mutation({
       timerDirection: undefined,
       timerStartTime: undefined,
       timeLeftAtPause: undefined,
+      timerPausedAt: undefined,
+      timerSegments: undefined,
       status: "not_started"
     });
   }
@@ -480,11 +540,14 @@ export const startTimer = mutation({
       }
     }
 
+    const now = Date.now();
     await ctx.db.patch(args.id, { 
       status: "in_progress",
       timerStartTime: newStartTime,
       timeLeftAtPause: undefined,
-      ...(!todo.timerFirstStartTime && { timerFirstStartTime: Date.now() }),
+      timerPausedAt: undefined,
+      timerSegments: openSegment(todo.timerSegments, now),
+      ...(!todo.timerFirstStartTime && { timerFirstStartTime: now }),
     });
 
     // Parent resume wakes frozen subtasks (roll-up model): paused timed
@@ -533,9 +596,12 @@ export const pauseTimer = mutation({
       pauseValue = Math.max(0, todo.timerDuration - elapsed);
     }
 
+    const now = Date.now();
     await ctx.db.patch(args.id, {
       status: "paused",
-      timeLeftAtPause: pauseValue
+      timeLeftAtPause: pauseValue,
+      timerPausedAt: now,
+      timerSegments: closeSegment(todo.timerSegments, todo.timerStartTime, now),
     });
 
     // Cascade pause to any running subtasks
@@ -575,6 +641,18 @@ export const setTimerRunState = mutation({
         status: taskStatusValidator,
         timerStartTime: v.optional(v.union(v.number(), v.null())),
         timeLeftAtPause: v.optional(v.union(v.number(), v.null())),
+        timerPausedAt: v.optional(v.union(v.number(), v.null())),
+        timerSegments: v.optional(
+          v.union(
+            v.array(
+              v.object({
+                startedAt: v.number(),
+                endedAt: v.optional(v.number()),
+              })
+            ),
+            v.null()
+          )
+        ),
       })
     ),
   },
@@ -593,12 +671,21 @@ export const setTimerRunState = mutation({
               ? todo.timerStartTime
               : serverTime;
         patch.timeLeftAtPause = undefined;
+        patch.timerPausedAt = undefined;
+        patch.timerSegments = Array.isArray(update.timerSegments)
+          ? update.timerSegments.slice(-MAX_TIMER_SEGMENTS)
+          : openSegment(todo.timerSegments, serverTime);
         if (!todo.timerFirstStartTime) patch.timerFirstStartTime = serverTime;
         if (!todo.timerDuration && !todo.timerDirection) {
           patch.timerDirection = "up";
         }
       } else if (update.status === "paused") {
         patch.timerStartTime = undefined;
+        patch.timerPausedAt =
+          typeof update.timerPausedAt === "number" ? update.timerPausedAt : serverTime;
+        patch.timerSegments = Array.isArray(update.timerSegments)
+          ? update.timerSegments.slice(-MAX_TIMER_SEGMENTS)
+          : closeSegment(todo.timerSegments, todo.timerStartTime, serverTime);
         if (typeof update.timeLeftAtPause === "number") {
           patch.timeLeftAtPause = update.timeLeftAtPause;
         } else if (todo.status === "in_progress" && todo.timerStartTime) {
@@ -610,9 +697,15 @@ export const setTimerRunState = mutation({
         }
       } else {
         patch.timerStartTime = undefined;
+        patch.timerPausedAt = undefined;
         if (update.status === "done") {
           patch.timeLeftAtPause = undefined;
           patch.completedAt = serverTime;
+          const closed = closeSegment(todo.timerSegments, todo.timerStartTime, serverTime);
+          if (closed.length > 0) patch.timerSegments = closed;
+        } else if (update.status === "not_started") {
+          patch.timeLeftAtPause = undefined;
+          patch.timerSegments = undefined;
         }
       }
       await ctx.db.patch(update.id, patch);
@@ -776,6 +869,15 @@ export const updateTodo = mutation({
     timerDuration: v.optional(v.number()),
     timerStartTime: v.optional(v.number()),
     timeLeftAtPause: v.optional(v.number()),
+    timerPausedAt: v.optional(v.number()),
+    timerSegments: v.optional(
+      v.array(
+        v.object({
+          startedAt: v.number(),
+          endedAt: v.optional(v.number()),
+        })
+      )
+    ),
     projectId: v.optional(v.string()),
     parentId: v.optional(v.id("todos")),
     completedAt: v.optional(v.number()),

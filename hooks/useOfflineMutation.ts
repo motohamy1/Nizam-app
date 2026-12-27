@@ -1,22 +1,15 @@
-import { applyOptimisticMutation, getIdMappings, pushMutationToQueue, updateCachedQuery } from '@/utils/offlineStorage';
-import NetInfo from '@react-native-community/netinfo';
-
-// Reactive network state tracker
-let _isConnected = true;
-NetInfo.addEventListener((state) => {
-  _isConnected = state.isConnected ?? true;
-});
-
-// Initial network fetch
-NetInfo.fetch().then((state) => {
-  _isConnected = state.isConnected ?? true;
-});
+import { applyOptimisticMutation, getActiveAccountId, getIdMappings, pushMutationToQueue, updateCachedQuery } from '@/utils/offlineStorage';
 
 const recentMutations = new Map<string, { timestamp: number; result: any }>();
 
 // Same-tick executions sharing one promise: the reservation MUST happen
 // synchronously at entry, before the first await below.
 const inflightMutations = new Map<string, Promise<any>>();
+
+export function resetOfflineMutationGuards() {
+  recentMutations.clear();
+  inflightMutations.clear();
+}
 
 // Volatile fields differ between two taps of the "same" action, so they must
 // be excluded from the duplicate-tap hash or rapid-tap suppression never hits.
@@ -89,7 +82,7 @@ export function useOfflineMutation(mutationFn: any, mutationPath: string) {
   ) => {
     // Same-tick double-submit guard: two invocations with identical args
     // before the first awaits anything must share ONE execution.
-    const mutationHash = `${mutationPath}_${hashArgs(rawArgs)}`;
+    const mutationHash = `${getActiveAccountId() ?? 'none'}_${mutationPath}_${hashArgs(rawArgs)}`;
     const inflight = inflightMutations.get(mutationHash);
     if (inflight) {
       console.log(`Sharing in-flight mutation: ${mutationPath}`);

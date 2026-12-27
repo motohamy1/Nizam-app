@@ -25,6 +25,7 @@ interface CatchUpRailProps {
   onMoveLater: (item: SpongyCatchUpItem) => Promise<void> | void;
   onMoveTomorrow: (item: SpongyCatchUpItem) => Promise<void> | void;
   onStillWorking?: (todoId: string) => Promise<void> | void;
+  onConfirmAutoDone?: (item: SpongyCatchUpItem) => Promise<void> | void;
   onVoiceCatchUp?: () => void;
 }
 
@@ -38,6 +39,7 @@ export const CatchUpRail: React.FC<CatchUpRailProps> = ({
   onMoveLater,
   onMoveTomorrow,
   onStillWorking,
+  onConfirmAutoDone,
   onVoiceCatchUp,
 }) => {
   const { isDarkMode } = useTheme();
@@ -208,19 +210,40 @@ export const CatchUpRail: React.FC<CatchUpRailProps> = ({
               </Text>
 
               <View style={[styles.actionsRow, isArabic && styles.rowRtl]}>
-                {item.kind === 'auto_completed' && onStillWorking ? (
-                  <TouchableOpacity
-                    activeOpacity={0.82}
-                    onPress={() => {
-                      Haptics.selectionAsync();
-                      onStillWorking(item._id);
-                    }}
-                    style={[styles.primaryChip, { backgroundColor: palette.lime }]}
-                  >
-                    <Text style={[styles.primaryChipText, { color: palette.onLime }]}>
-                      {isArabic ? 'لسه شغال' : '+ Still Working'}
-                    </Text>
-                  </TouchableOpacity>
+                {item.kind === 'auto_completed' ? (
+                  <>
+                    {onConfirmAutoDone && (
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          onConfirmAutoDone(item);
+                        }}
+                        style={[styles.primaryChip, { backgroundColor: palette.lime }]}
+                      >
+                        <Text style={[styles.primaryChipText, { color: palette.onLime }]}>
+                          {isArabic ? 'تم' : 'Done'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                    {onStillWorking && (
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          onStillWorking(item._id);
+                        }}
+                        style={[
+                          styles.secondaryChip,
+                          { backgroundColor: palette.surfaceHigh, borderColor: palette.lime },
+                        ]}
+                      >
+                        <Text style={[styles.secondaryChipText, { color: palette.lime }]}>
+                          {isArabic ? 'لسه شغال' : '+ Still Working'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </>
                 ) : (
                   <TouchableOpacity
                     activeOpacity={0.82}
@@ -476,6 +499,7 @@ const styles = StyleSheet.create({
   },
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 5,
   },

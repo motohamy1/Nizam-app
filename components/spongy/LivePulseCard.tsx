@@ -16,6 +16,7 @@ import type {
   SpongyBucketTotals,
   SpongyDaySession,
 } from '@/hooks/useSpongyOrchestrator';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import {
   MONO_FONT,
   formatClockHHMMSS,
@@ -54,7 +55,6 @@ export const LivePulseCard: React.FC<LivePulseCardProps> = ({
 }) => {
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [reduceMotion, setReduceMotion] = useState(true);
   const [selectedBucket, setSelectedBucket] = useState<BucketKey | null>(null);
   const [rotation] = useState(() => new Animated.Value(0));
@@ -62,13 +62,7 @@ export const LivePulseCard: React.FC<LivePulseCardProps> = ({
   const hasPendingGap = session?.morningGapStatus === 'pending';
   const hasRunning = Boolean(runningTodo && runningTodo.timerStartTime);
   const hasDayStarted = Boolean(session?.startedAt);
-
-  useEffect(() => {
-    if (!isToday) return;
-    if (!hasRunning && !hasDayStarted) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [isToday, hasRunning, hasDayStarted]);
+  const nowMs = useSharedSecondTick(isToday && (hasRunning || hasDayStarted));
 
   useEffect(() => {
     let mounted = true;

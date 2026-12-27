@@ -41,6 +41,7 @@ interface SpongyChatDrawerProps {
   onCatchUpMoveLater?: (item: SpongyCatchUpItem) => Promise<void> | void;
   onCatchUpMoveTomorrow?: (item: SpongyCatchUpItem) => Promise<void> | void;
   onCatchUpStillWorking?: (todoId: string) => Promise<void> | void;
+  onCatchUpConfirmDone?: (item: SpongyCatchUpItem) => Promise<void> | void;
   onStartVoice?: () => void;
 }
 
@@ -62,6 +63,7 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   onCatchUpMoveLater,
   onCatchUpMoveTomorrow,
   onCatchUpStillWorking,
+  onCatchUpConfirmDone,
   onStartVoice,
 }) => {
   const { isDarkMode } = useTheme();
@@ -155,6 +157,7 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
                     onMoveLater={onCatchUpMoveLater}
                     onMoveTomorrow={onCatchUpMoveTomorrow}
                     onStillWorking={onCatchUpStillWorking}
+                    onConfirmAutoDone={onCatchUpConfirmDone}
                     onVoiceCatchUp={
                       onStartVoice
                         ? () => {

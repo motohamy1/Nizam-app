@@ -26,7 +26,7 @@ export const InsightsCard: React.FC<InsightsCardProps> = ({
   const { colors, isDarkMode } = useTheme();
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const baseStyles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const baseStyles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createMonthCardFrame(palette, isDarkMode, colors);
 
   const productivity = insights?.productivityScore ?? 85;

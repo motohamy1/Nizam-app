@@ -29,7 +29,7 @@ export const ProductivityCard: React.FC<ProductivityCardProps> = ({
   const { colors, isDarkMode } = useTheme();
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createMonthCardFrame(palette, isDarkMode, colors);
 
   return (

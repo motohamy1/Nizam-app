@@ -1,5 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
-import React, { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import React, { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Platform } from "react-native";
 
 const memoryStorage: Record<string, string> = {};
@@ -290,19 +290,28 @@ export const ThemeProvider = ({ children }: { children: ReactNode }): React.JSX.
     });
   }, []);
 
-  const setDarkMode = async (dark: boolean) => {
+  const setDarkMode = useCallback(async (dark: boolean) => {
     setIsDarkMode(dark);
     await safeStorage.setItem("darkMode", JSON.stringify(dark));
-  };
+  }, []);
 
-  const toggleDarkMode = async () => {
-    await setDarkMode(!isDarkMode);
-  };
+  const toggleDarkMode = useCallback(async () => {
+    setIsDarkMode((prev) => {
+      const next = !prev;
+      safeStorage.setItem("darkMode", JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const colors = isDarkMode ? darkColors : lightColors;
 
+  const value = useMemo(
+    () => ({ isDarkMode, toggleDarkMode, setDarkMode, colors }),
+    [isDarkMode, toggleDarkMode, setDarkMode, colors]
+  );
+
   return (
-    <ThemeContext.Provider value={{ isDarkMode, toggleDarkMode, setDarkMode, colors }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

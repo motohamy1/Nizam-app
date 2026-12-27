@@ -79,8 +79,8 @@ const Planner = () => {
   const { userId, language } = useAuth();
   const { dayWindow, setDayWindow, showPrayers, setShowPrayers } = useDayWindow();
   const { t, isArabic } = useTranslation(language);
-  const styles = createPlannerStyles(colors, isArabic, isDarkMode);
-  const homeStyles = createHomeStyles(colors, isArabic);
+  const styles = useMemo(() => createPlannerStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
+  const homeStyles = useMemo(() => createHomeStyles(colors, isArabic), [colors, isArabic]);
   const cardBg = colors.surface;
   const router = useRouter();
   const months = isArabic ? months_ar : months_en;
@@ -1706,21 +1706,12 @@ const Planner = () => {
           onDelete={(id) => softDeleteActivityLogMut({ id })}
           onMakeActive={async (log) => {
             if (!userId || !log?._id) return;
-            const res = await activateActivityLogMut({
+            await activateActivityLogMut({
               userId,
               logId: log._id,
               dayKey: selectedDayKey,
               nowMs: Date.now(),
             });
-            if (res?.success && res?.todoId && res?.direction !== 'up' && res?.remainingMs) {
-              scheduleTimerCompletion(
-                String(res.todoId),
-                res.title || log.title || 'Focus',
-                res.remainingMs,
-                false,
-                isArabic ? 'ar' : 'en'
-              ).catch(() => {});
-            }
           }}
         />
 
@@ -2006,80 +1997,90 @@ const Planner = () => {
           );
         })()}
 
-        {/* ─── Modals ─── */}
-        <TaskDetailModal
-          key={selectedTaskForModal ? `planner-task-${selectedTaskForModal}` : 'planner-task-closed'}
-          visible={!!selectedTaskForModal}
-          onClose={() => setSelectedTaskForModal(null)}
-          todoId={selectedTaskForModal}
-          initialDate={selectedDateTs || undefined}
-        />
+        {/* ─── Modals (mounted only when open) ─── */}
+        {selectedTaskForModal && (
+          <TaskDetailModal
+            key={`planner-task-${selectedTaskForModal}`}
+            visible
+            onClose={() => setSelectedTaskForModal(null)}
+            todoId={selectedTaskForModal}
+            initialDate={selectedDateTs || undefined}
+          />
+        )}
 
-        <TimerModal 
-          visible={isTimerModalVisible}
-          onClose={() => { setTimerModalVisible(false); setSelectedTodoId(null); }}
-          onSave={(ms, due, dt) => { if (selectedTodoId) setTimerMutation({ id: selectedTodoId, duration: ms, dueDate: due, date: dt }); }}
-          initialDate={tasks.find(t => t._id === selectedTodoId)?.date}
-        />
+        {isTimerModalVisible && (
+          <TimerModal
+            visible
+            onClose={() => { setTimerModalVisible(false); setSelectedTodoId(null); }}
+            onSave={(ms, due, dt) => { if (selectedTodoId) setTimerMutation({ id: selectedTodoId, duration: ms, dueDate: due, date: dt }); }}
+            initialDate={tasks.find(t => t._id === selectedTodoId)?.date}
+          />
+        )}
 
-        <ProjectPickerModal
-          visible={isProjectModalVisible}
-          onClose={() => { setProjectModalVisible(false); setSelectedTodoId(null); }}
-          onSelect={(selection) => { 
-            if (!selectedTodoId) return;
-            const currentTodo = todos.find(t => t._id === selectedTodoId);
-            if (selection.type === 'none') {
-              linkTaskMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: undefined, goalId: currentTodo?.goalId });
-            } else if (selection.type === 'category') {
-              linkTaskMutation({ id: selectedTodoId, categoryId: selection.categoryId, subCategoryId: undefined, projectId: undefined, goalId: currentTodo?.goalId });
-            } else if (selection.type === 'subCategory') {
-              linkTaskMutation({ id: selectedTodoId, categoryId: selection.categoryId, subCategoryId: selection.subCategoryId, projectId: undefined, goalId: currentTodo?.goalId });
-            } else if (selection.type === 'project') {
-              linkTaskMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: selection.projectId, goalId: currentTodo?.goalId });
-            }
-          }}
-        />
+        {isProjectModalVisible && (
+          <ProjectPickerModal
+            visible
+            onClose={() => { setProjectModalVisible(false); setSelectedTodoId(null); }}
+            onSelect={(selection) => {
+              if (!selectedTodoId) return;
+              const currentTodo = todos.find(t => t._id === selectedTodoId);
+              if (selection.type === 'none') {
+                linkTaskMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: undefined, goalId: currentTodo?.goalId });
+              } else if (selection.type === 'category') {
+                linkTaskMutation({ id: selectedTodoId, categoryId: selection.categoryId, subCategoryId: undefined, projectId: undefined, goalId: currentTodo?.goalId });
+              } else if (selection.type === 'subCategory') {
+                linkTaskMutation({ id: selectedTodoId, categoryId: selection.categoryId, subCategoryId: selection.subCategoryId, projectId: undefined, goalId: currentTodo?.goalId });
+              } else if (selection.type === 'project') {
+                linkTaskMutation({ id: selectedTodoId, categoryId: undefined, subCategoryId: undefined, projectId: selection.projectId, goalId: currentTodo?.goalId });
+              }
+            }}
+          />
+        )}
 
-        <PlannerListModal
-          visible={plannerListModalVisible}
-          onClose={() => setPlannerListModalVisible(false)}
-          date={selectedDateTs || 0}
-          listType={activePlannerListType}
-          colors={colors}
-          styles={styles}
-          userId={userId}
-          isArabic={isArabic}
-          t={t}
-        />
+        {plannerListModalVisible && (
+          <PlannerListModal
+            visible
+            onClose={() => setPlannerListModalVisible(false)}
+            date={selectedDateTs || 0}
+            listType={activePlannerListType}
+            colors={colors}
+            styles={styles}
+            userId={userId}
+            isArabic={isArabic}
+            t={t}
+          />
+        )}
 
-        <ActionModal 
-          visible={isActionModalVisible}
-          onClose={() => { setActionModalVisible(false); setSelectedItemForAction(null); }}
-          title={selectedItemForAction?.text || (selectedItemForAction?.type === 'reminder' ? (isArabic ? 'تذكير' : 'Reminder') : (isArabic ? 'ملاحظة' : 'Note'))}
-          isArabic={isArabic}
-          options={[
-            { 
-              label: isArabic ? 'تعديل' : 'Edit', 
-              icon: 'create-outline', 
-              onPress: () => router.push({ pathname: '/note-detail', params: { id: selectedItemForAction?._id, isReminder: selectedItemForAction?.type === 'reminder' ? 'true' : 'false' } }) 
-            },
-            { 
-              label: isArabic ? 'مشاركة' : 'Share', 
-              icon: 'share-social-outline', 
-              onPress: () => Share.share({ message: `${selectedItemForAction?.text || 'Untitled'}\n\n${selectedItemForAction?.description || ''}` }) 
-            },
-            { 
-              label: isArabic ? 'حذف' : 'Delete', 
-              icon: 'trash-outline', 
-              variant: 'destructive',
-              onPress: () => {
-                if (selectedItemForAction) {
-                  deleteTodoMutation({ id: selectedItemForAction._id });
+        {isActionModalVisible && (
+          <ActionModal
+            visible
+            onClose={() => { setActionModalVisible(false); setSelectedItemForAction(null); }}
+            title={selectedItemForAction?.text || (selectedItemForAction?.type === 'reminder' ? (isArabic ? 'تذكير' : 'Reminder') : (isArabic ? 'ملاحظة' : 'Note'))}
+            isArabic={isArabic}
+            options={[
+              {
+                label: isArabic ? 'تعديل' : 'Edit',
+                icon: 'create-outline',
+                onPress: () => router.push({ pathname: '/note-detail', params: { id: selectedItemForAction?._id, isReminder: selectedItemForAction?.type === 'reminder' ? 'true' : 'false' } })
+              },
+              {
+                label: isArabic ? 'مشاركة' : 'Share',
+                icon: 'share-social-outline',
+                onPress: () => Share.share({ message: `${selectedItemForAction?.text || 'Untitled'}\n\n${selectedItemForAction?.description || ''}` })
+              },
+              {
+                label: isArabic ? 'حذف' : 'Delete',
+                icon: 'trash-outline',
+                variant: 'destructive',
+                onPress: () => {
+                  if (selectedItemForAction) {
+                    deleteTodoMutation({ id: selectedItemForAction._id });
+                  }
                 }
               }
-            }
-          ]}
-        />
+            ]}
+          />
+        )}
       </KeyboardAwareFormScrollView>
     );
   };
@@ -2159,25 +2160,29 @@ const Planner = () => {
         </View>
       )}
 
-      <ScreenGuide visible={showGuide} tips={plannerTips} onDismiss={dismissGuide} isArabic={isArabic} />
+      {showGuide && (
+        <ScreenGuide visible tips={plannerTips} onDismiss={dismissGuide} isArabic={isArabic} />
+      )}
 
-      <GoalFormModal
-        visible={isGoalFormModalVisible}
-        onClose={() => {
-          setIsGoalFormModalVisible(false);
-          setEditingGoalItem(null);
-        }}
-        mode={goalFormModalMode}
-        item={editingGoalItem}
-        categories={existingGoalCategories}
-        isArabic={isArabic}
-        onSave={handleSaveGoalForm}
-        onDelete={handleDeleteGoalFromModal}
-      />
+      {isGoalFormModalVisible && (
+        <GoalFormModal
+          visible
+          onClose={() => {
+            setIsGoalFormModalVisible(false);
+            setEditingGoalItem(null);
+          }}
+          mode={goalFormModalMode}
+          item={editingGoalItem}
+          categories={existingGoalCategories}
+          isArabic={isArabic}
+          onSave={handleSaveGoalForm}
+          onDelete={handleDeleteGoalFromModal}
+        />
+      )}
 
-      {userId && (
+      {userId && aiGoalModal.visible && (
         <AIGoalGeneratorModal
-          visible={aiGoalModal.visible}
+          visible
           onClose={() => setAiGoalModal({ visible: false })}
           year={activeYear}
           month={aiGoalModal.month ?? selectedMonth ?? currentMonth}

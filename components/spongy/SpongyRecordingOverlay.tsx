@@ -1,13 +1,15 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   Modal,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
@@ -15,12 +17,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   Easing,
   cancelAnimation,
+  runOnJS,
   useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
   withSequence,
-  withSpring,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -28,6 +30,10 @@ import useTheme from '@/hooks/useTheme';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
 const SPONGY_IMG = require('@/assets/images/spongy/spongy-floating.png');
+const ORB_SIZE = 144;
+const SIDE_CURTAIN_W = 76;
+
+type GradientStops = readonly [string, string, string];
 
 interface SpongyRecordingOverlayProps {
   visible: boolean;
@@ -35,7 +41,6 @@ interface SpongyRecordingOverlayProps {
   isPaused: boolean;
   isProcessing: boolean;
   duration: number;
-  /** UI-thread mic level (0–1.25). When omitted, the bot breathes calmly. */
   audioLevelShared?: SharedValue<number>;
   isArabic: boolean;
   onPauseToggle: () => void;
@@ -66,113 +71,315 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
   const palette = getSpongyPalette(isDarkMode);
   const insets = useSafeAreaInsets();
 
-  const activelyListening = isRecording && !isPaused && !isProcessing;
-
-  // UI-thread animation values — the live voice level never triggers a React
-  // render, so the screen behind the overlay stays smooth while speaking.
-  const appear = useSharedValue(0);
-  const energy = useSharedValue(0.4);
-  const breath = useSharedValue(0);
+  const [shouldRender, setShouldRender] = useState(visible);
+  const wasVisibleRef = useRef(false);
+  const [lastActive, setLastActive] = useState({
+    isRecording,
+    isPaused,
+    isProcessing,
+    duration,
+  });
 
   useEffect(() => {
-    if (!visible) {
-      appear.value = 0;
+    if (visible) {
+      setLastActive({ isRecording, isPaused, isProcessing, duration });
+    }
+  }, [visible, isRecording, isPaused, isProcessing, duration]);
+
+  const displayIsRecording = visible ? isRecording : lastActive.isRecording;
+  const displayIsPaused = visible ? isPaused : lastActive.isPaused;
+  const displayIsProcessing = visible ? isProcessing : lastActive.isProcessing;
+  const displayDuration = visible ? duration : lastActive.duration;
+  const activelyListening = displayIsRecording && !displayIsPaused && !displayIsProcessing;
+
+  const topCurtainH = insets.top + 148;
+  const bottomCurtainH = insets.bottom + 184;
+
+  const progress = useSharedValue(0);
+  const energy = useSharedValue(0.35);
+  const breath = useSharedValue(0);
+
+  const finishHide = useCallback(() => {
+    setShouldRender(false);
+  }, []);
+
+  useEffect(() => {
+    if (visible) {
+      wasVisibleRef.current = true;
+      setShouldRender(true);
+      cancelAnimation(progress);
+      progress.value = withTiming(1, {
+        duration: 340,
+        easing: Easing.out(Easing.cubic),
+      });
+      cancelAnimation(breath);
+      breath.value = 0;
+      breath.value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 950, easing: Easing.inOut(Easing.quad) }),
+          withTiming(0, { duration: 950, easing: Easing.inOut(Easing.quad) })
+        ),
+        -1,
+        false
+      );
       return;
     }
-    appear.value = 0;
-    appear.value = withSpring(1, { damping: 18, stiffness: 190, mass: 0.8 });
-    breath.value = 0;
-    breath.value = withRepeat(
-      withSequence(
-        withTiming(1, { duration: 950, easing: Easing.inOut(Easing.quad) }),
-        withTiming(0, { duration: 950, easing: Easing.inOut(Easing.quad) })
-      ),
-      -1,
-      false
-    );
-    return () => {
-      cancelAnimation(appear);
-      cancelAnimation(breath);
-    };
-  }, [visible, appear, breath]);
 
-  // Smooth the raw mic level on the UI thread and pump the bot with it.
+    if (!wasVisibleRef.current) return;
+    wasVisibleRef.current = false;
+    cancelAnimation(breath);
+    cancelAnimation(progress);
+    progress.value = withTiming(
+      0,
+      { duration: 280, easing: Easing.inOut(Easing.cubic) },
+      (finished) => {
+        if (finished) {
+          runOnJS(finishHide)();
+        }
+      }
+    );
+  }, [visible, progress, breath, finishHide]);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(progress);
+      cancelAnimation(breath);
+      cancelAnimation(energy);
+    };
+  }, [progress, breath, energy]);
+
   const hasSharedLevel = !!audioLevelShared;
   useAnimatedReaction(
-    () => (hasSharedLevel && audioLevelShared ? audioLevelShared.value : 0),
+    () => (hasSharedLevel && visible && audioLevelShared ? audioLevelShared.value : 0),
     (level) => {
-      if (!hasSharedLevel) return;
+      if (!hasSharedLevel || !visible) return;
       const clamped = Math.max(0.2, Math.min(1.25, level || 0.4));
-      const target = activelyListening ? clamped : isPaused ? 0.18 : isProcessing ? 0.62 : 0.3;
+      const target = activelyListening
+        ? clamped
+        : displayIsPaused
+        ? 0.18
+        : displayIsProcessing
+        ? 0.62
+        : 0.3;
       energy.value = withTiming(target, { duration: 110, easing: Easing.out(Easing.quad) });
     },
-    [activelyListening, isPaused, isProcessing, hasSharedLevel]
+    [activelyListening, displayIsPaused, displayIsProcessing, hasSharedLevel, visible]
   );
 
   useEffect(() => {
     if (!visible) return;
     if (!activelyListening) {
-      energy.set(
-        withTiming(isProcessing ? 0.62 : isPaused ? 0.18 : 0.3, {
-          duration: 220,
-          easing: Easing.out(Easing.quad),
-        })
-      );
+      energy.value = withTiming(displayIsProcessing ? 0.62 : displayIsPaused ? 0.18 : 0.3, {
+        duration: 220,
+        easing: Easing.out(Easing.quad),
+      });
     }
-  }, [visible, activelyListening, isPaused, isProcessing, energy]);
+  }, [visible, activelyListening, displayIsPaused, displayIsProcessing, energy]);
 
-  const stageStyle = useAnimatedStyle(() => ({
-    opacity: Math.min(1, appear.value),
-    transform: [{ translateY: (1 - appear.value) * 26 }],
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+  }));
+
+  const topCurtainStyle = useAnimatedStyle(() => {
+    const pulse = activelyListening
+      ? Math.min(1, 0.74 + Math.max(0, energy.value - 0.2) * 0.3 + breath.value * 0.1)
+      : 0.85;
+    return {
+      opacity: progress.value * pulse,
+      transform: [{ translateY: (1 - progress.value) * -topCurtainH }],
+    };
+  }, [activelyListening, topCurtainH]);
+
+  const bottomCurtainStyle = useAnimatedStyle(() => {
+    const pulse = activelyListening
+      ? Math.min(1, 0.74 + Math.max(0, energy.value - 0.2) * 0.3 + breath.value * 0.1)
+      : 0.85;
+    return {
+      opacity: progress.value * pulse,
+      transform: [{ translateY: (1 - progress.value) * bottomCurtainH }],
+    };
+  }, [activelyListening, bottomCurtainH]);
+
+  const leftCurtainStyle = useAnimatedStyle(() => {
+    const pulse = activelyListening
+      ? Math.min(1, 0.74 + Math.max(0, energy.value - 0.2) * 0.3 + breath.value * 0.1)
+      : 0.85;
+    return {
+      opacity: progress.value * pulse,
+      transform: [{ translateX: (1 - progress.value) * -SIDE_CURTAIN_W }],
+    };
+  }, [activelyListening]);
+
+  const rightCurtainStyle = useAnimatedStyle(() => {
+    const pulse = activelyListening
+      ? Math.min(1, 0.74 + Math.max(0, energy.value - 0.2) * 0.3 + breath.value * 0.1)
+      : 0.85;
+    return {
+      opacity: progress.value * pulse,
+      transform: [{ translateX: (1 - progress.value) * SIDE_CURTAIN_W }],
+    };
+  }, [activelyListening]);
+
+  const topZoneStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: (1 - progress.value) * -46 }],
+  }));
+
+  const centerZoneStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ scale: 0.84 + progress.value * 0.16 }],
+  }));
+
+  const bottomZoneStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: (1 - progress.value) * 76 }],
   }));
 
   const orbStyle = useAnimatedStyle(() => {
-    // Audio level "pumps" the bot; a slow breath keeps it alive between words.
     const pump = activelyListening ? Math.max(0, energy.value - 0.35) * 0.22 : 0;
     const scale =
-      (0.78 + appear.value * 0.22) * (1 + pump + breath.value * 0.035 + (isProcessing ? 0.02 : 0));
+      (0.84 + progress.value * 0.16) *
+      (1 + pump + breath.value * 0.035 + (displayIsProcessing ? 0.02 : 0));
     return {
       transform: [{ scale }],
     };
-  });
+  }, [activelyListening, displayIsProcessing]);
 
   const glowOuterStyle = useAnimatedStyle(() => {
     const e = energy.value;
     return {
-      opacity: Math.min(1, appear.value) * (0.16 + e * 0.3),
-      transform: [{ scale: appear.value * (0.85 + e * 0.55 + breath.value * 0.1) }],
+      opacity: progress.value * (0.16 + e * 0.28),
+      transform: [{ scale: progress.value * (0.86 + e * 0.52 + breath.value * 0.09) }],
     };
   });
 
   const glowInnerStyle = useAnimatedStyle(() => ({
-    opacity: Math.min(1, appear.value) * (0.22 + energy.value * 0.22),
-    transform: [{ scale: appear.value * (0.9 + breath.value * 0.08) }],
+    opacity: progress.value * (0.22 + energy.value * 0.22),
+    transform: [{ scale: progress.value * (0.9 + breath.value * 0.08) }],
   }));
 
   const rippleStyle = useAnimatedStyle(() => {
-    const active = activelyListening || isProcessing;
-    const progress = breath.value;
+    const active = activelyListening || displayIsProcessing;
+    const wave = breath.value;
     return {
-      opacity: active ? (1 - progress) * 0.35 * Math.min(1, appear.value) : 0,
-      transform: [{ scale: 1 + progress * (isProcessing ? 0.9 : 0.55) }],
+      opacity: active ? (1 - wave) * 0.36 * progress.value : 0,
+      transform: [{ scale: 1 + wave * (displayIsProcessing ? 0.85 : 0.52) }],
     };
-  });
+  }, [activelyListening, displayIsProcessing]);
 
   const liveDotStyle = useAnimatedStyle(() => ({
-    opacity: activelyListening ? 0.4 + breath.value * 0.6 : isPaused ? 0.5 : 1,
-  }));
+    opacity: activelyListening ? 0.4 + breath.value * 0.6 : displayIsPaused ? 0.55 : 1,
+  }), [activelyListening, displayIsPaused]);
 
-  const accentColor = isProcessing
+  if (!shouldRender) return null;
+
+  const accentColor = displayIsProcessing
     ? palette.lavender
-    : isPaused
+    : displayIsPaused
+    ? isDarkMode
+      ? palette.cream
+      : '#C26510'
+    : palette.rose;
+
+  const orbGlowColor = displayIsProcessing
+    ? palette.lavender
+    : displayIsPaused
     ? palette.cream
     : palette.rose;
 
-  const statusLabel = isProcessing
+  const curtainPalette: {
+    vertical: GradientStops;
+    horizontal: GradientStops;
+    rim: string;
+  } = displayIsProcessing
+    ? isDarkMode
+      ? {
+          vertical: [
+            'rgba(167, 139, 250, 0.48)',
+            'rgba(109, 40, 217, 0.20)',
+            'rgba(167, 139, 250, 0)',
+          ],
+          horizontal: [
+            'rgba(139, 83, 254, 0.34)',
+            'rgba(167, 139, 250, 0.12)',
+            'rgba(139, 83, 254, 0)',
+          ],
+          rim: 'rgba(219, 212, 253, 0.55)',
+        }
+      : {
+          vertical: [
+            'rgba(108, 56, 233, 0.26)',
+            'rgba(139, 83, 254, 0.10)',
+            'rgba(108, 56, 233, 0)',
+          ],
+          horizontal: [
+            'rgba(108, 56, 233, 0.18)',
+            'rgba(139, 83, 254, 0.07)',
+            'rgba(108, 56, 233, 0)',
+          ],
+          rim: 'rgba(108, 56, 233, 0.34)',
+        }
+    : displayIsPaused
+    ? isDarkMode
+      ? {
+          vertical: [
+            'rgba(246, 229, 201, 0.34)',
+            'rgba(245, 158, 11, 0.12)',
+            'rgba(246, 229, 201, 0)',
+          ],
+          horizontal: [
+            'rgba(245, 158, 11, 0.24)',
+            'rgba(246, 229, 201, 0.08)',
+            'rgba(245, 158, 11, 0)',
+          ],
+          rim: 'rgba(246, 229, 201, 0.45)',
+        }
+      : {
+          vertical: [
+            'rgba(217, 119, 6, 0.22)',
+            'rgba(245, 158, 11, 0.08)',
+            'rgba(217, 119, 6, 0)',
+          ],
+          horizontal: [
+            'rgba(217, 119, 6, 0.15)',
+            'rgba(245, 158, 11, 0.06)',
+            'rgba(217, 119, 6, 0)',
+          ],
+          rim: 'rgba(217, 119, 6, 0.30)',
+        }
+    : isDarkMode
+    ? {
+        vertical: [
+          'rgba(139, 83, 254, 0.44)',
+          'rgba(251, 113, 133, 0.18)',
+          'rgba(139, 83, 254, 0)',
+        ],
+        horizontal: [
+          'rgba(251, 113, 133, 0.30)',
+          'rgba(139, 83, 254, 0.12)',
+          'rgba(251, 113, 133, 0)',
+        ],
+        rim: 'rgba(167, 139, 250, 0.55)',
+      }
+    : {
+        vertical: [
+          'rgba(124, 58, 237, 0.24)',
+          'rgba(225, 29, 72, 0.10)',
+          'rgba(124, 58, 237, 0)',
+        ],
+        horizontal: [
+          'rgba(225, 29, 72, 0.16)',
+          'rgba(124, 58, 237, 0.08)',
+          'rgba(225, 29, 72, 0)',
+        ],
+        rim: 'rgba(124, 58, 237, 0.32)',
+      };
+
+  const statusLabel = displayIsProcessing
     ? isArabic
       ? 'سبونجي بينظّم طلبك…'
       : 'Spongy is orchestrating…'
-    : isPaused
+    : displayIsPaused
     ? isArabic
       ? 'التسجيل متوقف مؤقتاً'
       : 'Recording paused'
@@ -180,198 +387,335 @@ export const SpongyRecordingOverlay: React.FC<SpongyRecordingOverlayProps> = ({
     ? 'سبونجي بيسمعك…'
     : 'Spongy is listening…';
 
-  const subHint = isProcessing
+  const subHint = displayIsProcessing
     ? isArabic
       ? 'جاري تحليل الصوت وتنفيذ الإجراءات'
       : 'Understanding voice & applying updates'
     : isArabic
-    ? 'اتكلم بطبيعتك — مهام، مواعيد، أو تحديث يومك'
-    : 'Speak naturally — tasks, schedule, or day updates';
+    ? 'اتكلم بطبيعتك · مهام، مواعيد، أو تحديث يومك'
+    : 'Speak naturally · tasks, schedule, or day updates';
 
-  const textShadow = {
-    textShadowColor: isDarkMode ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.65)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 6,
-  };
-
-  const floatingBtnBg = isDarkMode ? 'rgba(20, 21, 30, 0.72)' : 'rgba(255, 255, 255, 0.86)';
-  const floatingBtnBorder = isDarkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 27, 53, 0.12)';
+  const veilColor = isDarkMode ? 'rgba(10, 11, 18, 0.93)' : 'rgba(244, 243, 252, 0.95)';
+  const shadowOpacity = isDarkMode ? 0.35 : 0.12;
+  const controlsDisabled = displayIsProcessing || !visible;
 
   return (
     <Modal
-      visible={visible}
+      visible={shouldRender}
       transparent
       animationType="none"
       statusBarTranslucent
       onRequestClose={() => {
-        if (!isProcessing) onCancel();
+        if (visible && !displayIsProcessing) onCancel();
       }}
     >
-      <View style={styles.root} pointerEvents="box-none">
+      <View style={styles.root} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, backdropStyle]}
+        >
+          {Platform.OS === 'ios' && (
+            <BlurView
+              intensity={isDarkMode ? 48 : 56}
+              tint={isDarkMode ? 'dark' : 'light'}
+              style={StyleSheet.absoluteFill}
+            />
+          )}
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: veilColor }]} />
+        </Animated.View>
+
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.topCurtain, { height: topCurtainH }, topCurtainStyle]}
+        >
+          <LinearGradient
+            colors={curtainPalette.vertical}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.topRim, { backgroundColor: curtainPalette.rim }]} />
+        </Animated.View>
+
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.bottomCurtain, { height: bottomCurtainH }, bottomCurtainStyle]}
+        >
+          <LinearGradient
+            colors={curtainPalette.vertical}
+            start={{ x: 0.5, y: 1 }}
+            end={{ x: 0.5, y: 0 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.bottomRim, { backgroundColor: curtainPalette.rim }]} />
+        </Animated.View>
+
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.leftCurtain, leftCurtainStyle]}
+        >
+          <LinearGradient
+            colors={curtainPalette.horizontal}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.leftRim, { backgroundColor: curtainPalette.rim }]} />
+        </Animated.View>
+
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.rightCurtain, rightCurtainStyle]}
+        >
+          <LinearGradient
+            colors={curtainPalette.horizontal}
+            start={{ x: 1, y: 0.5 }}
+            end={{ x: 0, y: 0.5 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[styles.rightRim, { backgroundColor: curtainPalette.rim }]} />
+        </Animated.View>
+
+        <View
           style={[
             styles.stage,
-            { paddingBottom: Math.max(insets.bottom + 18, 28) },
-            stageStyle,
+            {
+              paddingTop: Math.max(insets.top + 18, 36),
+              paddingBottom: Math.max(insets.bottom + 24, 34),
+            },
           ]}
         >
-          {/* Floating status + timer (no card wrapper) */}
-          <View style={[styles.topRow, isArabic && styles.rowRtl]}>
+          <Animated.View
+            style={[
+              styles.statusPill,
+              isArabic && styles.rowRtl,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+                shadowOpacity,
+              },
+              topZoneStyle,
+            ]}
+          >
             <Animated.View
               style={[styles.liveDot, { backgroundColor: accentColor }, liveDotStyle]}
             />
-            <Text
-              style={[styles.statusText, { color: palette.ink }, textShadow]}
-              numberOfLines={1}
-            >
+            <Text style={[styles.statusText, { color: palette.ink }]} numberOfLines={1}>
               {statusLabel}
             </Text>
-            <Text style={[styles.timerText, { color: accentColor }, textShadow]}>
-              {formatClock(duration)}
+            <View style={[styles.pillDivider, { backgroundColor: palette.border }]} />
+            <Text style={[styles.timerText, { color: accentColor }]}>
+              {formatClock(displayDuration)}
             </Text>
-          </View>
+          </Animated.View>
 
-          {/* Bot: pumps & pulsates with the voice level, no waveform */}
-          <View style={styles.orbStage}>
-            <Animated.View
-              pointerEvents="none"
-              style={[styles.glowOuter, { backgroundColor: accentColor }, glowOuterStyle]}
-            />
-            <Animated.View
-              pointerEvents="none"
-              style={[styles.glowInner, { backgroundColor: accentColor }, glowInnerStyle]}
-            />
-            <Animated.View
-              pointerEvents="none"
-              style={[styles.rippleRing, { borderColor: accentColor }, rippleStyle]}
-            />
-            <Animated.View style={[styles.orbWrap, orbStyle]}>
-              <Image source={SPONGY_IMG} style={styles.orbImg} resizeMode="contain" />
-            </Animated.View>
-          </View>
-
-          <Text style={[styles.subHint, { color: palette.ink }, textShadow]} numberOfLines={2}>
-            {subHint}
-          </Text>
-
-          {/* Floating control bar (buttons only, no container card) */}
-          <View style={[styles.controlsRow, isArabic && styles.rowRtl]}>
-            <TouchableOpacity
-              activeOpacity={0.82}
-              disabled={isProcessing}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                onCancel();
-              }}
-              accessibilityLabel={isArabic ? 'إلغاء التسجيل' : 'Cancel recording'}
-              style={[
-                styles.secondaryBtn,
-                {
-                  backgroundColor: floatingBtnBg,
-                  borderColor: floatingBtnBorder,
-                  opacity: isProcessing ? 0.4 : 1,
-                },
-              ]}
-            >
-              <Ionicons name="close" size={22} color={palette.ink} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.82}
-              disabled={isProcessing}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                onPauseToggle();
-              }}
-              accessibilityLabel={
-                isPaused
-                  ? isArabic
-                    ? 'استكمال التسجيل'
-                    : 'Resume recording'
-                  : isArabic
-                  ? 'إيقاف مؤقت'
-                  : 'Pause recording'
-              }
-              style={[
-                styles.secondaryBtn,
-                {
-                  backgroundColor: isPaused ? palette.cream + '26' : floatingBtnBg,
-                  borderColor: isPaused ? palette.cream : floatingBtnBorder,
-                  opacity: isProcessing ? 0.4 : 1,
-                },
-              ]}
-            >
-              <Ionicons
-                name={isPaused ? 'play' : 'pause'}
-                size={20}
-                color={isPaused ? palette.cream : palette.ink}
+          <Animated.View style={[styles.centerZone, centerZoneStyle]}>
+            <View style={styles.orbStage}>
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.glowOuter, { backgroundColor: orbGlowColor }, glowOuterStyle]}
               />
-            </TouchableOpacity>
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.glowInner, { backgroundColor: orbGlowColor }, glowInnerStyle]}
+              />
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.rippleRing, { borderColor: orbGlowColor }, rippleStyle]}
+              />
+              <Animated.View style={[styles.orbWrap, orbStyle]}>
+                <Image source={SPONGY_IMG} style={styles.orbImg} resizeMode="contain" />
+              </Animated.View>
+            </View>
 
-            <TouchableOpacity
-              activeOpacity={0.9}
-              disabled={isProcessing}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                onSend();
-              }}
-              style={styles.sendWrap}
-            >
-              <LinearGradient
-                colors={['#8B53FE', '#6D28D9']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={[styles.sendBtn, isArabic && styles.rowRtl]}
+            <Text style={[styles.subHint, { color: palette.inkMuted }]} numberOfLines={2}>
+              {subHint}
+            </Text>
+          </Animated.View>
+
+          <Animated.View style={[styles.bottomZone, bottomZoneStyle]}>
+            <View style={[styles.controlsRow, isArabic && styles.rowRtl]}>
+              <TouchableOpacity
+                activeOpacity={0.82}
+                disabled={controlsDisabled}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  onCancel();
+                }}
+                accessibilityLabel={isArabic ? 'إلغاء التسجيل' : 'Cancel recording'}
+                style={[
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: palette.surfaceHigh,
+                    borderColor: palette.border,
+                    shadowOpacity,
+                    opacity: displayIsProcessing ? 0.45 : 1,
+                  },
+                ]}
               >
-                {isProcessing ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Ionicons name="sparkles" size={17} color="#E9D5FF" />
-                )}
-                <Text style={styles.sendBtnText}>
-                  {isProcessing
+                <Ionicons name="close" size={23} color={palette.ink} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.82}
+                disabled={controlsDisabled}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  onPauseToggle();
+                }}
+                accessibilityLabel={
+                  displayIsPaused
                     ? isArabic
-                      ? 'جاري التنفيذ…'
-                      : 'Dispatching…'
+                      ? 'استكمال التسجيل'
+                      : 'Resume recording'
                     : isArabic
-                    ? 'إرسال لسبونجي'
-                    : 'Send to Spongy'}
-                </Text>
-                {!isProcessing && (
-                  <View style={styles.sendArrowCircle}>
-                    <Ionicons name="arrow-up" size={15} color="#6D28D9" />
-                  </View>
-                )}
-              </LinearGradient>
-            </TouchableOpacity>
-          </View>
-        </Animated.View>
+                    ? 'إيقاف مؤقت'
+                    : 'Pause recording'
+                }
+                style={[
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: displayIsPaused
+                      ? isDarkMode
+                        ? '#2E261C'
+                        : '#FFF1E2'
+                      : palette.surfaceHigh,
+                    borderColor: displayIsPaused ? accentColor : palette.border,
+                    shadowOpacity,
+                    opacity: displayIsProcessing ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={displayIsPaused ? 'play' : 'pause'}
+                  size={21}
+                  color={displayIsPaused ? accentColor : palette.ink}
+                />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.9}
+                disabled={controlsDisabled}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                  onSend();
+                }}
+                style={styles.sendWrap}
+              >
+                <LinearGradient
+                  colors={['#8B53FE', '#6D28D9']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={[styles.sendBtn, isArabic && styles.rowRtl]}
+                >
+                  {displayIsProcessing ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Ionicons name="sparkles" size={17} color="#E9D5FF" />
+                  )}
+                  <Text style={styles.sendBtnText}>
+                    {displayIsProcessing
+                      ? isArabic
+                        ? 'جاري التنفيذ…'
+                        : 'Dispatching…'
+                      : isArabic
+                      ? 'إرسال لسبونجي'
+                      : 'Send to Spongy'}
+                  </Text>
+                  {!displayIsProcessing && (
+                    <View style={styles.sendArrowCircle}>
+                      <Ionicons name="arrow-up" size={15} color="#6D28D9" />
+                    </View>
+                  )}
+                </LinearGradient>
+              </TouchableOpacity>
+            </View>
+          </Animated.View>
+        </View>
       </View>
     </Modal>
   );
 };
 
-const ORB_SIZE = 128;
-
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    justifyContent: 'flex-end',
+  },
+  topCurtain: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  bottomCurtain: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+  },
+  leftCurtain: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: SIDE_CURTAIN_W,
+  },
+  rightCurtain: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: SIDE_CURTAIN_W,
+  },
+  topRim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 2,
+  },
+  bottomRim: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 2,
+  },
+  leftRim: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 2,
+  },
+  rightRim: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 2,
   },
   stage: {
-    width: '100%',
+    flex: 1,
+    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 22,
   },
   rowRtl: {
     flexDirection: 'row-reverse',
   },
-  topRow: {
+  statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    marginBottom: 6,
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 14,
+    elevation: 6,
   },
   liveDot: {
     width: 8,
@@ -380,39 +724,47 @@ const styles = StyleSheet.create({
   },
   statusText: {
     fontSize: 13,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: 0.1,
+  },
+  pillDivider: {
+    width: 1,
+    height: 14,
   },
   timerText: {
     fontFamily: MONO_FONT,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
-    letterSpacing: 0.6,
+    letterSpacing: 0.5,
+  },
+  centerZone: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   orbStage: {
-    width: 240,
-    height: 208,
+    width: 264,
+    height: 236,
     alignItems: 'center',
     justifyContent: 'center',
   },
   glowOuter: {
     position: 'absolute',
-    width: 196,
-    height: 196,
-    borderRadius: 98,
+    width: 224,
+    height: 224,
+    borderRadius: 112,
   },
   glowInner: {
     position: 'absolute',
-    width: 154,
-    height: 154,
-    borderRadius: 77,
+    width: 174,
+    height: 174,
+    borderRadius: 87,
   },
   rippleRing: {
     position: 'absolute',
-    width: 148,
-    height: 148,
-    borderRadius: 74,
+    width: 164,
+    height: 164,
+    borderRadius: 82,
     borderWidth: 2,
   },
   orbWrap: {
@@ -426,30 +778,37 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   subHint: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
     textAlign: 'center',
-    marginTop: 2,
-    marginBottom: 16,
-    paddingHorizontal: 16,
+    maxWidth: 300,
+    marginTop: 8,
+  },
+  bottomZone: {
+    width: '100%',
   },
   controlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     width: '100%',
   },
   secondaryBtn: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 1,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    borderWidth: 1.2,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 8,
+    elevation: 4,
   },
   sendWrap: {
     flex: 1,
-    borderRadius: 25,
+    borderRadius: 27,
     overflow: 'hidden',
     shadowColor: '#8B53FE',
     shadowOffset: { width: 0, height: 6 },
@@ -458,9 +817,9 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   sendBtn: {
-    height: 50,
-    paddingHorizontal: 16,
-    borderRadius: 25,
+    height: 54,
+    paddingHorizontal: 18,
+    borderRadius: 27,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

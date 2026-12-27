@@ -7,7 +7,7 @@ import { getServerNow } from "@/utils/offlineStorage";
 import useTheme from "@/hooks/useTheme";
 import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { Alert } from '@/utils/appAlert';
 import TaskDetailModal from "./TaskDetailModal";
@@ -31,7 +31,7 @@ const TodoInput: React.FC<TodoInputProps> = ({ initialDate, projectId, onFocus }
   const { colors, isDarkMode } = useTheme();
   const { userId, language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const homeStyles = createHomeStyles(colors, isArabic);
+  const homeStyles = useMemo(() => createHomeStyles(colors, isArabic), [colors, isArabic]);
 
   const [newTodo, setNewTodo] = useState("");
   const [isAdding, setIsAdding] = useState(false);

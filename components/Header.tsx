@@ -19,7 +19,7 @@ const Header: React.FC<HeaderProps> = ({ tone = 'default' }) => {
     const { t, isArabic } = useTranslation(language);
     const isLocalGuest = typeof userId === 'string' && userId.startsWith('guest_');
     const userSettings = useOfflineQuery<any>('auth.getUserSettings', api.auth.getUserSettings, (userId && !isLocalGuest) ? { userId } : "skip");
-    const homeStyles = createHomeStyles(colors, isArabic);
+    const homeStyles = React.useMemo(() => createHomeStyles(colors, isArabic), [colors, isArabic]);
 
     const greeting = isArabic ? `مرحباً، ${userSettings?.name || t.guest}` : `Hi, ${userSettings?.name || 'Guest'}`;
     const isOnLime = tone === 'onLime';

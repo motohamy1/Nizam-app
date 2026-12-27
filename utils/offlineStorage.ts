@@ -4,6 +4,54 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export const memoryCache: Record<string, any> = {};
 
 // ---------------------------------------------------------------------------
+// Account scoping
+// ---------------------------------------------------------------------------
+// Every cached query key and every transient bit of offline state belongs to
+// the account that produced it. Switching accounts must never let one account
+// read, merge into, or overwrite another account's data.
+const ACCOUNT_TAG = '|acct:';
+let activeAccountId: string | null = null;
+
+export const getActiveAccountId = () => activeAccountId;
+
+export const setActiveAccountId = (accountId: string | null) => {
+  activeAccountId = accountId ?? null;
+};
+
+const activeAccountSuffix = () => `${ACCOUNT_TAG}${activeAccountId ?? 'none'}`;
+
+export const isActiveAccountCacheKey = (key: string) =>
+  key.endsWith(activeAccountSuffix());
+
+// One-time upgrade path for caches written before cache keys were
+// account-scoped. Only keys explicitly carrying this account's userId are
+// adopted, so another account's legacy cache can never leak into this one.
+export const adoptLegacyCachesForAccount = async (
+  accountId: string | null
+): Promise<void> => {
+  if (!accountId) return;
+  try {
+    const suffix = `${ACCOUNT_TAG}${accountId}`;
+    const marker = `"userId":"${accountId}"`;
+    const keys = await AsyncStorage.getAllKeys();
+    const legacy = keys.filter(
+      (key) =>
+        key.startsWith('CACHE_') &&
+        !key.includes(ACCOUNT_TAG) &&
+        key.includes(marker)
+    );
+    for (const key of legacy) {
+      const raw = await AsyncStorage.getItem(key);
+      if (raw == null) continue;
+      await AsyncStorage.setItem(`${key}${suffix}`, raw);
+      await AsyncStorage.removeItem(key);
+    }
+  } catch {
+    // cache adoption is best-effort
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Server-corrected clock
 // ---------------------------------------------------------------------------
 // Optimistic timer writes used the raw device clock while the server used its
@@ -172,7 +220,7 @@ export const patchTempTodo = (tempId: string, patch: Record<string, any>) => {
   setPendingOverlay(tempId, patch); // no-op for temp ids, guarded inside
   // keep cache lists in sync
   Object.keys(memoryCache).forEach((key) => {
-    if (key.startsWith('CACHE_todos')) {
+    if (key.startsWith('CACHE_todos') && isActiveAccountCacheKey(key)) {
       const current = memoryCache[key];
       if (Array.isArray(current)) {
         const idx = current.findIndex((t: any) => t?._id === tempId);
@@ -195,6 +243,7 @@ export const removeTempEntry = async (tempId: string) => {
   delete pendingOverlays[tempId];
   let changed = false;
   Object.keys(memoryCache).forEach((key) => {
+    if (!isActiveAccountCacheKey(key)) return;
     if (key.startsWith('CACHE_todos') || key.startsWith('CACHE_projects') || key.startsWith('CACHE_yearly') || key.startsWith('CACHE_daily') || key.startsWith('CACHE_monthly') || key.startsWith('CACHE_categoryItems') || key.startsWith('CACHE_plannerItems')) {
       const current = memoryCache[key];
       if (Array.isArray(current)) {
@@ -261,11 +310,27 @@ export const withQueueLock = <T,>(fn: () => Promise<T>): Promise<T> => {
 
 // Subscriber listeners for reactive query re-renders
 const listeners = new Set<() => void>();
+const keyedListeners = new Map<string, Set<() => void>>();
 
 export const subscribeToCache = (callback: () => void) => {
   listeners.add(callback);
   return () => {
     listeners.delete(callback);
+  };
+};
+
+export const subscribeToCacheKey = (key: string, callback: () => void) => {
+  let set = keyedListeners.get(key);
+  if (!set) {
+    set = new Set();
+    keyedListeners.set(key, set);
+  }
+  set.add(callback);
+  return () => {
+    const current = keyedListeners.get(key);
+    if (!current) return;
+    current.delete(callback);
+    if (current.size === 0) keyedListeners.delete(key);
   };
 };
 
@@ -292,7 +357,17 @@ export const notifyQueueChanged = () => {
 };
 
 let notifyMicrotaskScheduled = false;
-export const notifyCacheChanged = () => {
+let pendingChangedKeys: Set<string> | null = null;
+let broadcastAllPending = false;
+
+export const notifyCacheChanged = (changedKeys?: string[]) => {
+  if (!changedKeys || changedKeys.length === 0) {
+    broadcastAllPending = true;
+  } else if (!broadcastAllPending) {
+    if (!pendingChangedKeys) pendingChangedKeys = new Set();
+    for (const k of changedKeys) pendingChangedKeys.add(k);
+  }
+
   if (notifyMicrotaskScheduled) return;
   notifyMicrotaskScheduled = true;
   const schedule = typeof queueMicrotask === 'function'
@@ -301,6 +376,11 @@ export const notifyCacheChanged = () => {
 
   schedule(() => {
     notifyMicrotaskScheduled = false;
+    const isAll = broadcastAllPending;
+    const keys = pendingChangedKeys;
+    broadcastAllPending = false;
+    pendingChangedKeys = null;
+
     listeners.forEach((cb) => {
       try {
         cb();
@@ -308,11 +388,108 @@ export const notifyCacheChanged = () => {
         console.warn('Error in cache subscriber:', e);
       }
     });
+
+    if (isAll) {
+      keyedListeners.forEach((set) => {
+        set.forEach((cb) => {
+          try {
+            cb();
+          } catch (e) {
+            console.warn('Error in keyed cache subscriber:', e);
+          }
+        });
+      });
+    } else if (keys) {
+      keys.forEach((k) => {
+        const set = keyedListeners.get(k);
+        if (!set) return;
+        set.forEach((cb) => {
+          try {
+            cb();
+          } catch (e) {
+            console.warn('Error in keyed cache subscriber:', e);
+          }
+        });
+      });
+    }
   });
 };
 
 export const getCacheKey = (queryKey: string, args: any) => {
-  return `CACHE_${queryKey}_${JSON.stringify(args || {})}`;
+  return `CACHE_${queryKey}_${JSON.stringify(args || {})}${activeAccountSuffix()}`;
+};
+
+// ---------------------------------------------------------------------------
+// Debounced cache persistence for useOfflineQuery
+// ---------------------------------------------------------------------------
+const lastPersistedJsonByKey = new Map<string, string>();
+const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export const scheduleCachePersist = (cacheKey: string, data: any) => {
+  if (!isActiveAccountCacheKey(cacheKey)) return;
+  const existing = pendingPersistTimers.get(cacheKey);
+  if (existing) clearTimeout(existing);
+  const accountAtSchedule = activeAccountId;
+  const timer = setTimeout(() => {
+    pendingPersistTimers.delete(cacheKey);
+    const run = () => {
+      // Drop the write if the account switched while the timer or idle
+      // callback was pending so account A's snapshot can never be persisted
+      // as account B's cache.
+      if (activeAccountId !== accountAtSchedule) return;
+      try {
+        const json = JSON.stringify(data);
+        if (lastPersistedJsonByKey.get(cacheKey) !== json) {
+          lastPersistedJsonByKey.set(cacheKey, json);
+          AsyncStorage.setItem(cacheKey, json).catch(() => {});
+        }
+      } catch {
+        // ignore serialization error
+      }
+    };
+    const ric = (globalThis as any).requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(run, { timeout: 1000 });
+    } else {
+      run();
+    }
+  }, 600);
+  pendingPersistTimers.set(cacheKey, timer);
+};
+
+// Drop all in-memory/persisted state owned by the previous account. Call this
+// whenever the active account changes (sign in, sign up, sign out, guest
+// upgrade). The mutation queue is intentionally NOT cleared: queued items are
+// owner-tagged and only replayed for the account that created them.
+export const resetOfflineStateForAccountSwitch = async (
+  nextAccountId: string | null
+): Promise<void> => {
+  pendingPersistTimers.forEach((timer) => clearTimeout(timer));
+  pendingPersistTimers.clear();
+  lastPersistedJsonByKey.clear();
+
+  Object.keys(memoryCache).forEach((key) => {
+    if (key.startsWith('CACHE_')) delete memoryCache[key];
+  });
+  Object.keys(pendingOverlays).forEach((key) => delete pendingOverlays[key]);
+  deletedIdsTombstone.clear();
+  pendingTempTodos.clear();
+
+  setActiveAccountId(nextAccountId);
+  notifyCacheChanged();
+
+  try {
+    const suffix = `${ACCOUNT_TAG}${nextAccountId ?? 'none'}`;
+    const keys = await AsyncStorage.getAllKeys();
+    const doomed = keys.filter(
+      (key) => key.startsWith('CACHE_') && !key.endsWith(suffix)
+    );
+    if (doomed.length > 0) {
+      await AsyncStorage.multiRemove(doomed);
+    }
+  } catch {
+    // cache cleanup is best-effort
+  }
 };
 
 export const getCachedQuerySync = (queryKey: string, args: any) => {
@@ -370,6 +547,8 @@ export const updateCachedQuery = async (
 export interface QueuedMutation {
   id: string;
   tempId?: string;
+  // Account that created this item. Only that account may replay it.
+  ownerId?: string;
   mutationKey: string;
   mutationPath: string;
   args: any;
@@ -380,6 +559,19 @@ export interface QueuedMutation {
   // items sharing a family collapse: only the latest desired state survives
   coalesceKey?: string;
 }
+
+// Older builds queued items without an ownerId; fall back to the userId the
+// mutation was written for so existing queues stay safely attributed.
+export const queuedItemOwner = (item: QueuedMutation): string | null => {
+  if (item.ownerId) return item.ownerId;
+  const uid = (item.args as any)?.userId;
+  return typeof uid === 'string' ? uid : null;
+};
+
+export const queuedItemBelongsToAccount = (
+  item: QueuedMutation,
+  accountId: string | null | undefined
+): boolean => !!accountId && queuedItemOwner(item) === String(accountId);
 
 const QUEUE_KEY = 'OFFLINE_MUTATION_QUEUE';
 
@@ -447,9 +639,13 @@ export const pushMutationToQueue = (
   withQueueLock(async () => {
     try {
       const queue = await readQueueRaw();
+      const ownerId = activeAccountId ?? undefined;
+      const sameOwner = (item: QueuedMutation) =>
+        (queuedItemOwner(item) ?? undefined) === ownerId;
 
       const now = Date.now();
       const dupe = queue.find((item) => {
+        if (!sameOwner(item)) return false;
         if (tempId && item.tempId === tempId && item.mutationPath === mutationPath) return true;
         if (item.mutationPath === mutationPath && JSON.stringify(item.args) === JSON.stringify(args)) {
           return now - item.timestamp < 4000;
@@ -472,7 +668,7 @@ export const pushMutationToQueue = (
         // An older item is superseded when it targets the same doc (or an
         // overlapping set of docs) with a newer desired-state mutation.
         nextQueue = queue.filter((item) => {
-          if (!item.coalesceKey) return true;
+          if (!item.coalesceKey || !sameOwner(item)) return true;
           const oldIds = new Set(idsOfCoalesceKey(item.coalesceKey));
           for (const t of tempIds) if (oldIds.has(t)) return false;
           for (const id of newIds) if (oldIds.has(id)) return false;
@@ -487,6 +683,7 @@ export const pushMutationToQueue = (
       nextQueue.push({
         id: itemId,
         tempId,
+        ownerId,
         mutationKey,
         mutationPath,
         args,
@@ -578,6 +775,74 @@ export const getMutationQueue = (): Promise<QueuedMutation[]> =>
     }
   });
 
+// Sync manager entry point: only mutations owned by the active account.
+export const getMutationQueueForAccount = (
+  accountId: string | null | undefined
+): Promise<QueuedMutation[]> =>
+  withQueueLock(async () => {
+    try {
+      const queue = await readQueueRaw();
+      return queue
+        .filter((item) => queuedItemBelongsToAccount(item, accountId))
+        .map((item) =>
+          item.ownerId ? item : { ...item, ownerId: String(accountId) }
+        );
+    } catch (err) {
+      return [];
+    }
+  });
+
+// Re-attribute queued mutations when an anonymous/guest account is upgraded or
+// linked to a signed-in account, so pending writes land on the account the
+// user is actually using instead of being replayed under the old id.
+export const retargetQueuedMutationsOwner = (
+  fromId: string,
+  toId: string
+): Promise<number> =>
+  withQueueLock(async () => {
+    if (!fromId || !toId || fromId === toId) return 0;
+    try {
+      const queue = await readQueueRaw();
+      const rewrite = (value: any): any => {
+        if (Array.isArray(value)) return value.map(rewrite);
+        if (value && typeof value === 'object') {
+          const out: Record<string, any> = {};
+          Object.entries(value).forEach(([k, v]) => {
+            out[k] =
+              (k === 'userId' || k === 'ownerId') && v === fromId
+                ? toId
+                : rewrite(v);
+          });
+          return out;
+        }
+        return value;
+      };
+      let changed = 0;
+      const next = queue.map((item) => {
+        const owner = queuedItemOwner(item);
+        let referencesOld = owner === fromId;
+        if (!referencesOld) {
+          try {
+            referencesOld = JSON.stringify(item.args ?? {}).includes(fromId);
+          } catch {
+            referencesOld = false;
+          }
+        }
+        if (!referencesOld) return item;
+        changed++;
+        return { ...item, ownerId: toId, args: rewrite(item.args) };
+      });
+      if (changed > 0) {
+        await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+        notifyQueueChanged();
+      }
+      return changed;
+    } catch (err) {
+      console.warn('Failed to retarget queued mutations', err);
+      return 0;
+    }
+  });
+
 export const clearMutationQueue = (): Promise<void> =>
   withQueueLock(async () => {
     try {
@@ -600,7 +865,7 @@ export const rollbackOptimisticEntry = (prefixes: string[], tempId: string) => {
   pendingTempTodos.delete(tempId);
   delete pendingOverlays[tempId];
   Object.keys(memoryCache).forEach((key) => {
-    if (prefixes.some((p) => key.startsWith(p))) {
+    if (prefixes.some((p) => key.startsWith(p)) && isActiveAccountCacheKey(key)) {
       const current = memoryCache[key];
       if (Array.isArray(current)) {
         const updated = current.filter((item: any) => item?._id !== tempId);
@@ -625,7 +890,7 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
   const updateMatchingCaches = (prefix: string, updater: (val: any, key: string) => any): string[] => {
     const touched: string[] = [];
     Object.keys(memoryCache).forEach((key) => {
-      if (key.startsWith(prefix)) {
+      if (key.startsWith(prefix) && isActiveAccountCacheKey(key)) {
         touched.push(key);
         const current = memoryCache[key];
         if (current !== undefined) {
@@ -644,11 +909,20 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
     // ─── TODOS ─────────────────────────────────────────────────────────────────
     case 'todos:addTodo': {
       const isSubtask = !!args.parentId;
+      const isStartingNow = args.status === 'in_progress';
+      const startTs = isStartingNow ? (args.timerStartTime ?? getServerNow()) : args.timerStartTime;
       const newTodo = {
         _id: tempId,
         _creationTime: Date.now(),
         ...args,
         status: args.status || 'not_started',
+        ...(startTs !== undefined ? { timerStartTime: startTs } : {}),
+        ...(isStartingNow
+          ? {
+              timerFirstStartTime: startTs,
+              timerSegments: [{ startedAt: startTs }],
+            }
+          : {}),
         hashtags: args.hashtags || [],
         text: args.text || '',
         description: args.description || '',
@@ -700,13 +974,48 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
 
     case 'todos:setTimerRunState': {
       const updates = Array.isArray(args?.updates) ? args.updates : [];
+      const openSeg = (prev: any[] | undefined, now: number) => {
+        const next = Array.isArray(prev)
+          ? prev.map((s) => ({
+              startedAt: s.startedAt,
+              ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+            }))
+          : [];
+        if (next.length > 0 && next[next.length - 1].endedAt === undefined) {
+          next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
+        }
+        next.push({ startedAt: now });
+        return next.slice(-64);
+      };
+      const closeSeg = (prev: any[] | undefined, fallbackStart: number | undefined, now: number) => {
+        const next = Array.isArray(prev)
+          ? prev.map((s) => ({
+              startedAt: s.startedAt,
+              ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+            }))
+          : [];
+        if (next.length > 0) {
+          if (next[next.length - 1].endedAt === undefined) {
+            next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
+          }
+          return next.slice(-64);
+        }
+        if (typeof fallbackStart === 'number') {
+          return [{ startedAt: Math.min(fallbackStart, now), endedAt: now }];
+        }
+        return [];
+      };
       const applyOne = (update: any, existing?: any) => {
+        const now = getServerNow();
         const patch: Record<string, any> = { status: update.status };
         if (update.status === 'in_progress') {
-          const now = getServerNow();
           patch.timerStartTime =
             typeof update.timerStartTime === 'number' ? update.timerStartTime : now;
           patch.timeLeftAtPause = undefined;
+          patch.timerPausedAt = undefined;
+          patch.timerSegments = Array.isArray(update.timerSegments)
+            ? update.timerSegments.slice(-64)
+            : openSeg(existing?.timerSegments, now);
           if (!existing?.timerFirstStartTime) {
             patch.timerFirstStartTime = now;
           }
@@ -715,14 +1024,25 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
           }
         } else if (update.status === 'paused') {
           patch.timerStartTime = undefined;
+          patch.timerPausedAt =
+            typeof update.timerPausedAt === 'number' ? update.timerPausedAt : now;
+          patch.timerSegments = Array.isArray(update.timerSegments)
+            ? update.timerSegments.slice(-64)
+            : closeSeg(existing?.timerSegments, existing?.timerStartTime, now);
           if (typeof update.timeLeftAtPause === 'number') {
             patch.timeLeftAtPause = update.timeLeftAtPause;
           }
         } else {
           patch.timerStartTime = undefined;
+          patch.timerPausedAt = undefined;
           if (update.status === 'done') {
             patch.timeLeftAtPause = undefined;
-            patch.completedAt = getServerNow();
+            patch.completedAt = now;
+            const closed = closeSeg(existing?.timerSegments, existing?.timerStartTime, now);
+            if (closed.length > 0) patch.timerSegments = closed;
+          } else if (update.status === 'not_started') {
+            patch.timeLeftAtPause = undefined;
+            patch.timerSegments = undefined;
           }
         }
         return patch;
@@ -780,6 +1100,8 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
         'timerStartTime',
         'timerFirstStartTime',
         'timeLeftAtPause',
+        'timerPausedAt',
+        'timerSegments',
         'completedAt',
         'actualDurationMs',
         'timerDuration',
@@ -799,38 +1121,87 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
         if (item._id !== targetId) return item;
         const updated = { ...item };
 
+        const openLocalSeg = (prev: any[] | undefined, now: number) => {
+          const next = Array.isArray(prev)
+            ? prev.map((s) => ({
+                startedAt: s.startedAt,
+                ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+              }))
+            : [];
+          if (next.length > 0 && next[next.length - 1].endedAt === undefined) {
+            next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
+          }
+          next.push({ startedAt: now });
+          return next.slice(-64);
+        };
+        const closeLocalSeg = (prev: any[] | undefined, fallbackStart: number | undefined, now: number) => {
+          const next = Array.isArray(prev)
+            ? prev.map((s) => ({
+                startedAt: s.startedAt,
+                ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+              }))
+            : [];
+          if (next.length > 0) {
+            if (next[next.length - 1].endedAt === undefined) {
+              next[next.length - 1].endedAt = Math.max(next[next.length - 1].startedAt, now);
+            }
+            return next.slice(-64);
+          }
+          if (typeof fallbackStart === 'number') {
+            return [{ startedAt: Math.min(fallbackStart, now), endedAt: now }];
+          }
+          return [];
+        };
+
         if (mutationPath === 'todos:updateStatus') {
+          const now = getServerNow();
           updated.status = args.status;
           if (args.actualDurationMs !== undefined) {
             updated.actualDurationMs = args.actualDurationMs;
           }
           if (args.status === 'done') {
-            updated.completedAt = getServerNow();
+            const prevStart = updated.timerStartTime;
+            updated.completedAt = now;
             updated.timerStartTime = undefined;
             updated.timeLeftAtPause = undefined;
+            updated.timerPausedAt = undefined;
+            const closed = closeLocalSeg(updated.timerSegments, prevStart, now);
+            if (closed.length > 0) updated.timerSegments = closed;
           } else if (args.status === 'paused') {
             if (updated.timerStartTime) {
-              const elapsed = Math.max(0, getServerNow() - updated.timerStartTime);
+              const elapsed = Math.max(0, now - updated.timerStartTime);
               if (updated.timerDirection === 'up' || !updated.timerDuration) {
                 updated.timeLeftAtPause = elapsed;
               } else {
                 updated.timeLeftAtPause = Math.max(0, updated.timerDuration - elapsed);
               }
             }
+            updated.timerPausedAt = now;
+            updated.timerSegments = closeLocalSeg(updated.timerSegments, updated.timerStartTime, now);
             updated.timerStartTime = undefined;
+            updated.completedAt = undefined;
+          } else if (args.status === 'not_started') {
+            updated.timerStartTime = undefined;
+            updated.timeLeftAtPause = undefined;
+            updated.timerPausedAt = undefined;
+            updated.timerSegments = undefined;
             updated.completedAt = undefined;
           } else {
             updated.completedAt = undefined;
           }
         } else if (mutationPath === 'todos:startTimer' || mutationPath === 'todos:startSubtaskTimer') {
+          const now = getServerNow();
           updated.status = 'in_progress';
-          updated.timerStartTime = getServerNow();
-          if (!updated.timerFirstStartTime) updated.timerFirstStartTime = getServerNow();
+          updated.timerStartTime = now;
+          if (!updated.timerFirstStartTime) updated.timerFirstStartTime = now;
           updated.timeLeftAtPause = undefined;
+          updated.timerPausedAt = undefined;
+          updated.timerSegments = openLocalSeg(updated.timerSegments, now);
         } else if (mutationPath === 'todos:pauseTimer' || mutationPath === 'todos:pauseSubtaskTimer') {
+          const now = getServerNow();
           updated.status = 'paused';
           if (updated.timerStartTime) {
-            const elapsed = getServerNow() - updated.timerStartTime;
+            const elapsed = now - updated.timerStartTime;
             if (updated.timerDirection === 'up') {
               updated.timeLeftAtPause = (updated.timeLeftAtPause || 0) + elapsed;
             } else if (updated.timerDuration) {
@@ -838,16 +1209,22 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
               updated.timeLeftAtPause = Math.max(0, currentLeft - elapsed);
             }
           }
+          updated.timerPausedAt = now;
+          updated.timerSegments = closeLocalSeg(updated.timerSegments, updated.timerStartTime, now);
           updated.timerStartTime = undefined;
         } else if (mutationPath === 'todos:resetTimer') {
           updated.status = 'not_started';
           updated.timerStartTime = undefined;
           updated.timeLeftAtPause = undefined;
+          updated.timerPausedAt = undefined;
+          updated.timerSegments = undefined;
         } else if (mutationPath === 'todos:removeTimer') {
           updated.timerDuration = undefined;
           updated.timerDirection = undefined;
           updated.timerStartTime = undefined;
           updated.timeLeftAtPause = undefined;
+          updated.timerPausedAt = undefined;
+          updated.timerSegments = undefined;
           updated.status = 'not_started';
         } else if (mutationPath === 'todos:setTimer') {
           const newDuration = args.duration !== undefined ? args.duration : args.timerDuration;
@@ -1021,7 +1398,7 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
       });
 
       // Ensure default user query cache key is also seeded if touchedCatKeys was empty
-      const defaultUserCatKey = args.userId ? getCacheKey('projects.getCategories', { userId: args.userId }) : 'CACHE_projects.getCategories_{}';
+      const defaultUserCatKey = args.userId ? getCacheKey('projects.getCategories', { userId: args.userId }) : getCacheKey('projects.getCategories', {});
       if (!touchedCatKeys.includes(defaultUserCatKey)) {
         const currentList = memoryCache[defaultUserCatKey];
         const nextList = Array.isArray(currentList) ? [...currentList.filter((c: any) => c._id !== tempId), newCat] : [newCat];

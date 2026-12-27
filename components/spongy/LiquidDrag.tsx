@@ -193,31 +193,12 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
     [count, effDuration, loop, position, reducedMotion, target, tweenActive, tweenFrom, tweenLengthMs, tweenMomentum, tweenStartMs, tweenTo, velocity]
   );
 
-  const go = useCallback(
-    (step: number) => {
-      if (count < 2 || isDragging.value === 1) return;
-      pointerY.value = 0.5;
-      const base = tweenActive.value === 1 ? tweenTo.value : selectedIndex;
-      const nextRaw = base + step;
-      if (!loop && atLoopIndex(nextRaw, count, false) !== nextRaw) return;
-      const nextIdx = atLoopIndex(nextRaw, count, loop);
-      Haptics.selectionAsync();
-      triggerTween(nextRaw, false);
-      notifyIndex(nextIdx);
-    },
-    [count, isDragging, loop, notifyIndex, pointerY, selectedIndex, triggerTween, tweenActive, tweenTo]
-  );
+  const frameCallbackRef = useRef<{ setActive: (active: boolean) => void } | null>(null);
+  const setFrameActive = useCallback((active: boolean) => {
+    frameCallbackRef.current?.setActive(active);
+  }, []);
 
-  useEffect(() => {
-    if (controlledIndex === undefined || count === 0) return;
-    const next = clampNum(Math.round(controlledIndex), 0, count - 1);
-    if (next !== selectedIndex && isDragging.value === 0) {
-      setSelectedIndex(next);
-      triggerTween(next, false);
-    }
-  }, [controlledIndex, count, isDragging, selectedIndex, triggerTween]);
-
-  useFrameCallback((frameInfo) => {
+  const frameCallback = useFrameCallback((frameInfo) => {
     'worklet';
     const dt = clampNum((frameInfo.timeSincePreviousFrame ?? 16.6) / 1000, 0.001, 0.05);
     const before = position.value;
@@ -238,9 +219,39 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
         target.value = normalized;
         velocity.value = 0;
         tweenActive.value = 0;
+        runOnJS(setFrameActive)(false);
       }
+    } else {
+      runOnJS(setFrameActive)(false);
     }
-  });
+  }, false);
+  frameCallbackRef.current = frameCallback;
+
+  const go = useCallback(
+    (step: number) => {
+      if (count < 2 || isDragging.value === 1) return;
+      pointerY.value = 0.5;
+      const base = tweenActive.value === 1 ? tweenTo.value : selectedIndex;
+      const nextRaw = base + step;
+      if (!loop && atLoopIndex(nextRaw, count, false) !== nextRaw) return;
+      const nextIdx = atLoopIndex(nextRaw, count, loop);
+      Haptics.selectionAsync();
+      triggerTween(nextRaw, false);
+      setFrameActive(true);
+      notifyIndex(nextIdx);
+    },
+    [count, isDragging, loop, notifyIndex, pointerY, selectedIndex, setFrameActive, triggerTween, tweenActive, tweenTo]
+  );
+
+  useEffect(() => {
+    if (controlledIndex === undefined || count === 0) return;
+    const next = clampNum(Math.round(controlledIndex), 0, count - 1);
+    if (next !== selectedIndex && isDragging.value === 0) {
+      setSelectedIndex(next);
+      triggerTween(next, false);
+      setFrameActive(true);
+    }
+  }, [controlledIndex, count, isDragging, selectedIndex, setFrameActive, triggerTween]);
 
   const panGesture = useMemo(() => {
     const w = Math.max(1, layout.width);
@@ -261,6 +272,7 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
         lastDragTime.value = Date.now();
         crossedThreshold.value = 0;
         pointerY.value = clampNum(e.y / h, 0.08, 0.92);
+        runOnJS(setFrameActive)(true);
         runOnJS(setDraggingState)(true);
       })
       .onUpdate((e) => {
@@ -306,6 +318,9 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
         isDragging.value = 0;
         runOnJS(setDraggingState)(false);
         triggerTween(finalRaw, true);
+        if (tweenActive.value === 1) {
+          runOnJS(setFrameActive)(true);
+        }
         if (finalIdx !== selectedIndex) {
           runOnJS(fireCommit)();
         }
@@ -318,6 +333,9 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
           runOnJS(setDraggingState)(false);
           const snapped = Math.round(target.value);
           triggerTween(snapped, true);
+          if (tweenActive.value === 1) {
+            runOnJS(setFrameActive)(true);
+          }
         }
       });
   }, [
@@ -329,6 +347,7 @@ export function LiquidDrag<T extends LiquidDragItem = LiquidDragItem>({
     effSens,
     fireCommit,
     fireTick,
+    setFrameActive,
     isDragging,
     lastDragTime,
     layout.height,

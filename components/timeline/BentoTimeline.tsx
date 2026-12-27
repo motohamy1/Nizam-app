@@ -1,10 +1,12 @@
 import React, { useMemo, useRef, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import Reanimated, {
   FadeInDown,
   cancelAnimation,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
@@ -21,6 +23,9 @@ import {
   computeBentoLayout,
   computeRailMarks,
 } from '@/utils/bentoLayout';
+import type { TaskTimelineGroup, TaskTimelineModel } from '@/utils/taskTimeline';
+import { useLiquidPageLock } from '@/components/spongy/LiquidTabPager';
+import { formatDurationCompact } from '@/components/spongy/spongyTheme';
 import { BentoSwatch, pickKindSwatch } from '@/components/timeline/bentoPalette';
 import {
   computeAnytimeTileState,
@@ -69,6 +74,9 @@ export interface BentoItem {
   isCountUp?: boolean;
   location?: string;
   meetingLink?: string;
+  timelineModel?: TaskTimelineModel;
+  timelineGroup?: TaskTimelineGroup;
+  expectedEndMs?: number;
 }
 
 export interface BentoUnscheduled {
@@ -148,6 +156,7 @@ const BentoCard: React.FC<CardProps> = ({
   onRunTask,
   onPauseTask,
 }) => {
+  const { colors, isDarkMode } = useTheme();
   const { item } = node;
   const [optimisticDone, setOptimisticDone] = useState(item.isCompleted);
 
@@ -167,11 +176,33 @@ const BentoCard: React.FC<CardProps> = ({
     Boolean(item.isCountUp) &&
     item.source === 'todo' &&
     item.rawItem?.status === 'in_progress';
+  const expectedEndDt = item.expectedEndMs ? new Date(item.expectedEndMs) : null;
+  const endAbs = expectedEndDt
+    ? expectedEndDt.getHours() * 60 + expectedEndDt.getMinutes()
+    : startAbs + Math.max(1, Math.round(item.durationMinutes));
   const range = isLiveCountUp
     ? `${formatTimeOfDay(startAbs, isArabic)} → ${isArabic ? 'الآن' : 'Live'}`
     : isUntimedTask && !item.isCountUp
     ? formatTimeOfDay(startAbs, isArabic)
-    : `${formatTimeOfDay(startAbs, isArabic)} – ${formatTimeOfDay(startAbs + Math.max(1, Math.round(item.durationMinutes)), isArabic)}`;
+    : `${formatTimeOfDay(startAbs, isArabic)} – ${formatTimeOfDay(endAbs, isArabic)}`;
+  const isCountdownHollow =
+    item.source === 'todo' &&
+    item.kind === 'task' &&
+    Boolean(item.hasDuration) &&
+    Boolean(item.timelineGroup) &&
+    !done;
+  const greenBorder = isDarkMode ? '#4ADE80' : '#16A34A';
+  const effectiveSwatch: BentoSwatch = isCountdownHollow
+    ? {
+        ...swatch,
+        fill: isDarkMode ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.04)',
+        ink: colors.text,
+        inkSoft: colors.textMuted,
+        progressFill: greenBorder,
+        progressTrack: isDarkMode ? 'rgba(74, 222, 128, 0.16)' : 'rgba(22, 163, 74, 0.14)',
+        pausedFill: isDarkMode ? '#94A3B8' : '#64748B',
+      }
+    : swatch;
   const isNarrowLane = node.lanes >= 2;
   const isVeryNarrowLane = node.lanes >= 3;
   const pct = 100 / node.lanes;
@@ -262,7 +293,7 @@ const BentoCard: React.FC<CardProps> = ({
     <BentoCheckButton
       done={done}
       isTimeUp={timeState.kind === 'time_up'}
-      swatch={swatch}
+      swatch={effectiveSwatch}
       compact={compact}
       isArabic={isArabic}
       onPress={handleToggle}
@@ -272,8 +303,8 @@ const BentoCard: React.FC<CardProps> = ({
   const timer = isRunnableTask ? (
     <TaskBlockTimer
       task={item.rawItem}
-      color={swatch.ink}
-      buttonIconColor={swatch.fill}
+      color={isCountdownHollow ? greenBorder : swatch.ink}
+      buttonIconColor={isCountdownHollow ? '#0A2414' : swatch.fill}
       compact={compact}
       isArabic={isArabic}
       onRun={() => onRunTask!(item.rawItem)}
@@ -281,15 +312,20 @@ const BentoCard: React.FC<CardProps> = ({
     />
   ) : null;
 
+  const groupSlices = isCountdownHollow ? item.timelineGroup!.slices : [];
+  const groupSpanMs = isCountdownHollow
+    ? Math.max(1, item.timelineGroup!.endMs - item.timelineGroup!.startMs)
+    : 1;
+
   return (
     <Reanimated.View
-      entering={FadeInDown.duration(300).delay(Math.min(index * 30, 300))}
+      entering={index < 6 ? FadeInDown.duration(200).delay(index * 20) : undefined}
       style={[
         styles.card,
         {
           top: node.top,
           height: node.height,
-          backgroundColor: swatch.fill,
+          backgroundColor: effectiveSwatch.fill,
           width: `${pct - laneGapPct}%`,
           borderRadius: isPrayer
             ? variant === 'xs' || isVeryNarrowLane
@@ -303,12 +339,80 @@ const BentoCard: React.FC<CardProps> = ({
             ? 18
             : 22,
         },
+        isCountdownHollow && {
+          borderWidth: 2,
+          borderColor: greenBorder,
+          shadowOpacity: 0.06,
+          elevation: 0,
+        },
         isPrayer && { borderWidth: 1.5, borderColor: swatch.ink + '55' },
         (isMeeting || isAppointment) && { borderWidth: 1, borderColor: swatch.ink + '33' },
         isArabic ? { right: `${node.lane * pct}%` } : { left: `${node.lane * pct}%` },
       ]}
     >
-      {item.source === 'todo' && item.kind === 'task' && item.rawItem ? (
+      {isCountdownHollow && (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          {groupSlices.map((slice, si) => {
+            if (slice.kind === 'planned_remaining') return null;
+            const startRatio = Math.max(
+              0,
+              Math.min(1, (slice.startMs - item.timelineGroup!.startMs) / groupSpanMs)
+            );
+            const endRatio = Math.max(
+              startRatio,
+              Math.min(1, (slice.endMs - item.timelineGroup!.startMs) / groupSpanMs)
+            );
+            const hPct = (endRatio - startRatio) * 100;
+            const slicePx = (endRatio - startRatio) * node.height;
+            const isPause = slice.kind === 'pause';
+            return (
+              <View
+                key={`sl_${si}`}
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  top: `${startRatio * 100}%`,
+                  height: `${hPct}%`,
+                  backgroundColor: isPause
+                    ? isDarkMode
+                      ? 'rgba(148, 163, 184, 0.30)'
+                      : 'rgba(100, 116, 139, 0.22)'
+                    : isDarkMode
+                    ? 'rgba(74, 222, 128, 0.28)'
+                    : 'rgba(34, 197, 94, 0.22)',
+                  borderTopWidth: isPause ? 1 : 0,
+                  borderBottomWidth: isPause ? 1 : slice.isLive ? 2 : 0,
+                  borderStyle: isPause ? 'dashed' : 'solid',
+                  borderColor: isPause
+                    ? isDarkMode
+                      ? 'rgba(203, 213, 225, 0.5)'
+                      : 'rgba(71, 85, 105, 0.4)'
+                    : greenBorder,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {isPause && slicePx >= 20 && (
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: '800',
+                      color: isDarkMode ? '#E2E8F0' : '#334155',
+                    }}
+                  >
+                    {isArabic
+                      ? `توقف ${formatDurationCompact(slice.endMs - slice.startMs, true)}`
+                      : `Paused ${formatDurationCompact(slice.endMs - slice.startMs, false)}`}
+                  </Text>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      )}
+      {item.source === 'todo' && item.kind === 'task' && item.rawItem && !isCountdownHollow ? (
         <TaskBlockParticles task={item.rawItem} />
       ) : null}
 
@@ -380,7 +484,7 @@ const BentoCard: React.FC<CardProps> = ({
               style={[
                 styles.titleXs,
                 {
-                  color: swatch.ink,
+                  color: effectiveSwatch.ink,
                   opacity: contentOpacity,
                   textDecorationLine: done ? 'line-through' : 'none',
                   textAlign,
@@ -399,7 +503,7 @@ const BentoCard: React.FC<CardProps> = ({
                 numberOfLines={1}
                 style={[
                   styles.time,
-                  { color: swatch.inkSoft, opacity: contentOpacity, fontFamily: font('bold'), fontSize: 10.5, flexShrink: 0 },
+                  { color: effectiveSwatch.inkSoft, opacity: contentOpacity, fontFamily: font('bold'), fontSize: 10.5, flexShrink: 0 },
                 ]}
               >
                 {item.durationMinutes > 0
@@ -412,7 +516,7 @@ const BentoCard: React.FC<CardProps> = ({
                 numberOfLines={1}
                 style={[
                   styles.time,
-                  { color: swatch.inkSoft, fontFamily: font('bold'), fontSize: 10, flexShrink: 0 },
+                  { color: effectiveSwatch.inkSoft, fontFamily: font('bold'), fontSize: 10, flexShrink: 0 },
                 ]}
               >
                 {formatTimeOfDay(startAbs, isArabic)}
@@ -427,9 +531,9 @@ const BentoCard: React.FC<CardProps> = ({
             <View style={[styles.rowCenter, { flexDirection: rowDir, gap: isNarrowLane ? 5 : 8, alignItems: 'flex-start' }]}>
               {isPrayer ? (
                 <View
-                  style={[styles.kindMedallion, { backgroundColor: swatch.ink + '22', width: 20, height: 20, borderRadius: 10, marginTop: 1 }]}
+                  style={[styles.kindMedallion, { backgroundColor: effectiveSwatch.ink + '22', width: 20, height: 20, borderRadius: 10, marginTop: 1 }]}
                 >
-                  <Ionicons name={prayerIcon as any} size={11} color={swatch.ink} />
+                  <Ionicons name={prayerIcon as any} size={11} color={effectiveSwatch.ink} />
                 </View>
               ) : (
                 medallion
@@ -439,7 +543,7 @@ const BentoCard: React.FC<CardProps> = ({
                 style={[
                   styles.titleS,
                   {
-                    color: swatch.ink,
+                    color: effectiveSwatch.ink,
                     opacity: contentOpacity,
                     textDecorationLine: done ? 'line-through' : 'none',
                     textAlign,
@@ -463,7 +567,7 @@ const BentoCard: React.FC<CardProps> = ({
                 style={[
                   styles.time,
                   {
-                    color: swatch.inkSoft,
+                    color: effectiveSwatch.inkSoft,
                     opacity: contentOpacity,
                     textAlign,
                     fontFamily: font('bold'),
@@ -478,7 +582,7 @@ const BentoCard: React.FC<CardProps> = ({
                 {!isVeryNarrowLane || !timer ? (
                   <BentoStateCue
                     state={timeState}
-                    swatch={swatch}
+                    swatch={effectiveSwatch}
                     isArabic={isArabic}
                     compact
                     fontFamily={font('bold')}
@@ -491,7 +595,7 @@ const BentoCard: React.FC<CardProps> = ({
               <View style={{ marginTop: 1 }}>
                 <BentoTimeBar
                   state={timeState}
-                  swatch={swatch}
+                  swatch={effectiveSwatch}
                   isArabic={isArabic}
                   compact
                 />
@@ -502,9 +606,9 @@ const BentoCard: React.FC<CardProps> = ({
           <>
             <View style={[styles.rowCenter, { flexDirection: rowDir, justifyContent: 'space-between' }]}>
               {!isNarrowLane ? (
-                <View style={[styles.tag, { backgroundColor: swatch.ink + '1F', flexDirection: rowDir, opacity: contentOpacity }]}>
-                  <Ionicons name={(isPausedTask ? 'pause-circle-outline' : isPrayer ? prayerIcon : kind.icon) as any} size={11} color={swatch.ink} />
-                  <Text style={[styles.tagText, { color: swatch.ink, fontFamily: font('bold') }]}>
+                <View style={[styles.tag, { backgroundColor: effectiveSwatch.ink + '14', flexDirection: rowDir, opacity: contentOpacity }]}>
+                  <Ionicons name={(isPausedTask ? 'pause-circle-outline' : isPrayer ? prayerIcon : kind.icon) as any} size={11} color={effectiveSwatch.ink} />
+                  <Text style={[styles.tagText, { color: effectiveSwatch.ink, fontFamily: font('bold') }]}>
                     {isPausedTask
                       ? isArabic
                         ? 'متوقف مؤقتاً'
@@ -515,8 +619,8 @@ const BentoCard: React.FC<CardProps> = ({
                   </Text>
                 </View>
               ) : (
-                <View style={[styles.tag, { backgroundColor: swatch.ink + '1F', paddingHorizontal: 6, paddingVertical: 3, opacity: contentOpacity }]}>
-                  <Ionicons name={(isPausedTask ? 'pause-circle-outline' : isPrayer ? prayerIcon : kind.icon) as any} size={11} color={swatch.ink} />
+                <View style={[styles.tag, { backgroundColor: effectiveSwatch.ink + '14', paddingHorizontal: 6, paddingVertical: 3, opacity: contentOpacity }]}>
+                  <Ionicons name={(isPausedTask ? 'pause-circle-outline' : isPrayer ? prayerIcon : kind.icon) as any} size={11} color={effectiveSwatch.ink} />
                 </View>
               )}
               <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 6, flexShrink: 0 }]}>
@@ -530,7 +634,7 @@ const BentoCard: React.FC<CardProps> = ({
               style={[
                 variant === 'l' ? styles.titleL : styles.titleM,
                 {
-                  color: swatch.ink,
+                  color: effectiveSwatch.ink,
                   opacity: contentOpacity,
                   textDecorationLine: done ? 'line-through' : 'none',
                   textAlign,
@@ -548,14 +652,14 @@ const BentoCard: React.FC<CardProps> = ({
             {variant === 'l' && kindMeta ? (
               <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 4 }]}>
                 {kindMetaIcon ? (
-                  <Ionicons name={kindMetaIcon as any} size={11} color={swatch.inkSoft} />
+                  <Ionicons name={kindMetaIcon as any} size={11} color={effectiveSwatch.inkSoft} />
                 ) : null}
                 <Text
                   numberOfLines={1}
                   style={[
                     styles.meta,
                     {
-                      color: swatch.inkSoft,
+                      color: effectiveSwatch.inkSoft,
                       opacity: contentOpacity,
                       textAlign,
                       fontFamily: font('bold'),
@@ -572,7 +676,7 @@ const BentoCard: React.FC<CardProps> = ({
                 style={[
                   styles.time,
                   {
-                    color: swatch.inkSoft,
+                    color: effectiveSwatch.inkSoft,
                     opacity: contentOpacity,
                     fontFamily: font('bold'),
                     fontSize: isNarrowLane ? 10.5 : 11.5,
@@ -583,18 +687,18 @@ const BentoCard: React.FC<CardProps> = ({
                 {isNarrowLane && !isPrayer ? formatTimeOfDay(startAbs, isArabic) : timeLabel}
               </Text>
               {variant === 'l' && !isUntimedTask && !isPrayer ? (
-                <View style={[styles.durationPill, { backgroundColor: swatch.ink + '1F', opacity: contentOpacity }]}>
-                  <Text style={[styles.tagText, { color: swatch.ink, fontFamily: font('bold') }]}>
+                <View style={[styles.durationPill, { backgroundColor: effectiveSwatch.ink + '14', opacity: contentOpacity }]}>
+                  <Text style={[styles.tagText, { color: effectiveSwatch.ink, fontFamily: font('bold') }]}>
                     {item.durationMinutes >= 60
-                      ? `${Math.floor(item.durationMinutes / 60)}h${item.durationMinutes % 60 ? ` ${item.durationMinutes % 60}m` : ''}`
-                      : `${item.durationMinutes}m`}
+                      ? `${Math.floor(item.durationMinutes / 60)}h${Math.round(item.durationMinutes % 60) ? ` ${Math.round(item.durationMinutes % 60)}m` : ''}`
+                      : `${Math.round(item.durationMinutes)}m`}
                   </Text>
                 </View>
               ) : null}
               <View style={{ flex: 1 }} />
               <BentoStateCue
                 state={timeState}
-                swatch={swatch}
+                swatch={effectiveSwatch}
                 isArabic={isArabic}
                 compact={isNarrowLane}
                 fontFamily={font('bold')}
@@ -604,7 +708,7 @@ const BentoCard: React.FC<CardProps> = ({
               <View style={{ marginTop: variant === 'l' ? 4 : 3 }}>
                 <BentoTimeBar
                   state={timeState}
-                  swatch={swatch}
+                  swatch={effectiveSwatch}
                   isArabic={isArabic}
                   compact={isNarrowLane}
                 />
@@ -618,7 +722,7 @@ const BentoCard: React.FC<CardProps> = ({
         <View style={styles.barXs} pointerEvents="none">
           <BentoTimeBar
             state={timeState}
-            swatch={swatch}
+            swatch={effectiveSwatch}
             isArabic={isArabic}
             compact
           />
@@ -722,7 +826,7 @@ const BentoPointNode: React.FC<PointNodeProps> = ({
 
   return (
     <Reanimated.View
-      entering={FadeInDown.duration(260).delay(Math.min(index * 25, 250))}
+      entering={index < 6 ? FadeInDown.duration(200).delay(index * 15) : undefined}
       style={[
         styles.pointNode,
         {
@@ -1078,6 +1182,11 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
 }) => {
   const { colors, isDarkMode } = useTheme();
   const [nowMs, setNowMs] = useState(() => getServerNow());
+  const [areaWidth, setAreaWidth] = useState(0);
+  const [zoomPreset, setZoomPreset] = useState<'fit' | '1x' | 'wide'>('1x');
+  const [pinchMult, setPinchMult] = useState(1);
+  const pinchBaseRef = useRef(1);
+  const lockPager = useLiquidPageLock('bento-horizontal-zoom');
 
   useEffect(() => {
     setNowMs(getServerNow());
@@ -1153,8 +1262,109 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
     });
   }, [unscheduled, isDarkMode]);
 
+  const hasParallel = layout.maxLanes > 1;
+  const baseContentWidth = useMemo(() => {
+    if (!hasParallel || areaWidth <= 0) return areaWidth;
+    if (zoomPreset === 'fit') return areaWidth;
+    const laneTarget =
+      zoomPreset === 'wide'
+        ? Math.max(264, areaWidth * 0.86)
+        : Math.max(196, areaWidth * 0.62);
+    return Math.max(areaWidth, Math.round(layout.maxLanes * laneTarget));
+  }, [hasParallel, areaWidth, zoomPreset, layout.maxLanes]);
+
+  const contentWidth = useMemo(() => {
+    if (!hasParallel || areaWidth <= 0) return areaWidth;
+    const maxW = Math.max(areaWidth, layout.maxLanes * areaWidth);
+    return Math.max(areaWidth, Math.min(maxW, Math.round(baseContentWidth * pinchMult)));
+  }, [hasParallel, areaWidth, baseContentWidth, pinchMult, layout.maxLanes]);
+
+  const canScrollH = hasParallel && contentWidth > areaWidth + 2;
+
+  const pinchGesture = useMemo(
+    () =>
+      Gesture.Pinch()
+        .enabled(hasParallel)
+        .onBegin(() => {
+          pinchBaseRef.current = pinchMult;
+          runOnJS(lockPager)(true);
+        })
+        .onUpdate((e) => {
+          const next = Math.max(0.85, Math.min(2.4, pinchBaseRef.current * e.scale));
+          runOnJS(setPinchMult)(next);
+        })
+        .onFinalize(() => {
+          runOnJS(lockPager)(false);
+        }),
+    [hasParallel, pinchMult, lockPager]
+  );
+
   return (
     <View>
+      {hasParallel ? (
+        <View
+          style={[
+            styles.zoomBar,
+            {
+              flexDirection: rowDir,
+              borderColor: colors.border,
+              backgroundColor: colors.surface,
+            },
+          ]}
+        >
+          <View style={[styles.rowCenter, { flexDirection: rowDir, gap: 5 }]}>
+            <Ionicons name="resize-outline" size={13} color={colors.primary} />
+            <Text style={[styles.zoomHint, { color: colors.textMuted, fontFamily: font('bold') }]}>
+              {isArabic
+                ? `${layout.maxLanes} مهام متوازية`
+                : `${layout.maxLanes} parallel`}
+            </Text>
+          </View>
+          <View style={[styles.zoomPills, { flexDirection: rowDir }]}>
+            {(['fit', '1x', 'wide'] as const).map((preset) => {
+              const active = zoomPreset === preset && Math.abs(pinchMult - 1) < 0.08;
+              const lbl =
+                preset === 'fit'
+                  ? isArabic
+                    ? 'احتواء'
+                    : 'Fit'
+                  : preset === '1x'
+                  ? '1×'
+                  : isArabic
+                  ? 'عريض'
+                  : 'Wide';
+              return (
+                <TouchableOpacity
+                  key={preset}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setZoomPreset(preset);
+                    setPinchMult(1);
+                  }}
+                  style={[
+                    styles.zoomPill,
+                    active && { backgroundColor: colors.primary },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.zoomPillText,
+                      {
+                        color: active ? colors.primaryText : colors.textMuted,
+                        fontFamily: font('bold'),
+                      },
+                    ]}
+                  >
+                    {lbl}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
       {unscheduled.length > 0 ? (
         <View style={styles.tray}>
           <View style={[styles.trayHeader, { flexDirection: rowDir }]}>
@@ -1239,7 +1449,8 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
                 styles.railMarkWrap,
                 railSide,
                 {
-                  top: mark.y - 7,
+                  top: mark.y - 8,
+                  height: 16,
                   flexDirection: isArabic ? 'row-reverse' : 'row',
                 },
               ]}
@@ -1272,44 +1483,77 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
           );
         })}
 
-        <View style={[styles.cardArea, areaSide]} pointerEvents="box-none">
-          {layout.nodes.map((node, i) => {
-            const swatch =
-              swatches.get(node.item.id) ?? pickKindSwatch(node.item.kind, node.item.id, isDarkMode);
-            if (node.isPoint) {
-              return (
-                <BentoPointNode
-                  key={node.item.id}
-                  node={node}
-                  swatch={swatch}
-                  isArabic={isArabic}
-                  kindConfig={kindConfig}
-                  index={i}
-                  onOpen={onOpen}
-                  onToggle={onToggle}
-                  onLongPress={onItemLongPress}
-                  onRunTask={onRunTask}
-                  onPauseTask={onPauseTask}
-                />
-              );
-            }
-            return (
-              <BentoCard
-                key={node.item.id}
-                node={node}
-                swatch={swatch}
-                nowMs={nowMs}
-                isArabic={isArabic}
-                kindConfig={kindConfig}
-                index={i}
-                onOpen={onOpen}
-                onToggle={onToggle}
-                onLongPress={onItemLongPress}
-                onRunTask={onRunTask}
-                onPauseTask={onPauseTask}
-              />
-            );
-          })}
+        <View
+          style={[styles.cardArea, areaSide]}
+          pointerEvents="box-none"
+          onLayout={(e) => {
+            const w = e.nativeEvent.layout.width;
+            if (w > 0 && Math.abs(w - areaWidth) > 1) setAreaWidth(w);
+          }}
+        >
+          <GestureDetector gesture={pinchGesture}>
+            <ScrollView
+              horizontal
+              scrollEnabled={canScrollH}
+              nestedScrollEnabled={true}
+              showsHorizontalScrollIndicator={canScrollH}
+              bounces={false}
+              onScrollBeginDrag={() => lockPager(true)}
+              onScrollEndDrag={() => lockPager(false)}
+              onMomentumScrollEnd={() => lockPager(false)}
+              contentContainerStyle={{
+                width: contentWidth > 0 ? contentWidth : '100%',
+                height: layout.totalHeight + 12,
+              }}
+              style={{ flex: 1 }}
+            >
+              <View
+                style={{
+                  width: contentWidth > 0 ? contentWidth : '100%',
+                  height: layout.totalHeight + 12,
+                }}
+                pointerEvents="box-none"
+              >
+                {layout.nodes.map((node, i) => {
+                  const swatch =
+                    swatches.get(node.item.id) ?? pickKindSwatch(node.item.kind, node.item.id, isDarkMode);
+                  if (node.isPoint) {
+                    return (
+                      <BentoPointNode
+                        key={node.item.id}
+                        node={node}
+                        swatch={swatch}
+                        isArabic={isArabic}
+                        kindConfig={kindConfig}
+                        index={i}
+                        onOpen={onOpen}
+                        onToggle={onToggle}
+                        onLongPress={onItemLongPress}
+                        onRunTask={onRunTask}
+                        onPauseTask={onPauseTask}
+                      />
+                    );
+                  }
+                  return (
+                    <BentoCard
+                      key={node.item.id}
+                      node={node}
+                      swatch={swatch}
+                      nowMs={nowMs}
+                      isArabic={isArabic}
+                      kindConfig={kindConfig}
+                      index={i}
+                      onOpen={onOpen}
+                      onToggle={onToggle}
+                      onLongPress={onItemLongPress}
+                      onRunTask={onRunTask}
+                      onPauseTask={onPauseTask}
+                    />
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </GestureDetector>
         </View>
 
         {nowY !== null ? (
@@ -1330,6 +1574,34 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
 };
 
 const styles = StyleSheet.create({
+  zoomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 10,
+  },
+  zoomHint: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  zoomPills: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  zoomPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  zoomPillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
   tray: { marginBottom: 14 },
   trayHeader: { alignItems: 'center', gap: 6, marginBottom: 8, paddingHorizontal: 2 },
   trayTitle: { fontSize: 14, fontWeight: '800' },

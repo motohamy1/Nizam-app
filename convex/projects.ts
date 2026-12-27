@@ -68,7 +68,7 @@ export const deleteCategory = mutation({
     // Delete all projects directly under this category
     const directProjects = await ctx.db
       .query("projects")
-      .filter((q) => q.eq(q.field("categoryId"), args.id))
+      .withIndex("by_category", (q) => q.eq("categoryId", args.id))
       .collect();
     
     for (const project of directProjects) {
@@ -87,13 +87,13 @@ export const deleteCategory = mutation({
     // Delete all subcategories and their contents
     const subs = await ctx.db
       .query("projectSubCategories")
-      .filter((q) => q.eq(q.field("categoryId"), args.id))
+      .withIndex("by_category", (q) => q.eq("categoryId", args.id))
       .collect();
 
     for (const sub of subs) {
       const subProjects = await ctx.db
         .query("projects")
-        .filter((q) => q.eq(q.field("subCategoryId"), sub._id))
+        .withIndex("by_subCategory", (q) => q.eq("subCategoryId", sub._id))
         .collect();
 
       for (const project of subProjects) {
@@ -151,7 +151,7 @@ export const deleteSubCategory = mutation({
   handler: async (ctx, args) => {
     const projects = await ctx.db
       .query("projects")
-      .filter((q) => q.eq(q.field("subCategoryId"), args.id))
+      .withIndex("by_subCategory", (q) => q.eq("subCategoryId", args.id))
       .collect();
 
     for (const project of projects) {
@@ -295,24 +295,21 @@ export const getCategoriesByGoal = query({
 });
 
 async function deleteProjectRecursive(ctx: any, projectId: any) {
-  // Delete resources
   const resources = await ctx.db
     .query("projectResources")
-    .filter((q: any) => q.eq(q.field("projectId"), projectId))
+    .withIndex("by_project", (q: any) => q.eq("projectId", projectId))
     .collect();
   for (const res of resources) await ctx.db.delete(res._id);
 
-  // Delete checklists
   const checklists = await ctx.db
     .query("projectChecklists")
-    .filter((q: any) => q.eq(q.field("projectId"), projectId))
+    .withIndex("by_project", (q: any) => q.eq("projectId", projectId))
     .collect();
   for (const item of checklists) await ctx.db.delete(item._id);
 
-  // Unlink tasks
   const tasks = await ctx.db
-    .query("tasks")
-    .filter((q: any) => q.eq(q.field("projectId"), projectId))
+    .query("todos")
+    .withIndex("by_project", (q: any) => q.eq("projectId", String(projectId)))
     .collect();
   for (const task of tasks) {
     await ctx.db.patch(task._id, { projectId: undefined });
@@ -335,9 +332,9 @@ export const getProjectResources = query({
   handler: async (ctx, args) => {
     return await ctx.db
       .query("projectResources")
-      .filter((q) => q.eq(q.field("projectId"), args.projectId))
+      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
       .order("asc")
-      .collect();
+      .take(200);
   },
 });
 
@@ -371,8 +368,8 @@ export const getChecklists = query({
   handler: async (ctx, args) => {
     return await ctx.db
       .query("projectChecklists")
-      .filter((q) => q.eq(q.field("projectId"), args.projectId))
-      .collect();
+      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
+      .take(200);
   },
 });
 
@@ -436,9 +433,9 @@ export const getTodosByProject = query({
   handler: async (ctx, args) => {
     return await ctx.db
       .query("todos")
-      .filter((q) => q.eq(q.field("projectId"), args.projectId))
+      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
       .order("desc")
-      .collect();
+      .take(500);
   },
 });
 

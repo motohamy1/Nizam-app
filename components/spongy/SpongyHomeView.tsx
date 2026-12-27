@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   AppState,
   StyleSheet,
   Text,
@@ -42,7 +41,7 @@ import { SpongyOrbitalBots } from './SpongyOrbitalBots';
 import { SpongyFocalHUD } from './SpongyFocalHUD';
 import { SpongyActiveTaskDock } from './SpongyActiveTaskDock';
 import { DAY_CUTOFF_HOUR, getEffectiveTaskDay } from '@/utils/taskDateUtils';
-import { computeActualDurationMs, startUpdate } from '@/utils/timerActions';
+import { computeActualDurationMs, pauseUpdate, startUpdate } from '@/utils/timerActions';
 
 interface SpongyHomeViewProps {
   userId: string;
@@ -122,6 +121,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   const [targetIndex, setTargetIndex] = useState(0);
   const [spinNonce, setSpinNonce] = useState(0);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedActiveIdx, setSelectedActiveIdx] = useState(0);
   const pinnedToNowRef = useRef(true);
   const lockOptionWheel = useLiquidPageLock('spongy-option-wheel');
@@ -187,7 +187,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       });
     };
 
-    const intervalMs = isToday && runningTodo ? 1000 : 30000;
+    const intervalMs = isToday ? 15000 : 60000;
     const id = setInterval(syncClock, intervalMs);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') syncClock();
@@ -196,7 +196,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       clearInterval(id);
       sub.remove();
     };
-  }, [isToday, runningTodo]);
+  }, [isToday]);
 
   const [selY, selM, selD] = useMemo(
     () => selectedDayKey.split('-').map(Number),
@@ -237,7 +237,15 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     return Array.from(map.values());
   }, [activeTasks, dayTasks, isToday]);
 
-  const { slots, railSegments, defaultIndex } = useMemo(
+  const {
+    slots,
+    railSegments,
+    defaultIndex,
+    startHour,
+    endHour,
+    nowHourPos,
+    defaultHourPos,
+  } = useMemo(
     () =>
       buildWheelChronSlots({
         selectedDayKey,
@@ -276,17 +284,17 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   // Snap to smart default slot whenever the user switches day
   const lastDayRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!snapshot) return;
     if (lastDayRef.current !== selectedDayKey) {
       lastDayRef.current = selectedDayKey;
       pinnedToNowRef.current = isToday;
       setActiveBotFilter(null);
       setPopoverOpen(false);
+      setSelectedSlotId(null);
       setTargetIndex(defaultIndex);
       setFocusedIndex(defaultIndex);
       setSpinNonce((n) => n + 1);
     }
-  }, [selectedDayKey, snapshot, defaultIndex, isToday]);
+  }, [selectedDayKey, defaultIndex, isToday]);
 
   // Spin-to-Truth when a new voice/chat orchestration message lands
   const lastReplyIdRef = useRef<string | null>(null);
@@ -319,13 +327,13 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 
   // Auto-follow NOW slot on hour rollovers when user is already pinned to NOW
   useEffect(() => {
-    if (!snapshot || !isToday || nowSlotIndex < 0) return;
+    if (!isToday || nowSlotIndex < 0) return;
     if (pinnedToNowRef.current && nowSlotIndex !== safeFocusedIndex) {
       setTargetIndex(nowSlotIndex);
       setFocusedIndex(nowSlotIndex);
       setSpinNonce((n) => n + 1);
     }
-  }, [snapshot, isToday, nowSlotIndex, safeFocusedIndex]);
+  }, [isToday, nowSlotIndex, safeFocusedIndex]);
 
   const handleWheelFocusChange = useCallback(
     (idx: number) => {
@@ -342,6 +350,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     Haptics.selectionAsync().catch(() => {});
     pinnedToNowRef.current = true;
     setPopoverOpen(false);
+    setSelectedSlotId(null);
     setTargetIndex(nowSlotIndex);
     setFocusedIndex(nowSlotIndex);
     setSpinNonce((n) => n + 1);
@@ -350,13 +359,16 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   // Tap Bot -> Open that bot's own dedicated popup modal (no wheel filtering or spinning)
   const handleTapBot = useCallback((bot: CrewBotKey) => {
     setPopoverOpen(false);
+    setSelectedSlotId(null);
     setActiveBotFilter(null);
     setExpandedBot(bot);
   }, []);
 
   const handlePressSlot = useCallback(
-    (_slot: WheelChronSlot, index: number) => {
+    (slot: WheelChronSlot, index: number) => {
       Haptics.selectionAsync().catch(() => {});
+      setSelectedSlotId(slot.id);
+      setFocusedIndex(index);
       if (index !== safeFocusedIndex) {
         setTargetIndex(index);
         setSpinNonce((n) => n + 1);
@@ -478,6 +490,8 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         status: 'in_progress',
         timerStartTime: u.timerStartTime ?? Date.now(),
         timeLeftAtPause: undefined,
+        timerPausedAt: undefined,
+        timerSegments: u.timerSegments,
         ...(!todo.timerDuration && !todo.timerDirection ? { timerDirection: 'up' } : {}),
       });
     },
@@ -489,6 +503,18 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       if (!todo?._id) return;
       if (onPauseTask) {
         onPauseTask(todo);
+        return;
+      }
+      const u = pauseUpdate(todo);
+      if (u) {
+        spongy.mutations.updateTodo({
+          id: todo._id,
+          status: 'paused',
+          timerStartTime: undefined,
+          ...(u.timeLeftAtPause !== undefined ? { timeLeftAtPause: u.timeLeftAtPause } : {}),
+          ...(u.timerPausedAt !== undefined ? { timerPausedAt: u.timerPausedAt } : {}),
+          ...(u.timerSegments ? { timerSegments: u.timerSegments } : {}),
+        });
         return;
       }
       spongy.mutations.updateTodoStatus({
@@ -517,7 +543,10 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   );
 
   const showIntro =
-    snapshot !== undefined && !spongy.introCompleted && !introDismissed;
+    snapshot !== undefined &&
+    !Array.isArray(snapshot) &&
+    !spongy.introCompleted &&
+    !introDismissed;
 
   const yesterdayDayKey = useMemo(() => {
     const [y, m, d] = todayDayKey.split('-').map(Number);
@@ -534,35 +563,36 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 
   return (
     <View style={[styles.container, { backgroundColor: palette.ground }]}>
-      {/* Layer 3: Pure Concentric Wheel Chron (renders beneath tab dock so tail fades behind Home icon) */}
-      {!snapshot ? (
-        <View style={styles.loader}>
-          <ActivityIndicator size="large" color={palette.lavender} />
-        </View>
-      ) : (
-        <SpongyWheelChron
-          geometry={geometry}
-          slots={slots}
-          railSegments={railSegments}
-          targetIndex={targetIndex}
-          spinNonce={spinNonce}
-          dayReloadKey={selectedDayKey}
-          activeBotFilter={activeBotFilter}
-          isArabic={isArabic}
-          onFocusIndexChange={handleWheelFocusChange}
-          onPressSlot={handlePressSlot}
-          onDragStart={() => setPopoverOpen(false)}
-          onRunTask={handleStartTaskFocus}
-          onPauseTask={handlePauseTaskFocus}
-          onCompleteTask={handleCompleteTask}
-          onCycleActiveTask={() => {
-            Haptics.selectionAsync().catch(() => {});
-            setSelectedActiveIdx((prev) =>
-              activeTasks.length > 1 ? (prev + 1) % activeTasks.length : 0
-            );
-          }}
-        />
-      )}
+      {/* Layer 3: Pure Concentric Wheel Chron (renders immediately from local cache / clock, beneath tab dock) */}
+      <SpongyWheelChron
+        geometry={geometry}
+        slots={slots}
+        railSegments={railSegments}
+        startHour={startHour}
+        endHour={endHour}
+        nowHourPos={nowHourPos}
+        targetHourPos={slots[targetIndex]?.hourPos ?? defaultHourPos}
+        targetIndex={targetIndex}
+        spinNonce={spinNonce}
+        dayReloadKey={selectedDayKey}
+        activeBotFilter={activeBotFilter}
+        isArabic={isArabic}
+        onFocusIndexChange={handleWheelFocusChange}
+        onPressSlot={handlePressSlot}
+        onDragStart={() => {
+          setPopoverOpen(false);
+          setSelectedSlotId(null);
+        }}
+        onRunTask={handleStartTaskFocus}
+        onPauseTask={handlePauseTaskFocus}
+        onCompleteTask={handleCompleteTask}
+        onCycleActiveTask={() => {
+          Haptics.selectionAsync().catch(() => {});
+          setSelectedActiveIdx((prev) =>
+            activeTasks.length > 1 ? (prev + 1) % activeTasks.length : 0
+          );
+        }}
+      />
 
       {/* Minimal Top-Right Memory Pill (opposite side in RTL) */}
       <LiquidSheenPressable
@@ -703,65 +733,73 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       />
 
       {/* Tap-to-open Floating Item Popover */}
-      {snapshot && (
-        <SpongyFocalHUD
-          visible={popoverOpen}
-          onClose={() => setPopoverOpen(false)}
-          geometry={geometry}
-          slot={focusedSlot}
-          activeBotFilter={activeBotFilter}
-          isArabic={isArabic}
-          onClearBotFilter={() => setActiveBotFilter(null)}
-          onStartDay={() =>
-            spongy.mutations.startDay({
-              userId,
-              dayKey: selectedDayKey,
-              source: 'explicit',
-              timeZoneOffsetMins: spongy.timeZoneOffsetMins,
-            })
-          }
-          onDayOff={() =>
-            spongy.mutations.setDayMode({
-              userId,
-              dayKey: selectedDayKey,
-              mode: 'day_off_unplanned',
-            })
-          }
-          onVoiceLog={async () => {
-            const started = await spongy.startVoiceCapture();
-            if (started) setRecordingOverlayOpen(true);
-          }}
-          onResolveGap={(resolution) =>
-            spongy.mutations.resolveMorningGap({
-              userId,
-              dayKey: selectedDayKey,
-              resolution,
-            })
-          }
-          onEditLog={(log) => setEditingLog(log)}
-          onActivateLog={(log) => spongy.activateLog(log._id)}
-          onUndoReceipt={handleUndoReceipt}
-          onConfirmLink={handleConfirmLinkFromReceipt}
-          onStillWorking={(todoId) =>
-            spongy.mutations.reconcileOvertime({
-              userId,
-              dayKey: selectedDayKey,
-              todoId,
-              nowMs: Date.now(),
-            })
-          }
-          onCatchUpLog30m={handleCatchUpLog30m}
-          onCatchUpLater={handleCatchUpLater}
-          onCatchUpTomorrow={handleCatchUpTomorrow}
-          onQuickLogHour={handleQuickLogHour}
-          onChangeLogBucket={handleChangeLogBucket}
-          onStartTaskFocus={handleStartTaskFocus}
-          onPauseTask={handlePauseTaskFocus}
-          onCompleteTask={handleCompleteTask}
-          onOpenTaskDetails={onOpenTaskDetails}
-          onOpenChat={() => setChatOpen(true)}
-        />
-      )}
+      <SpongyFocalHUD
+        visible={popoverOpen}
+        onClose={() => {
+          setPopoverOpen(false);
+          setSelectedSlotId(null);
+        }}
+        geometry={geometry}
+        slot={(selectedSlotId ? slots.find((s) => s.id === selectedSlotId) : null) ?? focusedSlot}
+        activeBotFilter={activeBotFilter}
+        isArabic={isArabic}
+        onClearBotFilter={() => setActiveBotFilter(null)}
+        onStartDay={() =>
+          spongy.mutations.startDay({
+            userId,
+            dayKey: selectedDayKey,
+            source: 'explicit',
+            timeZoneOffsetMins: spongy.timeZoneOffsetMins,
+          })
+        }
+        onDayOff={() =>
+          spongy.mutations.setDayMode({
+            userId,
+            dayKey: selectedDayKey,
+            mode: 'day_off_unplanned',
+          })
+        }
+        onVoiceLog={async () => {
+          const started = await spongy.startVoiceCapture();
+          if (started) setRecordingOverlayOpen(true);
+        }}
+        onResolveGap={(resolution) =>
+          spongy.mutations.resolveMorningGap({
+            userId,
+            dayKey: selectedDayKey,
+            resolution,
+          })
+        }
+        onEditLog={(log) => setEditingLog(log)}
+        onActivateLog={(log) => spongy.activateLog(log._id)}
+        onUndoReceipt={handleUndoReceipt}
+        onConfirmLink={handleConfirmLinkFromReceipt}
+        onStillWorking={(todoId) =>
+          spongy.mutations.reconcileOvertime({
+            userId,
+            dayKey: selectedDayKey,
+            todoId,
+            nowMs: Date.now(),
+          })
+        }
+        onConfirmAutoDone={(todoId) =>
+          spongy.mutations.confirmAutoCompleted({
+            userId,
+            todoId,
+            nowMs: Date.now(),
+          })
+        }
+        onCatchUpLog30m={handleCatchUpLog30m}
+        onCatchUpLater={handleCatchUpLater}
+        onCatchUpTomorrow={handleCatchUpTomorrow}
+        onQuickLogHour={handleQuickLogHour}
+        onChangeLogBucket={handleChangeLogBucket}
+        onStartTaskFocus={handleStartTaskFocus}
+        onPauseTask={handlePauseTaskFocus}
+        onCompleteTask={handleCompleteTask}
+        onOpenTaskDetails={onOpenTaskDetails}
+        onOpenChat={() => setChatOpen(true)}
+      />
 
       {/* Layer 2: 3 Specialist Bots Arc (Tap: Filter/Spin | Hold: Smooth Widget) */}
       <SpongyOrbitalBots
@@ -849,83 +887,91 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         }}
       />
 
-      {/* Modals & Drawers */}
-      <SpongyIntroModal
-        visible={showIntro}
-        isArabic={isArabic}
-        onSkip={() => {
-          setIntroDismissed(true);
-          spongy.mutations.upsertMemory({
-            userId,
-            kind: 'preference',
-            key: 'intro_completed',
-            value: 'true',
-            source: 'intro',
-            isUserConfirmed: false,
-          });
-        }}
-        onComplete={(answers) => {
-          setIntroDismissed(true);
-          spongy.mutations.completeIntro({ userId, ...answers });
-        }}
-      />
+      {/* Modals & Drawers (mounted only when visible) */}
+      {showIntro && (
+        <SpongyIntroModal
+          visible
+          isArabic={isArabic}
+          onSkip={() => {
+            setIntroDismissed(true);
+            spongy.mutations.upsertMemory({
+              userId,
+              kind: 'preference',
+              key: 'intro_completed',
+              value: 'true',
+              source: 'intro',
+              isUserConfirmed: false,
+            });
+          }}
+          onComplete={(answers) => {
+            setIntroDismissed(true);
+            spongy.mutations.completeIntro({ userId, ...answers });
+          }}
+        />
+      )}
 
-      <SpongyMemorySheet
-        visible={memoryOpen}
-        onClose={() => setMemoryOpen(false)}
-        memories={snapshot?.memories || []}
-        userId={userId}
-        isArabic={isArabic}
-        onUpsert={spongy.mutations.upsertMemory}
-        onDelete={(id) => spongy.mutations.deleteMemory({ id })}
-      />
+      {memoryOpen && (
+        <SpongyMemorySheet
+          visible
+          onClose={() => setMemoryOpen(false)}
+          memories={snapshot?.memories || []}
+          userId={userId}
+          isArabic={isArabic}
+          onUpsert={spongy.mutations.upsertMemory}
+          onDelete={(id) => spongy.mutations.deleteMemory({ id })}
+        />
+      )}
 
-      <ActivityLogEditModal
-        log={editingLog}
-        onClose={() => setEditingLog(null)}
-        isArabic={isArabic}
-        onSave={(patch) => spongy.mutations.updateActivityLog(patch)}
-        onDelete={(id) => spongy.softDeleteWithUndo(id)}
-        onMakeActive={(log) => spongy.activateLog(log._id)}
-      />
+      {editingLog && (
+        <ActivityLogEditModal
+          log={editingLog}
+          onClose={() => setEditingLog(null)}
+          isArabic={isArabic}
+          onSave={(patch) => spongy.mutations.updateActivityLog(patch)}
+          onDelete={(id) => spongy.softDeleteWithUndo(id)}
+          onMakeActive={(log) => spongy.activateLog(log._id)}
+        />
+      )}
 
-      <SpongyChatDrawer
-        visible={chatOpen}
-        onClose={() => setChatOpen(false)}
-        messages={snapshot?.messages || []}
-        queuedItems={spongy.offlineQueue.queuedItems}
-        isProcessing={spongy.isProcessing}
-        isArabic={isArabic}
-        onSendText={(txt) => spongy.sendTextCapture(txt)}
-        onUpdateTranscript={(id, transcript) =>
-          spongy.mutations.updateTranscript({ id, transcript })
-        }
-        onUndoItem={(messageId, receiptItemId) =>
-          spongy.mutations.undoReceipt({ messageId, receiptItemId })
-        }
-        onConfirmLink={handleConfirmLinkFromReceipt}
-        onActivateReceiptTarget={(item) => {
-          if (!item?.targetId) return;
-          if (item.kind === 'activity_log') {
-            spongy.activateLog(item.targetId);
-          } else if (item.kind === 'todo_created') {
-            const matched = (todos || []).find((t) => String(t._id) === String(item.targetId));
-            if (matched) {
-              handleStartTaskFocus(matched);
-            } else {
-              spongy.mutations.startTimer({ id: item.targetId });
-            }
+      {chatOpen && (
+        <SpongyChatDrawer
+          visible
+          onClose={() => setChatOpen(false)}
+          messages={snapshot?.messages || []}
+          queuedItems={spongy.offlineQueue.queuedItems}
+          isProcessing={spongy.isProcessing}
+          isArabic={isArabic}
+          onSendText={(txt) => spongy.sendTextCapture(txt)}
+          onUpdateTranscript={(id, transcript) =>
+            spongy.mutations.updateTranscript({ id, transcript })
           }
-        }}
-        onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
-          spongy.mutations.resolveOverlap({
-            messageId,
-            newLogId,
-            existingLogId,
-            mode,
-          })
-        }
-      />
+          onUndoItem={(messageId, receiptItemId) =>
+            spongy.mutations.undoReceipt({ messageId, receiptItemId })
+          }
+          onConfirmLink={handleConfirmLinkFromReceipt}
+          onActivateReceiptTarget={(item) => {
+            if (!item?.targetId) return;
+            if (item.kind === 'activity_log') {
+              spongy.activateLog(item.targetId);
+            } else if (item.kind === 'todo_created') {
+              const matched = (todos || []).find((t) => String(t._id) === String(item.targetId));
+              if (matched) {
+                handleStartTaskFocus(matched);
+              } else {
+                spongy.mutations.startTimer({ id: item.targetId });
+              }
+            }
+          }}
+          onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
+            spongy.mutations.resolveOverlap({
+              messageId,
+              newLogId,
+              existingLogId,
+              mode,
+            })
+          }
+        />
+      )}
     </View>
   );
 };
@@ -934,11 +980,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     overflow: 'hidden',
-  },
-  loader: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   memoryBtn: {
     position: 'absolute',

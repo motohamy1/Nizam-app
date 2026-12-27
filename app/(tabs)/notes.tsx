@@ -1026,7 +1026,7 @@ export default function AddScreen() {
                     return (
                       <Animated.View
                         key={item._id}
-                        entering={FadeInDown.duration(350).delay(index * 40)}
+                        entering={index < 6 ? FadeInDown.duration(220).delay(index * 20) : undefined}
                       >
                         <View style={{ transform: [{ rotate: tiltDegree }] }}>
                           <LivePress
@@ -1123,7 +1123,7 @@ export default function AddScreen() {
                                   </View>
                                 ) : null}
 
-                                {item.aiChatHistory && item.aiChatHistory.length > 0 ? (
+                                {item.hasAiChat || (item.aiChatHistory && item.aiChatHistory.length > 0) ? (
                                   <View
                                     style={{
                                       flexDirection: isArabic ? 'row-reverse' : 'row',

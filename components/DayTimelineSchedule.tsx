@@ -22,6 +22,11 @@ import { BentoTimeline, BentoItem } from '@/components/timeline/BentoTimeline';
 import * as Haptics from 'expo-haptics';
 import { TaskBlockParticles, TaskBlockTimer } from '@/components/TimelineTaskTimer';
 import { isExplicitClockTime } from '@/utils/timerActions';
+import {
+  computeTaskTimelineSlices,
+  type TaskTimelineGroup,
+  type TaskTimelineModel,
+} from '@/utils/taskTimeline';
 import { getServerNow } from '@/utils/offlineStorage';
 import { scheduleTimerCompletion } from '@/utils/notifications';
 import {
@@ -74,6 +79,9 @@ export interface DayTimelineItem {
   bucketLabel?: string;
   carveOutCount?: number;
   isParallel?: boolean;
+  timelineModel?: TaskTimelineModel;
+  timelineGroup?: TaskTimelineGroup;
+  expectedEndMs?: number;
 }
 
 interface DayTimelineScheduleProps {
@@ -408,32 +416,102 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         return;
       }
 
-      const anchorDt = new Date(offset === 0 && !hasExplicitDueTime && anchorMs < effectiveWindowStartMs ? effectiveWindowStartMs : anchorMs);
-      let duration = 0;
-      let endTimeMs: number | undefined;
-      let isPoint = false;
+      const nowMs = getServerNow();
+      if (hasCountdownDuration || isCountUp) {
+        const model = computeTaskTimelineSlices(todo, nowMs, anchorMs);
+        if (hasCountdownDuration && model.groups.length > 0) {
+          model.groups.forEach((group) => {
+            const gOffsetRaw = offsetInWindowFromTimestamp(
+              group.startMs,
+              effectiveWindowStartMs,
+              totalMinutes
+            );
+            const gOffset = gOffsetRaw ?? (anchorAllOnTimeline ? 0 : offset);
+            if (gOffset === null) return;
+            const gStartDt = new Date(
+              gOffset === 0 && group.startMs < effectiveWindowStartMs
+                ? effectiveWindowStartMs
+                : group.startMs
+            );
+            const gDurMin = Math.max(15, (group.endMs - group.startMs) / 60000);
+            const partSuffix =
+              group.totalParts > 1
+                ? ` (${group.partIndex + 1}/${group.totalParts})`
+                : '';
+            const pauseNote =
+              group.pausedBeforeMs && group.pausedBeforeMs > 0
+                ? isArabic
+                  ? `متوقف ${formatDurationCompact(group.pausedBeforeMs, true)}`
+                  : `Paused ${formatDurationCompact(group.pausedBeforeMs, false)}`
+                : undefined;
 
-      if (hasCountdownDuration) {
-        duration = Math.max(15, Math.round(todo.timerDuration / 60000));
-        endTimeMs = anchorMs + todo.timerDuration;
-        isPoint = false;
-      } else if (isCountUp) {
-        let elapsedMs = 0;
-        if (todo.status === 'done' && typeof todo.actualDurationMs === 'number' && todo.actualDurationMs > 0) {
-          elapsedMs = todo.actualDurationMs;
-        } else if (todo.status === 'paused' && typeof todo.timeLeftAtPause === 'number' && todo.timeLeftAtPause > 0) {
-          elapsedMs = todo.timeLeftAtPause;
-        } else if (todo.status === 'in_progress' && typeof todo.timerStartTime === 'number') {
-          elapsedMs = Math.max(0, getServerNow() - todo.timerStartTime);
+            scheduledItems.push({
+              id: group.totalParts > 1 ? `${todo._id}__p${group.partIndex}` : todo._id,
+              source: 'todo',
+              rawItem: todo,
+              title: `${todo.text || 'Untitled Task'}${partSuffix}`,
+              subtitle: pauseNote || todo.description || (todo.location ? `📍 ${todo.location}` : undefined),
+              kind,
+              timeHour: gStartDt.getHours(),
+              timeMinute: gStartDt.getMinutes(),
+              durationMinutes: gDurMin,
+              startOffsetMin: gOffset,
+              isCompleted: todo.status === 'done',
+              startTimeMs: group.startMs,
+              endTimeMs: group.endMs,
+              expectedEndMs: model.expectedEndMs,
+              hasDuration: true,
+              isPoint: false,
+              isCountUp: false,
+              color: todo.status === 'done' ? '#10B981' : '#16A34A',
+              location: todo.location,
+              meetingLink: todo.meetingLink,
+              timelineModel: model,
+              timelineGroup: group,
+            });
+          });
+          return;
         }
-        const elapsedMin = elapsedMs / 60000;
-        duration = anchorAllOnTimeline ? elapsedMin : Math.max(15, Math.round(elapsedMin || 30));
-        isPoint = anchorAllOnTimeline && elapsedMin < 20;
-      } else {
-        duration = anchorAllOnTimeline ? 0 : 30;
-        isPoint = anchorAllOnTimeline;
+        if (isCountUp) {
+          const elapsedMin = model.workedMs / 60000;
+          const duration = anchorAllOnTimeline ? elapsedMin : Math.max(15, Math.round(elapsedMin || 30));
+          const isPoint = anchorAllOnTimeline && elapsedMin < 20;
+          const cStartDt = new Date(
+            offset === 0 && !hasExplicitDueTime && model.anchorStartMs < effectiveWindowStartMs
+              ? effectiveWindowStartMs
+              : model.anchorStartMs
+          );
+          const cOffset =
+            offsetInWindowFromTimestamp(model.anchorStartMs, effectiveWindowStartMs, totalMinutes) ??
+            offset;
+          scheduledItems.push({
+            id: todo._id,
+            source: 'todo',
+            rawItem: todo,
+            title: todo.text || 'Untitled Task',
+            subtitle: todo.description || (todo.location ? `📍 ${todo.location}` : undefined),
+            kind,
+            timeHour: cStartDt.getHours(),
+            timeMinute: cStartDt.getMinutes(),
+            durationMinutes: duration,
+            startOffsetMin: cOffset,
+            isCompleted: todo.status === 'done',
+            startTimeMs: model.anchorStartMs,
+            expectedEndMs: model.expectedEndMs,
+            hasDuration: false,
+            isPoint,
+            isCountUp: true,
+            color: todo.status === 'done' ? '#10B981' : KIND_CONFIG[kind]?.defaultColor || colors.primary,
+            location: todo.location,
+            meetingLink: todo.meetingLink,
+            timelineModel: model,
+            timelineGroup: model.groups[0],
+          });
+          return;
+        }
       }
 
+      const anchorDt = new Date(offset === 0 && !hasExplicitDueTime && anchorMs < effectiveWindowStartMs ? effectiveWindowStartMs : anchorMs);
       scheduledItems.push({
         id: todo._id,
         source: 'todo',
@@ -443,14 +521,14 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         kind,
         timeHour: anchorDt.getHours(),
         timeMinute: anchorDt.getMinutes(),
-        durationMinutes: duration,
+        durationMinutes: anchorAllOnTimeline ? 0 : 30,
         startOffsetMin: offset,
         isCompleted: todo.status === 'done',
         startTimeMs: anchorDt.getTime(),
-        endTimeMs,
-        hasDuration: hasCountdownDuration,
-        isPoint,
-        isCountUp,
+        endTimeMs: undefined,
+        hasDuration: false,
+        isPoint: anchorAllOnTimeline,
+        isCountUp: false,
         color: todo.status === 'done' ? '#10B981' : KIND_CONFIG[kind]?.defaultColor || colors.primary,
         location: todo.location,
         meetingLink: todo.meetingLink,
@@ -852,7 +930,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       const durMs = itemDuration > 0 ? itemDuration * 60 * 1000 : 0;
       const createdId = await onAddTodo({
         text: itemTitle.trim(),
-        dueDate: targetDate,
+        ...(selectedKind === 'task' && isStartNow ? {} : { dueDate: targetDate }),
         date: selectedDateTs,
         type: selectedKind,
         location: selectedKind === 'appointment' ? itemContextText.trim() || undefined : undefined,
@@ -863,15 +941,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         status: isStartNow ? 'in_progress' : 'not_started',
         ...(isStartNow ? { timerStartTime: getServerNow() } : {}),
       });
-      if (isStartNow && createdId && durMs > 0) {
-        scheduleTimerCompletion(
-          String(createdId),
-          itemTitle.trim(),
-          durMs,
-          false,
-          isArabic ? 'ar' : 'en'
-        ).catch(() => {});
-      }
+      void createdId;
     }
 
     setItemTitle('');
@@ -1417,8 +1487,17 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
 
               const isLog = item.source === 'activityLog';
               const isHighlighted = Boolean(highlightedItemId && item.id === highlightedItemId);
+              const isCountdownCard =
+                item.source === 'todo' &&
+                item.kind === 'task' &&
+                Boolean(item.hasDuration) &&
+                Boolean(item.timelineGroup) &&
+                !isDone;
+              const greenBorder = isDarkMode ? '#4ADE80' : '#16A34A';
               const cardBgColor = isHighlighted
                 ? (isDarkMode ? '#2B234A' : '#F3EEFF')
+                : isCountdownCard
+                ? (isDarkMode ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.04)')
                 : isLog
                 ? (isDarkMode ? '#191B26' : '#FBFBFF')
                 : isDone
@@ -1435,12 +1514,12 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                       top: item.top,
                       height: item.height,
                       backgroundColor: cardBgColor,
-                      borderColor: isHighlighted ? '#A78BFA' : (isDone && !isLog ? colors.border : nodeColor + '65'),
-                      borderWidth: isHighlighted ? 2 : 1,
-                      borderLeftColor: nodeColor,
-                      borderLeftWidth: isArabic ? (isHighlighted ? 2 : 1) : (isCompactCol ? 3 : 4),
-                      borderRightWidth: isArabic ? (isCompactCol ? 3 : 4) : (isHighlighted ? 2 : 1),
-                      borderRightColor: isArabic ? nodeColor : (isHighlighted ? '#A78BFA' : nodeColor + '65'),
+                      borderColor: isHighlighted ? '#A78BFA' : isCountdownCard ? greenBorder : (isDone && !isLog ? colors.border : nodeColor + '65'),
+                      borderWidth: isHighlighted ? 2 : isCountdownCard ? 1.75 : 1,
+                      borderLeftColor: isCountdownCard ? greenBorder : nodeColor,
+                      borderLeftWidth: isArabic ? (isHighlighted ? 2 : isCountdownCard ? 1.75 : 1) : (isCompactCol ? 3 : 4),
+                      borderRightWidth: isArabic ? (isCompactCol ? 3 : 4) : (isHighlighted ? 2 : isCountdownCard ? 1.75 : 1),
+                      borderRightColor: isArabic ? (isCountdownCard ? greenBorder : nodeColor) : (isHighlighted ? '#A78BFA' : isCountdownCard ? greenBorder : nodeColor + '65'),
                       paddingHorizontal: isCompactCol ? 6 : 8,
                       paddingVertical: isTallBlock ? 6 : (isCompactCol ? 3 : 4),
                     },
@@ -1455,6 +1534,47 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                         },
                   ]}
                 >
+                  {isCountdownCard && item.timelineGroup && (
+                    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                      {(() => {
+                        const group = item.timelineGroup!;
+                        const span = Math.max(1, group.endMs - group.startMs);
+                        return group.slices.map((slice, si) => {
+                          if (slice.kind === 'planned_remaining') return null;
+                          const topPct = Math.max(0, ((slice.startMs - group.startMs) / span) * 100);
+                          const hPct = Math.max(0, ((slice.endMs - slice.startMs) / span) * 100);
+                          const isPause = slice.kind === 'pause';
+                          return (
+                            <View
+                              key={`cs_${si}`}
+                              style={{
+                                position: 'absolute',
+                                left: 0,
+                                right: 0,
+                                top: `${topPct}%`,
+                                height: `${hPct}%`,
+                                backgroundColor: isPause
+                                  ? isDarkMode
+                                    ? 'rgba(148, 163, 184, 0.28)'
+                                    : 'rgba(100, 116, 139, 0.22)'
+                                  : isDarkMode
+                                  ? 'rgba(74, 222, 128, 0.28)'
+                                  : 'rgba(34, 197, 94, 0.22)',
+                                borderTopWidth: isPause ? 1 : 0,
+                                borderBottomWidth: isPause ? 1 : slice.isLive ? 2 : 0,
+                                borderStyle: isPause ? 'dashed' : 'solid',
+                                borderColor: isPause
+                                  ? isDarkMode
+                                    ? 'rgba(203,213,225,0.5)'
+                                    : 'rgba(71,85,105,0.42)'
+                                  : greenBorder,
+                              }}
+                            />
+                          );
+                        });
+                      })()}
+                    </View>
+                  )}
                   {item.source === 'todo' && item.kind === 'task' && item.rawItem ? (
                     <TaskBlockParticles task={item.rawItem} />
                   ) : null}
@@ -2038,6 +2158,61 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
                   <Text style={[styles.timeRangePreview, { color: colors.primary }]}>
                     {selectedHour}:{selectedMinute < 10 ? `0${selectedMinute}` : selectedMinute} {isPM ? 'PM' : 'AM'} ➔ {endHour}:{endMinute < 10 ? `0${endMinute}` : endMinute} {endIsPM ? 'PM' : 'AM'} ({itemDuration}m)
                   </Text>
+                  {(() => {
+                    const start24 = to24(selectedHour, isPM);
+                    const candStart = new Date(year, month, day, start24, selectedMinute).getTime();
+                    const candEnd = candStart + Math.max(15, itemDuration) * 60000;
+                    const hit = scheduledItems.find((it) => {
+                      const itStart = it.startTimeMs ?? 0;
+                      const itEnd = it.expectedEndMs ?? it.endTimeMs ?? itStart + Math.max(15, it.durationMinutes) * 60000;
+                      return itStart > 0 && candStart < itEnd && candEnd > itStart;
+                    });
+                    if (!hit) return null;
+                    const afterMs = Math.ceil((hit.expectedEndMs ?? hit.endTimeMs ?? ((hit.startTimeMs ?? candStart) + Math.max(15, hit.durationMinutes) * 60000)) / 60000) * 60000;
+                    const afterDt = new Date(afterMs);
+                    const afterH24 = afterDt.getHours();
+                    const afterH12 = afterH24 % 12 === 0 ? 12 : afterH24 % 12;
+                    const afterMin = afterDt.getMinutes();
+                    const afterPM = afterH24 >= 12;
+                    return (
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={() => {
+                          setSelectedHour(afterH12);
+                          setSelectedMinute(afterMin);
+                          setIsPM(afterPM);
+                          recomputeEnd(afterH12, afterMin, afterPM, itemDuration);
+                        }}
+                        style={{
+                          marginTop: 8,
+                          flexDirection: isArabic ? 'row-reverse' : 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: '#4ADE80',
+                          backgroundColor: isDarkMode ? 'rgba(74,222,128,0.12)' : 'rgba(22,163,74,0.10)',
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                        }}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={{ flex: 1, fontSize: 10.5, fontWeight: '700', color: isDarkMode ? '#86EFAC' : '#166534' }}
+                        >
+                          {isArabic
+                            ? `يتداخل مع "${hit.title}"`
+                            : `Overlaps "${hit.title}"`}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: isDarkMode ? '#4ADE80' : '#15803D' }}>
+                          {isArabic
+                            ? `بعد ${formatTime12(afterH24, afterMin)}`
+                            : `Queue ${formatTime12(afterH24, afterMin)}`}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })()}
                 </View>
               </View>
 

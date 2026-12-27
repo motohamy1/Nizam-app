@@ -3,12 +3,11 @@ import { Id } from '@/convex/_generated/dataModel';
 import { useAuth } from '@/hooks/useAuth';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import useTheme, { ShadowPreset } from '@/hooks/useTheme';
 import { fillColor } from '@/utils/colorUtils';
 import { useTranslation } from '@/utils/i18n';
 import { getServerNow } from '@/utils/offlineStorage';
-import { showTaskCompletedNotification } from '@/utils/notifications';
-import { useSubtaskTimerNotifications } from '@/hooks/useSubtaskTimerNotifications';
 import { buildParentStartUpdates, buildPauseUpdates, buildSubtaskPauseUpdates, buildSubtaskStartUpdates, rollupSubTimers } from '@/utils/timerActions';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -135,16 +134,13 @@ const TodoCard: React.FC<TodoCardProps> = ({ todo, onSetTimer, onLongPress, onLi
   const linkedGoal = useOfflineQuery<any>('yearlyGoals.getGoal', api.yearlyGoals.getGoal, todo.goalId ? { id: todo.goalId } : "skip");
   const subtasks = useOfflineQuery<any[]>('todos.getSubtasks', api.todos.getSubtasks, { parentId: todo._id });
 
-  const [timeLeft, setTimeLeft] = useState(todo.timerDuration || 0);
   const hasOwnTimer = !!todo.timerDuration || todo.timerDirection === 'up';
-  // Roll-up: a parent with no own timer shows the sum of subtask timers.
   const rollupTotal = useMemo(
     () => (!todo.timerDuration && todo.timerDirection !== 'up' ? rollupSubTimers((subtasks || []) as any[]).total : 0),
     [subtasks, todo.timerDuration, todo.timerDirection]
   );
   const hasAutoCompletedRef = useRef(false);
   const hasAutoCompletedSubtasksRef = useRef(false);
-  // Optimistic status: updates immediately on user action, syncs from server
   const [optimisticStatus, setOptimisticStatus] = useState(todo.status);
 
   const pulse = useSharedValue(todo.status === 'in_progress' ? 0.35 : 0);
@@ -179,45 +175,35 @@ const TodoCard: React.FC<TodoCardProps> = ({ todo, onSetTimer, onLongPress, onLi
   const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
   const titleStyle = useAnimatedStyle(() => ({ transform: [{ scale: titleScale.value }] }));
 
-  // Timer tick effect
-  useEffect(() => {
-    const effectiveStatus = optimisticStatus;
-    let interval: any;
+  const isTicking =
+    (hasOwnTimer && optimisticStatus === 'in_progress' && Boolean(todo.timerStartTime)) ||
+    (!hasOwnTimer && rollupTotal > 0);
+  const sharedNow = useSharedSecondTick(isTicking);
+
+  const timeLeft = useMemo(() => {
     if (hasOwnTimer) {
-      if (effectiveStatus === 'in_progress' && todo.timerStartTime) {
-        const tick = () => {
-          const elapsed = Math.max(0, getServerNow() - todo.timerStartTime!);
-          if (todo.timerDirection === 'up') {
-            setTimeLeft(elapsed);
-          } else if (todo.timerDuration) {
-            setTimeLeft(Math.max(0, todo.timerDuration - elapsed));
-          }
-        };
-        tick();
-        interval = setInterval(tick, 1000);
-      } else if (effectiveStatus === 'paused' && todo.timeLeftAtPause !== undefined) {
-        setTimeLeft(todo.timeLeftAtPause);
-      } else if (effectiveStatus === 'not_started' || effectiveStatus === 'not_done') {
-        if (todo.timerDirection === 'up') {
-          setTimeLeft(0);
-        } else if (todo.timerDuration) {
-          setTimeLeft(todo.timerDuration);
-        }
-      } else if (effectiveStatus === 'done') {
-        if (todo.timerDirection === 'up') {
-          setTimeLeft(todo.timeLeftAtPause || 0);
-        } else if (todo.timerDuration) {
-          setTimeLeft(0);
-        }
+      if (optimisticStatus === 'in_progress' && todo.timerStartTime) {
+        const elapsed = Math.max(0, sharedNow - todo.timerStartTime);
+        if (todo.timerDirection === 'up') return elapsed;
+        if (todo.timerDuration) return Math.max(0, todo.timerDuration - elapsed);
+        return 0;
       }
-    } else if (rollupTotal > 0) {
-      // Roll-up parent (no own timer): display the live sum of subtask clocks.
-      const tick = () => setTimeLeft(rollupSubTimers((subtasks || []) as any[]).remaining);
-      tick();
-      interval = setInterval(tick, 1000);
+      if (optimisticStatus === 'paused' && todo.timeLeftAtPause !== undefined) {
+        return todo.timeLeftAtPause;
+      }
+      if (optimisticStatus === 'not_started' || optimisticStatus === 'not_done') {
+        return todo.timerDirection === 'up' ? 0 : (todo.timerDuration || 0);
+      }
+      if (optimisticStatus === 'done') {
+        return todo.timerDirection === 'up' ? (todo.timeLeftAtPause || 0) : 0;
+      }
+      return todo.timerDuration || 0;
     }
-    return () => clearInterval(interval);
-  }, [optimisticStatus, todo.timerStartTime, todo.timerDuration, todo.timeLeftAtPause, todo.timerDirection, hasOwnTimer, rollupTotal, subtasks]);
+    if (rollupTotal > 0) {
+      return rollupSubTimers((subtasks || []) as any[]).remaining;
+    }
+    return 0;
+  }, [hasOwnTimer, optimisticStatus, todo.timerStartTime, todo.timerDirection, todo.timerDuration, todo.timeLeftAtPause, sharedNow, rollupTotal, subtasks]);
 
   // Keep optimistic status in sync with server (server is source of truth)
   useEffect(() => {
@@ -239,10 +225,6 @@ const TodoCard: React.FC<TodoCardProps> = ({ todo, onSetTimer, onLongPress, onLi
   };
 
   const hasSubtasks = subtasks && subtasks.length > 0;
-
-  // Subtask countdowns finish silently without this — the home sweeper only
-  // sees top-level tasks. Same identifiers as anywhere else: idempotent.
-  useSubtaskTimerNotifications(subtasks as any[], isArabic ? 'ar' : 'en');
 
   const handleShare = async () => {
     let message = `Task: ${todo.text}`;
@@ -300,7 +282,6 @@ const TodoCard: React.FC<TodoCardProps> = ({ todo, onSetTimer, onLongPress, onLi
       if (hasAutoCompletedSubtasksRef.current) return;
       hasAutoCompletedSubtasksRef.current = true;
       updateStatus({ id: todo._id, status: 'done' });
-      showTaskCompletedNotification(todo.text, isArabic ? 'ar' : 'en');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subtasks?.map((s: any) => s.status).join(','), todo.status, todo._id]);
@@ -366,9 +347,6 @@ const TodoCard: React.FC<TodoCardProps> = ({ todo, onSetTimer, onLongPress, onLi
   const moveToStatus = (status: string) => {
     setOptimisticStatus(status);
     updateStatus({ id: todo._id, status });
-    if (status === 'done') {
-      showTaskCompletedNotification(todo.text, isArabic ? 'ar' : 'en');
-    }
   };
 
   const toggleSubtasks = () => {

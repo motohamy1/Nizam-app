@@ -26,6 +26,7 @@ import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
 const STORAGE_KEY = 'nizam_floating_spongy_pos_v1';
 const HINT_KEY = 'nizam_floating_spongy_hint_seen_v2';
+const SEEN_PENDING_KEY = 'nizam_floating_spongy_seen_v1';
 const ORB_SIZE = 60;
 const ORB_BACKING_SIZE = ORB_SIZE - 10;
 const DRAG_THRESHOLD_PX = 10;
@@ -79,22 +80,95 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   const [showFirstHint, setShowFirstHint] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
+  const [seenStore, setSeenStore] = useState<{
+    userId: string;
+    keys: string[];
+  } | null>(null);
 
-  const pendingActionCount = useMemo(() => {
-    const catchUpCount = spongy.catchUpItems?.totalCount || 0;
+  const pendingKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const summary = spongy.catchUpItems;
+    if (summary) {
+      for (const item of [
+        ...summary.runawayTimers,
+        ...summary.autoCompleted,
+        ...summary.overdueToday,
+        ...summary.yesterdayUnfinished,
+      ]) {
+        keys.add(`catchup:${item._id}`);
+      }
+    }
     const msgs = spongy.snapshot?.messages || [];
-    let unresolvedPrompts = 0;
     for (const msg of msgs) {
       if (msg.role !== 'spongy') continue;
       if (Array.isArray(msg.suggestedLinks)) {
-        unresolvedPrompts += msg.suggestedLinks.filter((s: any) => !s.resolved).length;
+        msg.suggestedLinks.forEach((s: any, idx: number) => {
+          if (!s.resolved) keys.add(`link:${msg._id}:${s.id ?? idx}`);
+        });
       }
       if (msg.overlapChoice && !msg.overlapChoice.resolvedMode) {
-        unresolvedPrompts += 1;
+        keys.add(`overlap:${msg._id}`);
       }
     }
-    return catchUpCount + unresolvedPrompts;
+    return Array.from(keys);
   }, [spongy.catchUpItems, spongy.snapshot?.messages]);
+
+  const seenLoaded = !userId || seenStore?.userId === userId;
+  const seenPendingKeys = useMemo(
+    () =>
+      new Set<string>(
+        seenLoaded && seenStore?.userId === userId ? seenStore.keys : []
+      ),
+    [seenLoaded, seenStore, userId]
+  );
+
+  const pendingActionCount = useMemo(
+    () => pendingKeys.filter((key) => !seenPendingKeys.has(key)).length,
+    [pendingKeys, seenPendingKeys]
+  );
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    AsyncStorage.getItem(`${SEEN_PENDING_KEY}:${userId}`)
+      .then((raw) => {
+        if (!active) return;
+        let keys: string[] = [];
+        try {
+          const parsed = raw ? JSON.parse(raw) : [];
+          keys = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          keys = [];
+        }
+        setSeenStore((prev) => {
+          if (prev && prev.userId === userId) {
+            return {
+              userId,
+              keys: Array.from(new Set([...keys, ...prev.keys])),
+            };
+          }
+          return { userId, keys };
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setSeenStore((prev) =>
+          prev && prev.userId === userId ? prev : { userId, keys: [] }
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const markPendingSeen = useCallback(() => {
+    if (!userId || pendingKeys.length === 0) return;
+    setSeenStore({ userId, keys: pendingKeys });
+    AsyncStorage.setItem(
+      `${SEEN_PENDING_KEY}:${userId}`,
+      JSON.stringify(pendingKeys)
+    ).catch(() => {});
+  }, [pendingKeys, userId]);
 
   useEffect(() => {
     if (!visible && spongy.recorder.isRecording) {
@@ -152,7 +226,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, height]);
 
-  const hasPendingActions = pendingActionCount > 0;
+  const hasPendingActions = seenLoaded && pendingActionCount > 0;
   const isRec = spongy.recorder.isRecording;
   const isProc = spongy.isProcessing;
 
@@ -275,6 +349,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
       setRecordingOverlayOpen(true);
       return;
     }
+    markPendingSeen();
     setChatOpen(true);
   };
 
@@ -368,6 +443,18 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
       });
     },
     [spongy.mutations, todayDayKey, userId]
+  );
+
+  const handleCatchUpConfirmDone = useCallback(
+    async (item: SpongyCatchUpItem) => {
+      if (!userId) return;
+      await spongy.mutations.confirmAutoCompleted({
+        userId,
+        todoId: item._id as any,
+        nowMs: Date.now(),
+      });
+    },
+    [spongy.mutations, userId]
   );
 
   const handleCatchUpMoveLater = useCallback(
@@ -556,51 +643,54 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
         onSend={handleSendRecording}
       />
 
-      <SpongyChatDrawer
-        visible={chatOpen}
-        onClose={() => setChatOpen(false)}
-        messages={spongy.snapshot?.messages || []}
-        queuedItems={spongy.offlineQueue.queuedItems}
-        isProcessing={isProc}
-        isArabic={isArabic}
-        onSendText={(txt) => spongy.sendTextCapture(txt)}
-        onUpdateTranscript={(id, transcript) =>
-          spongy.mutations.updateTranscript({ id, transcript })
-        }
-        onUndoItem={(messageId, receiptItemId) =>
-          spongy.mutations.undoReceipt({ messageId, receiptItemId })
-        }
-        onConfirmLink={handleConfirmLinkFromReceipt}
-        onActivateReceiptTarget={(item) => {
-          if (!item?.targetId) return;
-          if (item.kind === 'activity_log') {
-            spongy.activateLog(item.targetId);
-          } else if (item.kind === 'todo_created') {
-            spongy.mutations.startTimer({ id: item.targetId });
+      {chatOpen && (
+        <SpongyChatDrawer
+          visible
+          onClose={() => setChatOpen(false)}
+          messages={spongy.snapshot?.messages || []}
+          queuedItems={spongy.offlineQueue.queuedItems}
+          isProcessing={isProc}
+          isArabic={isArabic}
+          onSendText={(txt) => spongy.sendTextCapture(txt)}
+          onUpdateTranscript={(id, transcript) =>
+            spongy.mutations.updateTranscript({ id, transcript })
           }
-        }}
-        onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
-          spongy.mutations.resolveOverlap({
-            messageId,
-            newLogId,
-            existingLogId,
-            mode,
-          })
-        }
-        catchUpSummary={spongy.catchUpItems}
-        onCatchUpLogDone={handleCatchUpLogDone}
-        onCatchUpMoveLater={handleCatchUpMoveLater}
-        onCatchUpMoveTomorrow={handleCatchUpMoveTomorrow}
-        onCatchUpStillWorking={(todoId) =>
-          spongy.mutations.reconcileOvertime({
-            userId,
-            dayKey: todayDayKey,
-            todoId,
-            nowMs: Date.now(),
-          })
-        }
-        onStartVoice={startVoiceFlow}
-      />
+          onUndoItem={(messageId, receiptItemId) =>
+            spongy.mutations.undoReceipt({ messageId, receiptItemId })
+          }
+          onConfirmLink={handleConfirmLinkFromReceipt}
+          onActivateReceiptTarget={(item) => {
+            if (!item?.targetId) return;
+            if (item.kind === 'activity_log') {
+              spongy.activateLog(item.targetId);
+            } else if (item.kind === 'todo_created') {
+              spongy.mutations.startTimer({ id: item.targetId });
+            }
+          }}
+          onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
+            spongy.mutations.resolveOverlap({
+              messageId,
+              newLogId,
+              existingLogId,
+              mode,
+            })
+          }
+          catchUpSummary={spongy.catchUpItems}
+          onCatchUpLogDone={handleCatchUpLogDone}
+          onCatchUpMoveLater={handleCatchUpMoveLater}
+          onCatchUpMoveTomorrow={handleCatchUpMoveTomorrow}
+          onCatchUpStillWorking={(todoId) =>
+            spongy.mutations.reconcileOvertime({
+              userId,
+              dayKey: todayDayKey,
+              todoId,
+              nowMs: Date.now(),
+            })
+          }
+          onCatchUpConfirmDone={handleCatchUpConfirmDone}
+          onStartVoice={startVoiceFlow}
+        />
+      )}
     </>
   );
 };

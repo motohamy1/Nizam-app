@@ -13,6 +13,7 @@ interface SpongyWidgetDeckProps {
   driftMs: number;
   isArabic: boolean;
   onStillWorking: (todoId: string) => void;
+  onConfirmAutoDone?: (todoId: string) => void;
   onEasyWinPivot: () => void;
   onTogglePinToNormal: (widget: any) => void;
   onHideWidget: (widgetId: string) => void;
@@ -29,6 +30,7 @@ export const SpongyWidgetDeck: React.FC<SpongyWidgetDeckProps> = ({
   driftMs,
   isArabic,
   onStillWorking,
+  onConfirmAutoDone,
   onEasyWinPivot,
   onTogglePinToNormal,
   onHideWidget,
@@ -82,22 +84,46 @@ export const SpongyWidgetDeck: React.FC<SpongyWidgetDeckProps> = ({
               ? 'لازلت تعمل عليه؟ أضف الوقت الإضافي بضغطة واحدة.'
               : 'Still going? Bridge your real overtime without losing minutes.'}
           </Text>
-          <TouchableOpacity
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              onStillWorking(todo._id);
-            }}
-            style={[styles.cta, { backgroundColor: fillColor('#f6e5c9', isDarkMode) }]}
-          >
-            <Text
+          <View style={[styles.ctaRow, isArabic && styles.rowRtl]}>
+            {onConfirmAutoDone && (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onConfirmAutoDone(todo._id);
+                }}
+                style={[styles.cta, styles.ctaInline, { backgroundColor: fillColor('#e5f19d', isDarkMode) }]}
+              >
+                <Text
+                  style={[
+                    styles.ctaText,
+                    { color: textOn(fillColor('#e5f19d', isDarkMode), '#16270E', '#FFFFFF') },
+                  ]}
+                >
+                  {isArabic ? 'تم' : 'Done'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onStillWorking(todo._id);
+              }}
               style={[
-                styles.ctaText,
-                { color: textOn(fillColor('#f6e5c9', isDarkMode), '#2D1E0C', '#FFFFFF') },
+                styles.cta,
+                onConfirmAutoDone && styles.ctaInline,
+                { backgroundColor: fillColor('#f6e5c9', isDarkMode) },
               ]}
             >
-              {isArabic ? '+ لازلت أعمل' : '+ Still Working'}
-            </Text>
-          </TouchableOpacity>
+              <Text
+                style={[
+                  styles.ctaText,
+                  { color: textOn(fillColor('#f6e5c9', isDarkMode), '#2D1E0C', '#FFFFFF') },
+                ]}
+              >
+                {isArabic ? '+ لازلت أعمل' : '+ Still Working'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
       );
     }
@@ -269,6 +295,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 16,
+    marginTop: 4,
+  },
+  ctaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ctaInline: {
     marginTop: 4,
   },
   ctaText: {

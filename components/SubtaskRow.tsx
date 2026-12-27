@@ -1,6 +1,7 @@
 import { useAuth } from '@/hooks/useAuth';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import useTheme from '@/hooks/useTheme';
 import { modeColor } from '@/utils/colorUtils';
 import { useTranslation } from '@/utils/i18n';
@@ -187,28 +188,20 @@ export const SubtaskRow = ({
     return Math.max(0, parentTimerDuration - otherSubsDuration);
   }, [parentTimerDuration, subtasks, sub._id]);
 
-  // Live countdown for running subtasks
+  const isSubTicking = sub.status === 'in_progress' && Boolean(sub.timerStartTime) && (sub.timerDirection === 'up' || Boolean(sub.timerDuration));
+  const subSharedNow = useSharedSecondTick(isSubTicking);
+
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | undefined;
     if (sub.status === 'in_progress' && sub.timerStartTime) {
+      const elapsed = Math.max(0, subSharedNow - sub.timerStartTime);
       if (sub.timerDirection === 'up') {
-        const calc = () => {
-          const elapsed = getServerNow() - sub.timerStartTime!;
-          setSubTimeLeft((prev: number) => prev !== elapsed ? elapsed : prev);
-        };
-        calc();
-        interval = setInterval(calc, 1000);
+        setSubTimeLeft((prev: number) => (prev !== elapsed ? elapsed : prev));
       } else if (sub.timerDuration) {
-        const calc = () => {
-          const elapsed = getServerNow() - sub.timerStartTime!;
-          const remaining = Math.max(0, sub.timerDuration! - elapsed);
-          setSubTimeLeft((prev: number) => prev !== remaining ? remaining : prev);
-          if (remaining === 0 && sub.status === 'in_progress') {
-            onUpdateStatus(sub._id, 'done');
-          }
-        };
-        calc();
-        interval = setInterval(calc, 1000);
+        const remaining = Math.max(0, sub.timerDuration - elapsed);
+        setSubTimeLeft((prev: number) => (prev !== remaining ? remaining : prev));
+        if (remaining === 0) {
+          onUpdateStatus(sub._id, 'done');
+        }
       }
     } else if (sub.status === 'paused' && sub.timeLeftAtPause !== undefined) {
       setSubTimeLeft(sub.timeLeftAtPause);
@@ -217,8 +210,7 @@ export const SubtaskRow = ({
     } else {
       setSubTimeLeft(sub.timerDirection === 'up' ? 0 : (sub.timerDuration || 0));
     }
-    return () => { if (interval) clearInterval(interval); };
-  }, [sub.status, sub.timerStartTime, sub.timerDuration, sub.timeLeftAtPause, sub.timerDirection, sub._id, onUpdateStatus]);
+  }, [sub.status, sub.timerStartTime, sub.timerDuration, sub.timeLeftAtPause, sub.timerDirection, sub._id, onUpdateStatus, subSharedNow]);
 
 
   const handleSaveEdit = () => {

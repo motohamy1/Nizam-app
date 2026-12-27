@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useMemo, useRef } from 'react';
 import {
   Platform,
   Pressable,
@@ -25,7 +25,9 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { useIsFocused } from 'expo-router';
 import useTheme from '@/hooks/useTheme';
+import { useSharedSecondTick } from '@/hooks/useSharedClock';
 import type { CrewBotKey } from './FreeCrewDock';
 import { MONO_FONT, getSpongyPalette, type SpongyPalette } from './spongyTheme';
 import { polarPoint, type WheelGeometry } from './spongyWheelGeometry';
@@ -37,11 +39,16 @@ import type {
 } from './spongyWheelSlots';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
 interface SpongyWheelChronProps {
   geometry: WheelGeometry;
   slots: WheelChronSlot[];
   railSegments?: WheelRailSegment[];
+  startHour: number;
+  endHour: number;
+  nowHourPos: number | null;
+  targetHourPos: number;
   targetIndex: number;
   spinNonce: number;
   dayReloadKey: string;
@@ -56,8 +63,26 @@ interface SpongyWheelChronProps {
   onCycleActiveTask?: () => void;
 }
 
-const DRAG_PX_PER_SLOT = 52;
-const SNAP_SPRING = { damping: 20, stiffness: 210, mass: 0.9 };
+const DRAG_PX_PER_HOUR = 88;
+const SNAP_SPRING = { damping: 22, stiffness: 210, mass: 0.9 };
+const SUB_TICK_FRACTIONS = [0.25, 0.5, 0.75] as const;
+
+const RAIL_STATES: WheelRailState[] = [
+  'idle',
+  'unlogged',
+  'rest',
+  'drift',
+  'reactive',
+  'focus',
+  'focus_paused',
+  'focus_planned',
+  'focus_live',
+];
+
+const RAIL_LINE_DASH = 1.6;
+const RAIL_LINE_GAP = 6.4;
+const RAIL_LINE_PERIOD = RAIL_LINE_DASH + RAIL_LINE_GAP;
+const RAIL_LINE_DASHARRAY = `${RAIL_LINE_DASH} ${RAIL_LINE_GAP}`;
 
 function accentColorForKey(key: WheelChronSlot['accentKey'], palette: SpongyPalette): string {
   switch (key) {
@@ -119,24 +144,6 @@ function computeEdgeAlpha(
   return Math.max(0, Math.min(1, alpha));
 }
 
-const SUB_TICK_FRACTIONS = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const;
-
-const RAIL_STATES: WheelRailState[] = [
-  'idle',
-  'unlogged',
-  'rest',
-  'drift',
-  'reactive',
-  'focus',
-  'focus_live_preview',
-  'focus_live',
-];
-
-const RAIL_LINE_DASH = 1.6;
-const RAIL_LINE_GAP = 6.4;
-const RAIL_LINE_PERIOD = RAIL_LINE_DASH + RAIL_LINE_GAP;
-const RAIL_LINE_DASHARRAY = `${RAIL_LINE_DASH} ${RAIL_LINE_GAP}`;
-
 function buildRailArcPath(
   cx: number,
   cy: number,
@@ -154,6 +161,36 @@ function buildRailArcPath(
   return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${largeArc} ${sweep} ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
 }
 
+function buildRadialCapPath(
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  deg: number,
+  isArabic: boolean
+): string {
+  'worklet';
+  const p1 = polarPoint(cx, cy, rInner, deg, isArabic);
+  const p2 = polarPoint(cx, cy, rOuter, deg, isArabic);
+  return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} L ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+}
+
+function formatLiveClock(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatHourTickLabel(hour24: number): string {
+  const h = ((hour24 % 24) + 24) % 24;
+  return `${String(h).padStart(2, '0')}:00`;
+}
+
 interface RailVisualSpec {
   fillHex: string;
   baseOpacity: number;
@@ -165,102 +202,311 @@ interface RailVisualSpec {
   hasGlow: boolean;
 }
 
-function railSpecForState(
-  state: WheelRailState,
-  isDarkMode: boolean
-): RailVisualSpec {
+function railSpecForState(state: WheelRailState, isDarkMode: boolean): RailVisualSpec {
   switch (state) {
     case 'focus_live':
       return {
         fillHex: isDarkMode ? '#4ADE80' : '#16A34A',
         baseOpacity: 1,
         lineHex: isDarkMode ? '#0A2414' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.36 : 0.5,
+        lineOpacity: isDarkMode ? 0.34 : 0.45,
         glowHex: '#4ADE80',
-        glowOpacity: isDarkMode ? 0.34 : 0.24,
-        thickness: 30,
+        glowOpacity: isDarkMode ? 0.3 : 0.2,
+        thickness: 24,
         hasGlow: true,
       };
-    case 'focus_live_preview':
+    case 'focus_planned':
       return {
         fillHex: isDarkMode ? '#4ADE80' : '#16A34A',
-        baseOpacity: isDarkMode ? 0.84 : 0.82,
-        lineHex: isDarkMode ? '#0A2414' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.32 : 0.45,
+        baseOpacity: 1,
+        lineHex: isDarkMode ? '#4ADE80' : '#16A34A',
+        lineOpacity: 0.08,
         glowHex: '#4ADE80',
-        glowOpacity: isDarkMode ? 0.24 : 0.18,
-        thickness: 28.5,
-        hasGlow: true,
+        glowOpacity: 0,
+        thickness: 24,
+        hasGlow: false,
+      };
+    case 'focus_paused':
+      return {
+        fillHex: isDarkMode ? '#64748B' : '#94A3B8',
+        baseOpacity: isDarkMode ? 0.62 : 0.56,
+        lineHex: isDarkMode ? '#CBD5E1' : '#FFFFFF',
+        lineOpacity: isDarkMode ? 0.28 : 0.42,
+        glowHex: '#64748B',
+        glowOpacity: 0,
+        thickness: 22,
+        hasGlow: false,
       };
     case 'focus':
       return {
         fillHex: isDarkMode ? '#34D399' : '#16A34A',
-        baseOpacity: 0.94,
+        baseOpacity: 0.92,
         lineHex: isDarkMode ? '#082218' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.34 : 0.46,
+        lineOpacity: isDarkMode ? 0.3 : 0.42,
         glowHex: '#34D399',
-        glowOpacity: isDarkMode ? 0.24 : 0.18,
-        thickness: 25.5,
+        glowOpacity: isDarkMode ? 0.2 : 0.14,
+        thickness: 22,
         hasGlow: true,
       };
     case 'reactive':
       return {
         fillHex: isDarkMode ? '#FBBF24' : '#D97706',
-        baseOpacity: 0.9,
+        baseOpacity: 0.88,
         lineHex: isDarkMode ? '#2D1804' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.34 : 0.44,
+        lineOpacity: isDarkMode ? 0.32 : 0.42,
         glowHex: '#FBBF24',
-        glowOpacity: isDarkMode ? 0.22 : 0.16,
-        thickness: 24,
+        glowOpacity: isDarkMode ? 0.2 : 0.14,
+        thickness: 21,
         hasGlow: true,
       };
     case 'drift':
       return {
         fillHex: isDarkMode ? '#FB7185' : '#E11D48',
-        baseOpacity: 0.94,
+        baseOpacity: 0.86,
         lineHex: isDarkMode ? '#300812' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.34 : 0.46,
+        lineOpacity: isDarkMode ? 0.32 : 0.42,
         glowHex: '#FB7185',
-        glowOpacity: isDarkMode ? 0.24 : 0.18,
-        thickness: 25.5,
+        glowOpacity: isDarkMode ? 0.18 : 0.12,
+        thickness: 21,
         hasGlow: true,
       };
     case 'rest':
       return {
         fillHex: isDarkMode ? '#94A3B8' : '#64748B',
-        baseOpacity: isDarkMode ? 0.48 : 0.4,
+        baseOpacity: isDarkMode ? 0.46 : 0.38,
         lineHex: isDarkMode ? '#E2E8F0' : '#FFFFFF',
-        lineOpacity: isDarkMode ? 0.34 : 0.48,
+        lineOpacity: isDarkMode ? 0.3 : 0.42,
         glowHex: '#94A3B8',
         glowOpacity: 0,
-        thickness: 19.5,
+        thickness: 18,
         hasGlow: false,
       };
     case 'unlogged':
       return {
         fillHex: isDarkMode ? '#FBBF24' : '#D97706',
-        baseOpacity: isDarkMode ? 0.3 : 0.26,
+        baseOpacity: isDarkMode ? 0.24 : 0.22,
         lineHex: isDarkMode ? '#FEF3C7' : '#92400E',
-        lineOpacity: isDarkMode ? 0.36 : 0.36,
+        lineOpacity: isDarkMode ? 0.34 : 0.34,
         glowHex: '#FBBF24',
         glowOpacity: 0,
-        thickness: 18,
+        thickness: 16,
         hasGlow: false,
       };
     case 'idle':
     default:
       return {
         fillHex: isDarkMode ? '#94A3B8' : '#1E1B35',
-        baseOpacity: isDarkMode ? 0.14 : 0.1,
+        baseOpacity: isDarkMode ? 0.12 : 0.08,
         lineHex: isDarkMode ? '#FFFFFF' : '#1E1B35',
-        lineOpacity: isDarkMode ? 0.16 : 0.15,
+        lineOpacity: isDarkMode ? 0.14 : 0.12,
         glowHex: '#94A3B8',
         glowOpacity: 0,
-        thickness: 28.5,
+        thickness: 24,
         hasGlow: false,
       };
   }
 }
+
+const ORBIT_SIZE = 36;
+const ORBIT_RADIUS = 14.5;
+const ORBIT_CIRCUMFERENCE = 2 * Math.PI * ORBIT_RADIUS;
+
+const OrbitalTaskGlyph: React.FC<{
+  slot: WheelChronSlot;
+  todo: any;
+  livePulse: SharedValue<number>;
+  palette: SpongyPalette;
+  isDarkMode: boolean;
+  isArabic: boolean;
+  width: number;
+}> = React.memo(({ slot, todo, livePulse, palette, isDarkMode, isArabic, width }) => {
+  const taskStatus = slot.taskStatus || todo?.status || 'not_started';
+  const isRunning = taskStatus === 'in_progress';
+  const isPaused = taskStatus === 'paused';
+  const isPlanned = !isRunning && !isPaused;
+  const now = useSharedSecondTick(isRunning);
+
+  const dur = typeof todo?.timerDuration === 'number' && todo.timerDuration > 0 ? todo.timerDuration : 0;
+  const isCountDown = dur > 0 && todo?.timerDirection !== 'up';
+
+  let progress = slot.taskTimelineModel?.progress ?? 0;
+  let readout = slot.secondaryTokenText || '';
+
+  if (isRunning && typeof todo?.timerStartTime === 'number') {
+    const elapsed = Math.max(0, now - todo.timerStartTime);
+    if (isCountDown) {
+      progress = Math.max(0, Math.min(1, elapsed / dur));
+      readout = formatLiveClock(Math.max(0, dur - elapsed));
+    } else {
+      progress = 0.35;
+      readout = formatLiveClock(elapsed);
+    }
+  } else if (isPaused && isCountDown) {
+    const left = typeof todo?.timeLeftAtPause === 'number' ? todo.timeLeftAtPause : dur;
+    progress = Math.max(0, Math.min(1, (dur - left) / dur));
+  }
+
+  const greenHex = isDarkMode ? '#4ADE80' : '#16A34A';
+  const slateHex = isDarkMode ? '#94A3B8' : '#64748B';
+  const symbolName = isPaused
+    ? 'pause'
+    : isPlanned
+    ? slot.taskSymbol || 'play-outline'
+    : slot.taskSymbol || 'flash';
+  const iconColor = isPaused
+    ? isDarkMode
+      ? '#CBD5E1'
+      : '#475569'
+    : greenHex;
+
+  const glowStyle = useAnimatedStyle(() => ({
+    opacity: isRunning ? 0.18 + livePulse.value * 0.24 : 0,
+    transform: [{ scale: isRunning ? 0.94 + livePulse.value * 0.18 : 0.9 }],
+  }));
+
+  const statusText = isRunning
+    ? isArabic
+      ? 'نشط'
+      : 'LIVE'
+    : isPaused
+    ? isArabic
+      ? 'متوقف'
+      : 'PAUSED'
+    : isArabic
+    ? 'مخطط'
+    : 'PLANNED';
+
+  const statusColor = isRunning
+    ? greenHex
+    : isPaused
+    ? slateHex
+    : isDarkMode
+    ? '#86EFAC'
+    : '#16A34A';
+
+  const workedDash = Math.max(isRunning ? 0.04 : 0, Math.min(1, progress)) * ORBIT_CIRCUMFERENCE;
+  const pausedSpan = Math.max(0.18, Math.min(0.82, 1 - progress)) * ORBIT_CIRCUMFERENCE;
+  const pausedRotation = -90 + progress * 360;
+
+  return (
+    <View
+      style={[
+        styles.orbitalWrap,
+        { width },
+        isArabic && styles.orbitalWrapRtl,
+      ]}
+    >
+      <View style={styles.orbitalRingBox}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.orbitalHalo,
+            { backgroundColor: greenHex },
+            glowStyle,
+          ]}
+        />
+        <Svg width={ORBIT_SIZE} height={ORBIT_SIZE} viewBox={`0 0 ${ORBIT_SIZE} ${ORBIT_SIZE}`}>
+          {isPlanned ? (
+            <Circle
+              cx={ORBIT_SIZE / 2}
+              cy={ORBIT_SIZE / 2}
+              r={ORBIT_RADIUS}
+              fill={greenHex}
+              fillOpacity={0.07}
+              stroke={greenHex}
+              strokeWidth={2}
+              strokeDasharray="4 3"
+            />
+          ) : (
+            <>
+              <Circle
+                cx={ORBIT_SIZE / 2}
+                cy={ORBIT_SIZE / 2}
+                r={ORBIT_RADIUS}
+                fill={isDarkMode ? 'rgba(18,22,28,0.82)' : 'rgba(255,255,255,0.92)'}
+                stroke={isPaused ? slateHex : greenHex}
+                strokeOpacity={0.22}
+                strokeWidth={2.5}
+              />
+              {workedDash > 0.5 && (
+                <Circle
+                  cx={ORBIT_SIZE / 2}
+                  cy={ORBIT_SIZE / 2}
+                  r={ORBIT_RADIUS}
+                  fill="none"
+                  stroke={greenHex}
+                  strokeWidth={2.8}
+                  strokeDasharray={`${ORBIT_CIRCUMFERENCE}`}
+                  strokeDashoffset={ORBIT_CIRCUMFERENCE - workedDash}
+                  strokeLinecap="butt"
+                  transform={`rotate(-90 ${ORBIT_SIZE / 2} ${ORBIT_SIZE / 2})`}
+                />
+              )}
+              {isPaused && (
+                <Circle
+                  cx={ORBIT_SIZE / 2}
+                  cy={ORBIT_SIZE / 2}
+                  r={ORBIT_RADIUS}
+                  fill="none"
+                  stroke={slateHex}
+                  strokeWidth={2.6}
+                  strokeDasharray={`${pausedSpan} ${ORBIT_CIRCUMFERENCE}`}
+                  strokeLinecap="butt"
+                  transform={`rotate(${pausedRotation} ${ORBIT_SIZE / 2} ${ORBIT_SIZE / 2})`}
+                />
+              )}
+            </>
+          )}
+        </Svg>
+        <View style={styles.orbitalIconCenter} pointerEvents="none">
+          <Ionicons name={symbolName as any} size={13} color={iconColor} />
+        </View>
+        {isRunning && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.orbitalLiveDot,
+              { backgroundColor: greenHex, borderColor: palette.ground },
+            ]}
+          />
+        )}
+      </View>
+
+      <View
+        style={[
+          styles.orbitalTextCol,
+          isArabic ? { alignItems: 'flex-end' } : { alignItems: 'flex-start' },
+        ]}
+      >
+        <Text
+          style={[
+            styles.orbitalTitle,
+            { color: palette.ink, textAlign: isArabic ? 'right' : 'left' },
+          ]}
+          numberOfLines={1}
+        >
+          {slot.primaryTokenText}
+        </Text>
+        <View style={[styles.orbitalMetaRow, isArabic && styles.orbitalWrapRtl]}>
+          <Text style={[styles.orbitalStatus, { color: statusColor }]} numberOfLines={1}>
+            {statusText}
+          </Text>
+          {readout ? (
+            <Text style={[styles.orbitalReadout, { color: palette.inkMuted }]} numberOfLines={1}>
+              {`· ${readout}`}
+            </Text>
+          ) : null}
+          {slot.expectedEndLabel ? (
+            <Text style={[styles.orbitalEta, { color: palette.inkMuted }]} numberOfLines={1}>
+              {isArabic ? `← ${slot.expectedEndLabel}` : `→ ${slot.expectedEndLabel}`}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+});
+OrbitalTaskGlyph.displayName = 'OrbitalTaskGlyph';
 
 interface ContinuousBaseRailProps {
   position: SharedValue<number>;
@@ -273,16 +519,8 @@ interface ContinuousBaseRailProps {
 
 const ContinuousBaseRail: React.FC<ContinuousBaseRailProps> = React.memo(
   ({ position, radialPulse, geometry, spec, barGradId, lineGradId }) => {
-    const {
-      cx,
-      cy,
-      rProgressRail,
-      focalDeg,
-      stepDeg,
-      minVisibleDeg,
-      maxVisibleDeg,
-      isArabic,
-    } = geometry;
+    const { cx, cy, rProgressRail, focalDeg, stepDeg, minVisibleDeg, maxVisibleDeg, isArabic } =
+      geometry;
 
     const barProps = useAnimatedProps(() => {
       const r = rProgressRail + radialPulse.value;
@@ -293,9 +531,9 @@ const ContinuousBaseRail: React.FC<ContinuousBaseRailProps> = React.memo(
 
     const lineProps = useAnimatedProps(() => {
       const r = rProgressRail + radialPulse.value;
-      const slotArcPx = ((stepDeg * Math.PI) / 180) * r;
-      const startSlotPos = position.value - (maxVisibleDeg - focalDeg) / stepDeg;
-      const rawOffset = (startSlotPos * slotArcPx) % RAIL_LINE_PERIOD;
+      const hourArcPx = ((stepDeg * Math.PI) / 180) * r;
+      const startHourPos = position.value - (maxVisibleDeg - focalDeg) / stepDeg;
+      const rawOffset = (startHourPos * hourArcPx) % RAIL_LINE_PERIOD;
       const dashOffset = rawOffset < 0 ? rawOffset + RAIL_LINE_PERIOD : rawOffset;
       return {
         d: buildRailArcPath(cx, cy, r, maxVisibleDeg, minVisibleDeg, isArabic),
@@ -303,12 +541,9 @@ const ContinuousBaseRail: React.FC<ContinuousBaseRailProps> = React.memo(
       };
     });
 
-    const railScale = Math.min(
-      1.08,
-      Math.max(0.82, Math.min(geometry.width, 520) / 390)
-    );
+    const railScale = Math.min(1.08, Math.max(0.82, Math.min(geometry.width, 520) / 390));
     const barWidth = spec.thickness * railScale;
-    const lineWidth = Math.max(8, barWidth * 0.54);
+    const lineWidth = Math.max(7, barWidth * 0.52);
 
     return (
       <>
@@ -333,7 +568,6 @@ const ContinuousBaseRail: React.FC<ContinuousBaseRailProps> = React.memo(
     );
   }
 );
-
 ContinuousBaseRail.displayName = 'ContinuousBaseRail';
 
 interface ContinuousRailSegmentProps {
@@ -362,36 +596,37 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
     glowGradId,
     dimFactor,
   }) => {
-    const {
-      cx,
-      cy,
-      rProgressRail,
-      focalDeg,
-      stepDeg,
-      minVisibleDeg,
-      maxVisibleDeg,
-      isArabic,
-    } = geometry;
+    const { cx, cy, rProgressRail, focalDeg, stepDeg, minVisibleDeg, maxVisibleDeg, isArabic } =
+      geometry;
 
-    const isLive =
-      segment.state === 'focus_live' || segment.state === 'focus_live_preview';
-    const railScale = Math.min(
-      1.08,
-      Math.max(0.82, Math.min(geometry.width, 520) / 390)
-    );
-    const barWidth = spec.thickness * railScale;
-    const lineWidth = Math.max(8, barWidth * 0.54);
+    const isLive = segment.state === 'focus_live';
+    const isHollowPlanned = segment.state === 'focus_planned';
+    const isPausedGap = segment.state === 'focus_paused';
+
+    const railScale = Math.min(1.08, Math.max(0.82, Math.min(geometry.width, 520) / 390));
+    const isDual = segment.laneCount >= 2;
+    const laneW = 10.5 * railScale;
+    const laneGap = 4 * railScale;
+    const laneOffset = isDual
+      ? segment.lane === 0
+        ? -(laneW / 2 + laneGap / 2)
+        : laneW / 2 + laneGap / 2
+      : 0;
+    const barWidth = isDual ? laneW : spec.thickness * railScale;
+    const lineWidth = Math.max(4, barWidth * 0.5);
+    const borderStroke = isDual ? 1.5 : 1.9;
+    const halfSpan = barWidth / 2 - borderStroke / 2;
 
     const glowProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startSlotPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endSlotPos - position.value) * stepDeg;
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
       const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
       const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
       if (clampedStartDeg - clampedEndDeg <= 0.02) {
         return { d: 'M 0 0', strokeOpacity: 0 };
       }
-      const r = rProgressRail + radialPulse.value;
-      const pulseBoost = isLive ? livePulse.value * 0.18 : 0;
+      const r = rProgressRail + laneOffset + radialPulse.value;
+      const pulseBoost = isLive ? livePulse.value * 0.16 : 0;
       return {
         d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
         strokeOpacity: Math.min(1, (spec.glowOpacity + pulseBoost) * dimFactor),
@@ -399,15 +634,21 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
     });
 
     const barProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startSlotPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endSlotPos - position.value) * stepDeg;
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
       const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
       const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
       if (clampedStartDeg - clampedEndDeg <= 0.02) {
         return { d: 'M 0 0', strokeOpacity: 0 };
       }
-      const r = rProgressRail + radialPulse.value;
-      const pulseBoost = isLive ? livePulse.value * 0.12 : 0;
+      const r = rProgressRail + laneOffset + radialPulse.value;
+      if (isHollowPlanned) {
+        return {
+          d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
+          strokeOpacity: 0.07 * dimFactor,
+        };
+      }
+      const pulseBoost = isLive ? livePulse.value * 0.1 : 0;
       return {
         d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
         strokeOpacity: Math.min(1, (spec.baseOpacity + pulseBoost) * dimFactor),
@@ -415,18 +656,17 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
     });
 
     const lineProps = useAnimatedProps(() => {
-      const startDegRaw = focalDeg - (segment.startSlotPos - position.value) * stepDeg;
-      const endDegRaw = focalDeg - (segment.endSlotPos - position.value) * stepDeg;
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
       const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
       const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
       if (clampedStartDeg - clampedEndDeg <= 0.02) {
         return { d: 'M 0 0', strokeOpacity: 0, strokeDashoffset: 0 };
       }
-      const r = rProgressRail + radialPulse.value;
-      const slotArcPx = ((stepDeg * Math.PI) / 180) * r;
-      const clampedStartSlotPos =
-        position.value - (clampedStartDeg - focalDeg) / stepDeg;
-      const rawOffset = (clampedStartSlotPos * slotArcPx) % RAIL_LINE_PERIOD;
+      const r = rProgressRail + laneOffset + radialPulse.value;
+      const hourArcPx = ((stepDeg * Math.PI) / 180) * r;
+      const clampedStartHourPos = position.value - (clampedStartDeg - focalDeg) / stepDeg;
+      const rawOffset = (clampedStartHourPos * hourArcPx) % RAIL_LINE_PERIOD;
       const dashOffset = rawOffset < 0 ? rawOffset + RAIL_LINE_PERIOD : rawOffset;
       return {
         d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
@@ -435,15 +675,69 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
       };
     });
 
+    // Dedicated hollow-capsule borders (outer + inner arc + start/end caps)
+    const outerEdgeProps = useAnimatedProps(() => {
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
+      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
+      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
+      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
+        return { d: 'M 0 0', strokeOpacity: 0 };
+      }
+      const r = rProgressRail + laneOffset + halfSpan + radialPulse.value;
+      return {
+        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
+        strokeOpacity: 0.92 * dimFactor,
+      };
+    });
+
+    const innerEdgeProps = useAnimatedProps(() => {
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
+      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
+      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
+      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
+        return { d: 'M 0 0', strokeOpacity: 0 };
+      }
+      const r = rProgressRail + laneOffset - halfSpan + radialPulse.value;
+      return {
+        d: buildRailArcPath(cx, cy, r, clampedStartDeg, clampedEndDeg, isArabic),
+        strokeOpacity: 0.92 * dimFactor,
+      };
+    });
+
+    const capsProps = useAnimatedProps(() => {
+      const startDegRaw = focalDeg - (segment.startHourPos - position.value) * stepDeg;
+      const endDegRaw = focalDeg - (segment.endHourPos - position.value) * stepDeg;
+      const clampedStartDeg = Math.min(maxVisibleDeg, startDegRaw);
+      const clampedEndDeg = Math.max(minVisibleDeg, endDegRaw);
+      if (!isHollowPlanned || clampedStartDeg - clampedEndDeg <= 0.02) {
+        return { d: 'M 0 0', strokeOpacity: 0 };
+      }
+      const rIn = rProgressRail + laneOffset - halfSpan + radialPulse.value;
+      const rOut = rProgressRail + laneOffset + halfSpan + radialPulse.value;
+      let path = '';
+      if (startDegRaw <= maxVisibleDeg && startDegRaw >= minVisibleDeg) {
+        path += buildRadialCapPath(cx, cy, rIn, rOut, startDegRaw, isArabic);
+      }
+      if (endDegRaw <= maxVisibleDeg && endDegRaw >= minVisibleDeg) {
+        path += (path ? ' ' : '') + buildRadialCapPath(cx, cy, rIn, rOut, endDegRaw, isArabic);
+      }
+      return {
+        d: path || 'M 0 0',
+        strokeOpacity: path ? 0.92 * dimFactor : 0,
+      };
+    });
+
     return (
       <>
-        {spec.hasGlow && (
+        {spec.hasGlow && !isHollowPlanned && !isPausedGap && (
           <AnimatedPath
             animatedProps={glowProps}
             fill="none"
             stroke={`url(#${glowGradId})`}
-            strokeWidth={barWidth + 8}
-            strokeLinecap="round"
+            strokeWidth={barWidth + (isDual ? 4 : 7)}
+            strokeLinecap="butt"
           />
         )}
         <AnimatedPath
@@ -451,53 +745,62 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
           fill="none"
           stroke={`url(#${barGradId})`}
           strokeWidth={barWidth}
-          strokeLinecap="round"
-        />
-        <AnimatedPath
-          animatedProps={lineProps}
-          fill="none"
-          stroke={`url(#${lineGradId})`}
-          strokeWidth={lineWidth}
           strokeLinecap="butt"
-          strokeDasharray={RAIL_LINE_DASHARRAY}
         />
+        {isHollowPlanned ? (
+          <>
+            <AnimatedPath
+              animatedProps={outerEdgeProps}
+              fill="none"
+              stroke={`url(#${barGradId})`}
+              strokeWidth={borderStroke}
+              strokeLinecap="butt"
+            />
+            <AnimatedPath
+              animatedProps={innerEdgeProps}
+              fill="none"
+              stroke={`url(#${barGradId})`}
+              strokeWidth={borderStroke}
+              strokeLinecap="butt"
+            />
+            <AnimatedPath
+              animatedProps={capsProps}
+              fill="none"
+              stroke={`url(#${barGradId})`}
+              strokeWidth={borderStroke}
+              strokeLinecap="butt"
+            />
+          </>
+        ) : (
+          <AnimatedPath
+            animatedProps={lineProps}
+            fill="none"
+            stroke={`url(#${lineGradId})`}
+            strokeWidth={lineWidth}
+            strokeLinecap="butt"
+            strokeDasharray={RAIL_LINE_DASHARRAY}
+          />
+        )}
       </>
     );
   }
 );
-
 ContinuousRailSegment.displayName = 'ContinuousRailSegment';
 
-interface OuterActionBeadProps {
-  index: number;
-  markers: WheelActionMarker[];
+interface NowPlayheadProps {
+  nowHourPos: number;
   position: SharedValue<number>;
   radialPulse: SharedValue<number>;
   geometry: WheelGeometry;
-  palette: SpongyPalette;
-  isDarkMode: boolean;
-  dimFactor: number;
-  onPress: () => void;
+  color: string;
 }
 
-const OuterActionBead: React.FC<OuterActionBeadProps> = React.memo(
-  ({
-    index,
-    markers,
-    position,
-    radialPulse,
-    geometry,
-    palette,
-    isDarkMode,
-    dimFactor,
-    onPress,
-  }) => {
-    const primary = markers[markers.length - 1];
-    const extraCount = markers.length - 1;
-    const accent = accentColorForKey(primary.accentKey, palette);
+const NowPlayhead: React.FC<NowPlayheadProps> = React.memo(
+  ({ nowHourPos, position, radialPulse, geometry, color }) => {
     const {
       cx,
       cy,
+      rTicks,
       rProgressRail,
       focalDeg,
       stepDeg,
@@ -508,8 +811,99 @@ const OuterActionBead: React.FC<OuterActionBeadProps> = React.memo(
       isArabic,
     } = geometry;
 
-    const beadStyle = useAnimatedStyle(() => {
-      const d = index - position.value;
+    const lineProps = useAnimatedProps(() => {
+      const deg = focalDeg - (nowHourPos - position.value) * stepDeg;
+      const alpha = computeEdgeAlpha(
+        deg,
+        minVisibleDeg,
+        fadeStartLowDeg,
+        fadeStartHighDeg,
+        maxVisibleDeg
+      );
+      if (alpha <= 0.01) return { d: 'M 0 0', strokeOpacity: 0 };
+      const p1 = polarPoint(cx, cy, rTicks - 6 + radialPulse.value, deg, isArabic);
+      const p2 = polarPoint(cx, cy, rProgressRail + 18 + radialPulse.value, deg, isArabic);
+      return {
+        d: `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} L ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+        strokeOpacity: alpha,
+      };
+    });
+
+    const dotProps = useAnimatedProps(() => {
+      const deg = focalDeg - (nowHourPos - position.value) * stepDeg;
+      const alpha = computeEdgeAlpha(
+        deg,
+        minVisibleDeg,
+        fadeStartLowDeg,
+        fadeStartHighDeg,
+        maxVisibleDeg
+      );
+      const p = polarPoint(cx, cy, rProgressRail + 18 + radialPulse.value, deg, isArabic);
+      return {
+        cx: p.x,
+        cy: p.y,
+        opacity: alpha,
+      };
+    });
+
+    return (
+      <>
+        <AnimatedPath
+          animatedProps={lineProps}
+          fill="none"
+          stroke={color}
+          strokeWidth={2.2}
+          strokeLinecap="round"
+        />
+        <AnimatedCircle animatedProps={dotProps} r={4} fill={color} />
+      </>
+    );
+  }
+);
+NowPlayhead.displayName = 'NowPlayhead';
+
+interface HourTickMarkProps {
+  hourPos: number;
+  hourLabel: string;
+  isNowHour: boolean;
+  position: SharedValue<number>;
+  radialPulse: SharedValue<number>;
+  geometry: WheelGeometry;
+  majorColor: string;
+  minorColor: string;
+  labelColor: string;
+  drawSubTicks: boolean;
+}
+
+const HourTickMark: React.FC<HourTickMarkProps> = React.memo(
+  ({
+    hourPos,
+    hourLabel,
+    isNowHour,
+    position,
+    radialPulse,
+    geometry,
+    majorColor,
+    minorColor,
+    labelColor,
+    drawSubTicks,
+  }) => {
+    const {
+      cx,
+      cy,
+      rTicks,
+      rLabels,
+      focalDeg,
+      stepDeg,
+      minVisibleDeg,
+      maxVisibleDeg,
+      fadeStartLowDeg,
+      fadeStartHighDeg,
+      isArabic,
+    } = geometry;
+
+    const tickStyle = useAnimatedStyle(() => {
+      const d = hourPos - position.value;
       const deg = focalDeg - d * stepDeg;
       const edgeAlpha = computeEdgeAlpha(
         deg,
@@ -518,71 +912,89 @@ const OuterActionBead: React.FC<OuterActionBeadProps> = React.memo(
         fadeStartHighDeg,
         maxVisibleDeg
       );
-      const dist = Math.abs(d);
-      const focus = Math.max(0, 1 - dist * 0.55);
-      const p = polarPoint(cx, cy, rProgressRail + radialPulse.value, deg, isArabic);
+      const len = 18;
+      const p = polarPoint(cx, cy, rTicks - len / 2 + radialPulse.value, deg, isArabic);
+      const rot = isArabic ? -deg : deg;
       return {
-        opacity: edgeAlpha * Math.max(0.28, focus) * dimFactor,
+        opacity: edgeAlpha * (isNowHour ? 0.92 : 0.62),
         transform: [
-          { translateX: p.x - 13 },
-          { translateY: p.y - 13 },
-          { scale: 0.84 + focus * 0.2 },
+          { translateX: p.x - len / 2 },
+          { translateY: p.y - 0.95 },
+          { rotate: `${rot}deg` },
+        ],
+      };
+    });
+
+    const labelStyle = useAnimatedStyle(() => {
+      const d = hourPos - position.value;
+      const deg = focalDeg - d * stepDeg;
+      const edgeAlpha = computeEdgeAlpha(
+        deg,
+        minVisibleDeg,
+        fadeStartLowDeg,
+        fadeStartHighDeg,
+        maxVisibleDeg
+      );
+      const p = polarPoint(cx, cy, rLabels + radialPulse.value, deg, isArabic);
+      const rot = isArabic ? -deg : deg;
+      return {
+        opacity: edgeAlpha * (isNowHour ? 0.85 : 0.68),
+        transform: [
+          { translateX: p.x - 24 },
+          { translateY: p.y - 9 },
+          { rotate: `${rot}deg` },
         ],
       };
     });
 
     return (
-      <Animated.View style={[styles.actionBeadWrap, beadStyle]}>
-        <Pressable
-          onPress={onPress}
-          hitSlop={10}
+      <>
+        <Animated.View
+          pointerEvents="none"
           style={[
-            styles.actionBead,
-            {
-              backgroundColor: isDarkMode ? '#141621' : '#FFFFFF',
-              borderColor: accent,
-              shadowColor: accent,
-            },
+            styles.majorTick,
+            { backgroundColor: majorColor, width: 18, height: 1.9 },
+            tickStyle,
           ]}
-        >
-          <Ionicons name={primary.icon as any} size={12} color={accent} />
-          {extraCount > 0 && (
-            <View
-              style={[
-                styles.actionCountBadge,
-                { backgroundColor: accent, borderColor: palette.ground },
-              ]}
-            >
-              <Text style={[styles.actionCountText, { color: palette.onLime }]}>
-                +{extraCount}
-              </Text>
-            </View>
-          )}
-        </Pressable>
-      </Animated.View>
+        />
+        {drawSubTicks &&
+          SUB_TICK_FRACTIONS.map((fraction) => (
+            <CrownSubTick
+              key={fraction}
+              hourPos={hourPos + fraction}
+              fraction={fraction}
+              position={position}
+              radialPulse={radialPulse}
+              geometry={geometry}
+              color={minorColor}
+            />
+          ))}
+        <Animated.View pointerEvents="none" style={[styles.hourLabelWrap, labelStyle]}>
+          <Text numberOfLines={1} style={[styles.radialLabel, { color: labelColor }]}>
+            {hourLabel}
+          </Text>
+        </Animated.View>
+      </>
     );
   }
 );
-
-OuterActionBead.displayName = 'OuterActionBead';
+HourTickMark.displayName = 'HourTickMark';
 
 interface CrownSubTickProps {
-  index: number;
+  hourPos: number;
   fraction: number;
   position: SharedValue<number>;
   radialPulse: SharedValue<number>;
   geometry: WheelGeometry;
   color: string;
-  dimFactor: number;
 }
 
 const CrownSubTick: React.FC<CrownSubTickProps> = React.memo(
-  ({ index, fraction, position, radialPulse, geometry, color, dimFactor }) => {
+  ({ hourPos, fraction, position, radialPulse, geometry, color }) => {
     const isMid = fraction === 0.5;
-    const isQuarter = fraction === 0.25 || fraction === 0.75;
-    const length = isMid ? 16 : isQuarter ? 12 : 9;
-    const thickness = isMid ? 1.3 : 1.05;
-    const baseOpacity = isMid ? 0.52 : isQuarter ? 0.36 : 0.26;
+    const length = isMid ? 12 : 8;
+    const thickness = isMid ? 1.25 : 1;
+    const baseOpacity = isMid ? 0.45 : 0.3;
     const {
       cx,
       cy,
@@ -597,7 +1009,7 @@ const CrownSubTick: React.FC<CrownSubTickProps> = React.memo(
     } = geometry;
 
     const animStyle = useAnimatedStyle(() => {
-      const d = index + fraction - position.value;
+      const d = hourPos - position.value;
       const deg = focalDeg - d * stepDeg;
       const edgeAlpha = computeEdgeAlpha(
         deg,
@@ -609,7 +1021,7 @@ const CrownSubTick: React.FC<CrownSubTickProps> = React.memo(
       const p = polarPoint(cx, cy, rTicks - length / 2 + radialPulse.value, deg, isArabic);
       const rot = isArabic ? -deg : deg;
       return {
-        opacity: edgeAlpha * baseOpacity * dimFactor,
+        opacity: edgeAlpha * baseOpacity,
         transform: [
           { translateX: p.x - length / 2 },
           { translateY: p.y - thickness / 2 },
@@ -637,23 +1049,39 @@ const CrownSubTick: React.FC<CrownSubTickProps> = React.memo(
     );
   }
 );
-
 CrownSubTick.displayName = 'CrownSubTick';
 
-interface CrownMajorTickProps {
-  index: number;
+interface OuterActionBeadProps {
+  hourPos: number;
+  markers: WheelActionMarker[];
   position: SharedValue<number>;
   radialPulse: SharedValue<number>;
   geometry: WheelGeometry;
-  color: string;
+  palette: SpongyPalette;
+  isDarkMode: boolean;
+  dimFactor: number;
+  onPress: () => void;
 }
 
-const CrownMajorTick: React.FC<CrownMajorTickProps> = React.memo(
-  ({ index, position, radialPulse, geometry, color }) => {
+const OuterActionBead: React.FC<OuterActionBeadProps> = React.memo(
+  ({
+    hourPos,
+    markers,
+    position,
+    radialPulse,
+    geometry,
+    palette,
+    isDarkMode,
+    dimFactor,
+    onPress,
+  }) => {
+    const primary = markers[markers.length - 1];
+    const extraCount = markers.length - 1;
+    const accent = accentColorForKey(primary.accentKey, palette);
     const {
       cx,
       cy,
-      rTicks,
+      rActionOrbit,
       focalDeg,
       stepDeg,
       minVisibleDeg,
@@ -663,8 +1091,8 @@ const CrownMajorTick: React.FC<CrownMajorTickProps> = React.memo(
       isArabic,
     } = geometry;
 
-    const animStyle = useAnimatedStyle(() => {
-      const d = index - position.value;
+    const beadStyle = useAnimatedStyle(() => {
+      const d = hourPos - position.value;
       const deg = focalDeg - d * stepDeg;
       const edgeAlpha = computeEdgeAlpha(
         deg,
@@ -673,51 +1101,56 @@ const CrownMajorTick: React.FC<CrownMajorTickProps> = React.memo(
         fadeStartHighDeg,
         maxVisibleDeg
       );
-      const len = 20;
-      const p = polarPoint(cx, cy, rTicks - len / 2 + radialPulse.value, deg, isArabic);
-      const rot = isArabic ? -deg : deg;
+      const p = polarPoint(cx, cy, rActionOrbit + radialPulse.value, deg, isArabic);
       return {
-        opacity: edgeAlpha * 0.42,
-        transform: [
-          { translateX: p.x - len / 2 },
-          { translateY: p.y - 0.85 },
-          { rotate: `${rot}deg` },
-        ],
+        opacity: edgeAlpha * 0.92 * dimFactor,
+        transform: [{ translateX: p.x - 10 }, { translateY: p.y - 10 }],
       };
     });
 
     return (
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          {
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: 20,
-            height: 1.7,
-            borderRadius: 1,
-            backgroundColor: color,
-          },
-          animStyle,
-        ]}
-      />
+      <Animated.View style={[styles.actionBeadWrap, beadStyle]}>
+        <Pressable
+          onPress={onPress}
+          hitSlop={8}
+          style={[
+            styles.actionBead,
+            {
+              backgroundColor: isDarkMode ? '#141621' : '#FFFFFF',
+              borderColor: accent,
+              shadowColor: accent,
+            },
+          ]}
+        >
+          <Ionicons name={primary.icon as any} size={10} color={accent} />
+          {extraCount > 0 && (
+            <View
+              style={[
+                styles.actionCountBadge,
+                { backgroundColor: accent, borderColor: palette.ground },
+              ]}
+            >
+              <Text style={[styles.actionCountText, { color: palette.onLime }]}>
+                +{extraCount}
+              </Text>
+            </View>
+          )}
+        </Pressable>
+      </Animated.View>
     );
   }
 );
-
-CrownMajorTick.displayName = 'CrownMajorTick';
+OuterActionBead.displayName = 'OuterActionBead';
 
 interface WheelSlotNodeProps {
   slot: WheelChronSlot;
-  index: number;
   position: SharedValue<number>;
   radialPulse: SharedValue<number>;
+  livePulse: SharedValue<number>;
   geometry: WheelGeometry;
   palette: SpongyPalette;
   isDarkMode: boolean;
   isDimmed: boolean;
-  isLast: boolean;
   onPress: () => void;
   onRunTask?: (todo: any) => void;
   onPauseTask?: (todo: any) => void;
@@ -728,25 +1161,21 @@ interface WheelSlotNodeProps {
 const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
   ({
     slot,
-    index,
     position,
     radialPulse,
+    livePulse,
     geometry,
     palette,
     isDarkMode,
     isDimmed,
-    isLast,
     onPress,
     onRunTask,
     onPauseTask,
-    onCompleteTask,
-    onCycleActiveTask,
   }) => {
     const {
       cx,
       cy,
       rTicks,
-      rLabels,
       rTokens,
       focalDeg,
       stepDeg,
@@ -760,16 +1189,18 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
     const accent = accentColorForKey(slot.accentKey, palette);
     const accentInk = accentInkForKey(slot.accentKey, palette);
     const dimFactor = isDimmed ? 0.2 : 1;
-    const isMajorHighlight = slot.isNow || slot.kind === 'morning_gap' || slot.isFresh;
-    const isRichTaskCard =
+    const isOrbitalTask =
       slot.tokenVariant === 'planned_pill' ||
       (slot.tokenVariant === 'live_timer' &&
         Boolean(slot.runningTodo || (slot.todo && slot.taskStatus === 'paused')));
-    const taskCardW = Math.min(186, Math.max(154, Math.round(geometry.width * 0.46)));
-    const taskCardH = 68;
+    const orbitalW = Math.min(184, Math.max(146, Math.round(geometry.width * 0.44)));
+    const orbitalH = 44;
+    const trueHourPos = slot.hourPos;
+    const cardHourPos = slot.displayHourPos;
 
-    const tickStyle = useAnimatedStyle(() => {
-      const d = index - position.value;
+    // Anchor pin on the exact real-time tick for non-free items
+    const pinStyle = useAnimatedStyle(() => {
+      const d = trueHourPos - position.value;
       const deg = focalDeg - d * stepDeg;
       const edgeAlpha = computeEdgeAlpha(
         deg,
@@ -778,49 +1209,15 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         fadeStartHighDeg,
         maxVisibleDeg
       );
-      const dist = Math.abs(d);
-      const focusBoost = Math.max(0, 1 - dist * 1.35);
-      const len = 20 + focusBoost * 4;
-      const p = polarPoint(cx, cy, rTicks - len / 2 + radialPulse.value, deg, isArabic);
-      const rot = isArabic ? -deg : deg;
+      const p = polarPoint(cx, cy, rTicks - 4 + radialPulse.value, deg, isArabic);
       return {
-        opacity: edgeAlpha * (0.42 + focusBoost * 0.58) * dimFactor,
-        width: len,
-        transform: [
-          { translateX: p.x - len / 2 },
-          { translateY: p.y - 1.1 },
-          { rotate: `${rot}deg` },
-        ],
-      };
-    });
-
-    const labelStyle = useAnimatedStyle(() => {
-      const d = index - position.value;
-      const deg = focalDeg - d * stepDeg;
-      const edgeAlpha = computeEdgeAlpha(
-        deg,
-        minVisibleDeg,
-        fadeStartLowDeg,
-        fadeStartHighDeg,
-        maxVisibleDeg
-      );
-      const dist = Math.abs(d);
-      const focus = Math.max(0, 1 - dist * 0.48);
-      const p = polarPoint(cx, cy, rLabels + radialPulse.value, deg, isArabic);
-      const rot = isArabic ? -deg : deg;
-      return {
-        opacity: edgeAlpha * Math.max(0.14, focus) * dimFactor,
-        transform: [
-          { translateX: p.x - 26 },
-          { translateY: p.y - 10 },
-          { rotate: `${rot}deg` },
-          { scale: 0.9 + Math.max(0, 1 - dist) * 0.14 },
-        ],
+        opacity: edgeAlpha * dimFactor,
+        transform: [{ translateX: p.x - 3.5 }, { translateY: p.y - 3.5 }],
       };
     });
 
     const tokenStyle = useAnimatedStyle(() => {
-      const d = index - position.value;
+      const d = cardHourPos - position.value;
       const deg = focalDeg - d * stepDeg;
       const edgeAlpha = computeEdgeAlpha(
         deg,
@@ -830,63 +1227,41 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         maxVisibleDeg
       );
       const dist = Math.abs(d);
-      const focus = Math.max(0, 1 - dist * 0.44);
+      const focus = Math.max(0, 1 - dist * 0.34);
       const p = polarPoint(cx, cy, rTokens + radialPulse.value, deg, isArabic);
       const rot = isArabic ? -deg : deg;
       return {
-        opacity: edgeAlpha * Math.max(0.12, focus) * dimFactor,
-        transform: isRichTaskCard
+        opacity: edgeAlpha * Math.max(0.24, focus) * dimFactor,
+        transform: isOrbitalTask
           ? [
-              { translateX: isArabic ? p.x - (taskCardW - 24) : p.x - 24 },
-              { translateY: p.y - taskCardH / 2 },
+              { translateX: isArabic ? p.x - (orbitalW - 18) : p.x - 18 },
+              { translateY: p.y - orbitalH / 2 },
               { rotate: `${rot}deg` },
-              { scale: 0.9 + Math.max(0, 1 - dist * 0.7) * 0.1 },
+              { scale: 0.92 + Math.max(0, 1 - dist * 0.45) * 0.08 },
             ]
           : [
               { translateX: p.x - 59 },
-              { translateY: p.y - 24 },
+              { translateY: p.y - 22 },
               { rotate: `${rot}deg` },
-              { scale: 0.84 + Math.max(0, 1 - dist * 0.7) * 0.2 },
+              { scale: 0.88 + Math.max(0, 1 - dist * 0.5) * 0.12 },
             ],
       };
     });
 
     const renderToken = () => {
-      if (slot.tokenVariant === 'quiet_hour') {
-        return (
-          <View
-            style={[
-              styles.quietDot,
-              {
-                backgroundColor: isDarkMode
-                  ? 'rgba(255,255,255,0.16)'
-                  : 'rgba(30,27,53,0.16)',
-              },
-            ]}
-          />
-        );
-      }
-
       if (slot.tokenVariant === 'unlogged_pill') {
         return (
           <View
             style={[
               styles.unloggedPill,
               {
-                borderColor: isDarkMode
-                  ? 'rgba(251,191,36,0.38)'
-                  : 'rgba(217,119,6,0.38)',
-                backgroundColor: isDarkMode
-                  ? 'rgba(251,191,36,0.08)'
-                  : 'rgba(217,119,6,0.08)',
+                borderColor: isDarkMode ? 'rgba(251,191,36,0.38)' : 'rgba(217,119,6,0.38)',
+                backgroundColor: isDarkMode ? 'rgba(251,191,36,0.08)' : 'rgba(217,119,6,0.08)',
               },
             ]}
           >
             <Text
-              style={[
-                styles.unloggedText,
-                { color: isDarkMode ? '#FBBF24' : '#B45309' },
-              ]}
+              style={[styles.unloggedText, { color: isDarkMode ? '#FBBF24' : '#B45309' }]}
               numberOfLines={1}
             >
               {slot.primaryTokenText}
@@ -896,28 +1271,39 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
       }
 
       if (slot.tokenVariant === 'activity_chip') {
+        const isFuzzyChip = Boolean(slot.log?.isFuzzyDuration);
         return (
           <View
             style={[
               styles.activityChip,
               {
-                backgroundColor: isDarkMode
-                  ? 'rgba(24,25,34,0.92)'
-                  : 'rgba(255,255,255,0.95)',
-                borderColor: accent,
+                backgroundColor: isDarkMode ? 'rgba(24,25,34,0.88)' : 'rgba(255,255,255,0.94)',
+                borderColor: isFuzzyChip ? palette.border : accent,
+                borderStyle: isFuzzyChip ? 'dashed' : 'solid',
               },
             ]}
           >
-            <View style={[styles.activityDot, { backgroundColor: accent }]} />
+            <View
+              style={[
+                styles.activityDot,
+                { backgroundColor: isFuzzyChip ? palette.inkMuted : accent },
+              ]}
+            />
             <Text
-              style={[styles.activityTitle, { color: palette.ink }]}
+              style={[
+                styles.activityTitle,
+                { color: isFuzzyChip ? palette.inkMuted : palette.ink },
+              ]}
               numberOfLines={1}
             >
               {slot.primaryTokenText}
             </Text>
             {slot.secondaryTokenText ? (
               <Text
-                style={[styles.activityDur, { color: accent }]}
+                style={[
+                  styles.activityDur,
+                  { color: isFuzzyChip ? palette.inkMuted : accent },
+                ]}
                 numberOfLines={1}
               >
                 {slot.secondaryTokenText}
@@ -966,10 +1352,7 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
           <View
             style={[
               styles.gapPill,
-              {
-                borderColor: palette.rose,
-                backgroundColor: palette.roseTint,
-              },
+              { borderColor: palette.rose, backgroundColor: palette.roseTint },
             ]}
           >
             <Text style={[styles.gapText, { color: palette.rose }]} numberOfLines={1}>
@@ -981,12 +1364,7 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
 
       if (slot.tokenVariant === 'start_pill') {
         return (
-          <View
-            style={[
-              styles.solidPill,
-              { backgroundColor: palette.lavender },
-            ]}
-          >
+          <View style={[styles.solidPill, { backgroundColor: palette.lavender }]}>
             <Text style={[styles.solidPillText, { color: palette.onLavender }]} numberOfLines={1}>
               {slot.primaryTokenText}
             </Text>
@@ -994,193 +1372,24 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         );
       }
 
-      if (isRichTaskCard) {
+      if (isOrbitalTask) {
         const taskDoc = slot.runningTodo || slot.todo;
-        const taskStatus = slot.taskStatus || taskDoc?.status || 'not_started';
-        const isRunning = taskStatus === 'in_progress';
-        const isPaused = taskStatus === 'paused';
-        const statusLabel = isRunning
-          ? isArabic
-            ? 'نشط'
-            : 'LIVE'
-          : isPaused
-          ? isArabic
-            ? 'متوقف'
-            : 'PAUSED'
-          : isArabic
-          ? 'مهمة'
-          : 'TASK';
-        const badgeBg = isRunning
-          ? palette.lime
-          : isPaused
-          ? palette.cream
-          : palette.surfaceHigh;
-        const badgeFg = isRunning
-          ? palette.onLime
-          : isPaused
-          ? palette.onCream
-          : accent;
-
         return (
-          <View
-            style={[
-              styles.richTaskCard,
-              {
-                width: taskCardW,
-                minHeight: 62,
-                backgroundColor: palette.surface,
-                borderColor: isRunning ? palette.lime : palette.border,
-              },
-              isArabic
-                ? { borderRightWidth: 3, borderRightColor: accent }
-                : { borderLeftWidth: 3, borderLeftColor: accent },
-            ]}
-          >
-            <View
-              style={[
-                styles.richTaskRow,
-                isArabic && styles.richTaskRowRtl,
-              ]}
-            >
-              <View style={[styles.activityDot, { backgroundColor: accent }]} />
-              <Text
-                style={[
-                  styles.richTaskTitle,
-                  { color: palette.ink, textAlign: isArabic ? 'right' : 'left' },
-                ]}
-                numberOfLines={1}
-              >
-                {slot.primaryTokenText}
-              </Text>
-              {slot.secondaryTokenText && slot.secondaryTokenText !== statusLabel ? (
-                <Text
-                  style={[
-                    styles.richTaskReadout,
-                    { color: isRunning ? palette.lime : isPaused ? palette.cream : palette.inkMuted },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {slot.secondaryTokenText}
-                </Text>
-              ) : null}
-            </View>
-
-            <View
-              style={[
-                styles.richTaskFooter,
-                isArabic && styles.richTaskRowRtl,
-              ]}
-            >
-              <View style={[styles.richTaskMetaGroup, isArabic && styles.richTaskRowRtl]}>
-                <View style={[styles.richTaskStatusBadge, { backgroundColor: badgeBg }]}>
-                  <Text style={[styles.richTaskStatusText, { color: badgeFg }]}>
-                    {statusLabel}
-                  </Text>
-                </View>
-
-                {slot.activeTaskPosition && slot.activeTaskPosition.total > 1 && onCycleActiveTask ? (
-                  <Pressable
-                    hitSlop={6}
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      onCycleActiveTask();
-                    }}
-                    style={[
-                      styles.richTaskCycleBadge,
-                      {
-                        backgroundColor: palette.surfaceHigh,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    accessibilityLabel={isArabic ? 'المهمة النشطة التالية' : 'Next active task'}
-                  >
-                    <Text style={[styles.richTaskCycleText, { color: palette.ink }]}>
-                      {slot.activeTaskPosition.index + 1}/{slot.activeTaskPosition.total}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {taskDoc && (onRunTask || onPauseTask || onCompleteTask) ? (
-                <View style={[styles.richTaskBtns, isArabic && styles.richTaskRowRtl]}>
-                  {isRunning && onPauseTask ? (
-                    <Pressable
-                      hitSlop={6}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        onPauseTask(taskDoc);
-                      }}
-                      style={[
-                        styles.richTaskIconBtn,
-                        { backgroundColor: palette.cream },
-                      ]}
-                      accessibilityLabel={isArabic ? 'إيقاف مؤقت' : 'Pause'}
-                    >
-                      <Ionicons name="pause" size={12} color={palette.onCream} />
-                    </Pressable>
-                  ) : onRunTask ? (
-                    <Pressable
-                      hitSlop={6}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        onRunTask(taskDoc);
-                      }}
-                      style={[
-                        styles.richTaskIconBtn,
-                        { backgroundColor: palette.lime },
-                      ]}
-                      accessibilityLabel={
-                        isPaused
-                          ? isArabic
-                            ? 'متابعة'
-                            : 'Continue'
-                          : isArabic
-                          ? 'ابدأ'
-                          : 'Start'
-                      }
-                    >
-                      <Ionicons name="play" size={12} color={palette.onLime} />
-                    </Pressable>
-                  ) : null}
-
-                  {onCompleteTask ? (
-                    <Pressable
-                      hitSlop={6}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        onCompleteTask(taskDoc);
-                      }}
-                      style={[
-                        styles.richTaskIconBtn,
-                        {
-                          backgroundColor: palette.surfaceHigh,
-                          borderWidth: 1,
-                          borderColor: palette.border,
-                        },
-                      ]}
-                      accessibilityLabel={isArabic ? 'إنهاء المهمة' : 'Finish task'}
-                    >
-                      <Ionicons name="checkmark" size={13} color={palette.ink} />
-                    </Pressable>
-                  ) : null}
-                </View>
-              ) : null}
-            </View>
-          </View>
+          <OrbitalTaskGlyph
+            slot={slot}
+            todo={taskDoc}
+            livePulse={livePulse}
+            palette={palette}
+            isDarkMode={isDarkMode}
+            isArabic={isArabic}
+            width={orbitalW}
+          />
         );
       }
 
       if (slot.tokenVariant === 'live_timer') {
         return (
-          <View
-            style={[
-              styles.livePill,
-              {
-                backgroundColor: accent,
-                shadowColor: accent,
-              },
-            ]}
-          >
+          <View style={[styles.livePill, { backgroundColor: accent, shadowColor: accent }]}>
             <View style={[styles.liveDot, { backgroundColor: accentInk }]} />
             <Text style={[styles.liveText, { color: accentInk }]} numberOfLines={1}>
               {slot.primaryTokenText}
@@ -1216,25 +1425,6 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         );
       }
 
-      if (slot.tokenVariant === 'micro_note' && slot.noteLines) {
-        return (
-          <View style={styles.noteBlock}>
-            {slot.noteLines.slice(0, 2).map((line, i) => (
-              <Text
-                key={i}
-                numberOfLines={1}
-                style={[
-                  styles.noteLine,
-                  { color: i === 0 ? accent : palette.inkMuted },
-                ]}
-              >
-                {line}
-              </Text>
-            ))}
-          </View>
-        );
-      }
-
       if (slot.tokenVariant === 'stack_badges' && slot.stackBadges && slot.stackBadges.length > 0) {
         return (
           <View style={styles.stackRow}>
@@ -1260,35 +1450,27 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         );
       }
 
-      return (
-        <View
-          style={[
-            styles.circleToken,
-            { backgroundColor: accent, borderColor: palette.ground },
-          ]}
-        >
-          <Text style={[styles.circleText, { color: accentInk }]} numberOfLines={1}>
-            {slot.primaryTokenText}
-          </Text>
-        </View>
-      );
+      return null;
     };
 
-    const tickColor = isMajorHighlight
-      ? accent
-      : isDarkMode
-      ? 'rgba(255,255,255,0.88)'
-      : 'rgba(30,27,53,0.82)';
-
-    const minorColor = isDarkMode
-      ? 'rgba(255,255,255,0.45)'
-      : 'rgba(30,27,53,0.35)';
+    const pinColor =
+      slot.taskStatus === 'paused'
+        ? isDarkMode
+          ? '#94A3B8'
+          : '#64748B'
+        : slot.taskStatus === 'in_progress'
+        ? isDarkMode
+          ? '#4ADE80'
+          : '#16A34A'
+        : slot.log?.isFuzzyDuration
+        ? palette.inkMuted
+        : accent;
 
     return (
       <>
         {slot.actionMarkers && slot.actionMarkers.length > 0 && (
           <OuterActionBead
-            index={index}
+            hourPos={trueHourPos}
             markers={slot.actionMarkers}
             position={position}
             radialPulse={radialPulse}
@@ -1301,53 +1483,36 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         )}
         <Animated.View
           pointerEvents="none"
-          style={[styles.majorTick, { backgroundColor: tickColor }, tickStyle]}
+          style={[styles.anchorPin, { backgroundColor: pinColor }, pinStyle]}
         />
-        {!isLast &&
-          SUB_TICK_FRACTIONS.map((fraction) => (
-            <CrownSubTick
-              key={fraction}
-              index={index}
-              fraction={fraction}
-              position={position}
-              radialPulse={radialPulse}
-              geometry={geometry}
-              color={minorColor}
-              dimFactor={dimFactor}
-            />
-          ))}
-        <Animated.View style={[styles.labelWrap, labelStyle]}>
-          <Pressable onPress={onPress} hitSlop={8}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.radialLabel,
-                {
-                  color: slot.isNow
-                    ? accent
-                    : slot.kind === 'free'
-                    ? palette.inkMuted
-                    : palette.ink,
-                },
-              ]}
-            >
-              {slot.timeLabel}
-            </Text>
-          </Pressable>
-        </Animated.View>
         <Animated.View
           style={[
             styles.tokenWrap,
-            isRichTaskCard && { width: taskCardW, height: taskCardH },
+            isOrbitalTask && { width: orbitalW, height: orbitalH },
             tokenStyle,
           ]}
         >
           <Pressable
             onPress={onPress}
+            onLongPress={
+              isOrbitalTask
+                ? () => {
+                    const taskDoc = slot.runningTodo || slot.todo;
+                    if (!taskDoc) return;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                    if (taskDoc.status === 'in_progress') {
+                      onPauseTask?.(taskDoc);
+                    } else {
+                      onRunTask?.(taskDoc);
+                    }
+                  }
+                : undefined
+            }
+            delayLongPress={320}
             hitSlop={8}
             style={[
               styles.tokenPress,
-              isRichTaskCard && { width: taskCardW, height: taskCardH },
+              isOrbitalTask && { width: orbitalW, height: orbitalH },
             ]}
           >
             {renderToken()}
@@ -1357,13 +1522,16 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
     );
   }
 );
-
 WheelSlotNode.displayName = 'WheelSlotNode';
 
 export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
   geometry,
   slots,
   railSegments = [],
+  startHour,
+  endHour,
+  nowHourPos,
+  targetHourPos,
   targetIndex,
   spinNonce,
   dayReloadKey,
@@ -1378,25 +1546,30 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
   onCycleActiveTask,
 }) => {
   const { isDarkMode } = useTheme();
+  const isFocused = useIsFocused();
   const palette = getSpongyPalette(isDarkMode);
   const rawGradPrefix = useId();
   const gradPrefix = rawGradPrefix.replace(/[^a-zA-Z0-9_-]/g, '');
-  const count = slots.length;
-  const maxIdx = Math.max(0, count - 1);
 
-  const position = useSharedValue(Math.max(0, Math.min(maxIdx, targetIndex)));
+  const totalHours = Math.max(1, endHour - startHour);
+  const clampedInitial = Math.max(0, Math.min(totalHours, targetHourPos));
+  const [windowCenterHour, setWindowCenterHour] = React.useState(clampedInitial);
+
+  const position = useSharedValue(clampedInitial);
   const startPos = useSharedValue(0);
-  const lastHapticIdx = useSharedValue(Math.max(0, Math.min(maxIdx, targetIndex)));
+  const lastHourTick = useSharedValue(Math.round(clampedInitial * 2));
+  const lastSlotIdx = useSharedValue(Math.max(0, targetIndex));
   const radialPulse = useSharedValue(0);
   const livePulse = useSharedValue(0);
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
-  const hasLiveFocus = railSegments.some(
-    (s) => s.state === 'focus_live' || s.state === 'focus_live_preview'
-  );
+  const slotHoursRef = useRef<number[]>([]);
+  slotHoursRef.current = slots.map((s) => s.hourPos);
+
+  const hasLiveFocus = railSegments.some((s) => s.state === 'focus_live');
   useEffect(() => {
-    if (hasLiveFocus) {
+    if (hasLiveFocus && isFocused) {
       livePulse.value = withRepeat(
         withSequence(
           withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
@@ -1412,37 +1585,57 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
     return () => {
       cancelAnimation(livePulse);
     };
-  }, [hasLiveFocus, livePulse]);
+  }, [hasLiveFocus, isFocused, livePulse]);
 
-  const fireTick = (idx: number) => {
-    Haptics.selectionAsync().catch(() => {});
-    onFocusIndexChange(idx);
+  const notifyPosition = (hp: number) => {
+    setWindowCenterHour((prev) => (Math.abs(prev - hp) >= 0.5 ? hp : prev));
+    const arr = slotHoursRef.current;
+    if (arr.length === 0) return;
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < arr.length; i++) {
+      const diff = Math.abs(arr[i] - hp);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== lastSlotIdx.value) {
+      lastSlotIdx.value = bestIdx;
+      Haptics.selectionAsync().catch(() => {});
+      onFocusIndexChange(bestIdx);
+    }
   };
 
   useAnimatedReaction(
-    () => {
-      const clamped = Math.max(0, Math.min(maxIdx, position.value));
-      return Math.round(clamped);
-    },
-    (rounded, prev) => {
-      if (prev !== null && rounded !== prev && rounded !== lastHapticIdx.value) {
-        lastHapticIdx.value = rounded;
-        runOnJS(fireTick)(rounded);
+    () => Math.round(Math.max(0, Math.min(totalHours, position.value)) * 2),
+    (halfHour, prev) => {
+      if (prev !== null && halfHour !== prev && halfHour !== lastHourTick.value) {
+        lastHourTick.value = halfHour;
+        runOnJS(notifyPosition)(halfHour / 2);
       }
     },
-    [maxIdx]
+    [totalHours]
   );
 
-  // Programmatic spin-to-slot (bot tap, voice dispatch, or day change)
-  useEffect(() => {
-    const safeTarget = Math.max(0, Math.min(maxIdx, targetIndex));
-    lastHapticIdx.set(safeTarget);
-    position.set(withSpring(safeTarget, SNAP_SPRING));
-    onFocusIndexChange(safeTarget);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetIndex, spinNonce, maxIdx]);
+  const targetHourRef = useRef(targetHourPos);
+  const targetIndexRef = useRef(targetIndex);
+  targetHourRef.current = targetHourPos;
+  targetIndexRef.current = targetIndex;
 
-  // Tactile radial compression/spring reload when switching days
+  // Programmatic spin-to-time (day change, NOW jump, or receipt focus)
+  useEffect(() => {
+    const safeTarget = Math.max(0, Math.min(totalHours, targetHourRef.current));
+    const safeIdx = Math.max(0, targetIndexRef.current);
+    lastHourTick.set(Math.round(safeTarget * 2));
+    lastSlotIdx.set(safeIdx);
+    setWindowCenterHour(safeTarget);
+    position.set(withSpring(safeTarget, SNAP_SPRING));
+    onFocusIndexChange(safeIdx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spinNonce, dayReloadKey]);
+
+  // Tactile radial pulse when switching days
   const prevDayKeyRef = useRef(dayReloadKey);
   useEffect(() => {
     if (prevDayKeyRef.current !== dayReloadKey) {
@@ -1463,12 +1656,12 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       const delta = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
-      const step = Math.max(-0.9, Math.min(0.9, delta / 110));
-      const next = Math.max(0, Math.min(maxIdx, position.value + step));
+      const step = Math.max(-0.6, Math.min(0.6, delta / 160));
+      const next = Math.max(0, Math.min(totalHours, position.value + step));
       position.value = next;
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
       wheelTimerRef.current = setTimeout(() => {
-        position.value = withSpring(Math.round(position.value), SNAP_SPRING);
+        position.value = withSpring(Math.round(position.value * 2) / 2, SNAP_SPRING);
       }, 120);
     };
 
@@ -1477,7 +1670,12 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
       node.removeEventListener('wheel', handleWheel);
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
     };
-  }, [maxIdx, position]);
+  }, [totalHours, position]);
+
+  const snapNearSlotOrHalf = (rawHp: number) => {
+    'worklet';
+    return Math.max(0, Math.min(totalHours, Math.round(rawHp * 4) / 4));
+  };
 
   const panGesture = Gesture.Pan()
     .activeOffsetY([-6, 6])
@@ -1485,79 +1683,80 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
     .onBegin(() => {
       cancelAnimation(position);
       startPos.set(position.value);
-      if (onDragStart) {
-        runOnJS(onDragStart)();
-      }
+      if (onDragStart) runOnJS(onDragStart)();
     })
     .onUpdate((e) => {
-      const rawDelta = -e.translationY / DRAG_PX_PER_SLOT;
+      const rawDelta = -e.translationY / DRAG_PX_PER_HOUR;
       const next = startPos.value + rawDelta;
       if (next < 0) {
-        position.set(next * 0.28);
-      } else if (next > maxIdx) {
-        position.set(maxIdx + (next - maxIdx) * 0.28);
+        position.set(next * 0.25);
+      } else if (next > totalHours) {
+        position.set(totalHours + (next - totalHours) * 0.25);
       } else {
         position.set(next);
       }
     })
     .onEnd((e) => {
-      const velocitySlots = -e.velocityY / DRAG_PX_PER_SLOT;
-      if (Math.abs(velocitySlots) > 1.8) {
+      const velocityHours = -e.velocityY / DRAG_PX_PER_HOUR;
+      if (Math.abs(velocityHours) > 1.2) {
         position.set(
           withDecay(
             {
-              velocity: velocitySlots * 0.42,
+              velocity: velocityHours * 0.36,
               deceleration: 0.992,
-              clamp: [0, maxIdx],
+              clamp: [0, totalHours],
             },
             (finished) => {
               if (finished) {
-                position.set(withSpring(Math.round(position.value), SNAP_SPRING));
+                position.set(withSpring(snapNearSlotOrHalf(position.value), SNAP_SPRING));
               }
             }
           )
         );
       } else {
-        const projected = Math.max(0, Math.min(maxIdx, Math.round(position.value + velocitySlots * 0.14)));
+        const projected = snapNearSlotOrHalf(position.value + velocityHours * 0.1);
         position.set(withSpring(projected, SNAP_SPRING));
       }
     });
 
-  const guideStroke = isDarkMode
-    ? 'rgba(255,255,255,0.06)'
-    : 'rgba(30,27,53,0.07)';
-  const innerGuideStroke = isDarkMode
-    ? 'rgba(219,212,253,0.07)'
-    : 'rgba(108,56,233,0.08)';
+  const guideStroke = isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(30,27,53,0.07)';
+  const innerGuideStroke = isDarkMode ? 'rgba(219,212,253,0.07)' : 'rgba(108,56,233,0.08)';
+  const majorTickColor = isDarkMode ? 'rgba(255,255,255,0.72)' : 'rgba(30,27,53,0.68)';
+  const minorTickColor = isDarkMode ? 'rgba(255,255,255,0.36)' : 'rgba(30,27,53,0.28)';
+  const nowNeedleColor = isDarkMode ? '#4ADE80' : '#16A34A';
 
   const yTop =
-    geometry.cy -
-    geometry.rProgressRail * Math.sin((geometry.maxVisibleDeg * Math.PI) / 180);
+    geometry.cy - geometry.rProgressRail * Math.sin((geometry.maxVisibleDeg * Math.PI) / 180);
   const yFadeHigh =
-    geometry.cy -
-    geometry.rProgressRail * Math.sin((geometry.fadeStartHighDeg * Math.PI) / 180);
+    geometry.cy - geometry.rProgressRail * Math.sin((geometry.fadeStartHighDeg * Math.PI) / 180);
   const yFadeLow =
-    geometry.cy -
-    geometry.rProgressRail * Math.sin((geometry.fadeStartLowDeg * Math.PI) / 180);
+    geometry.cy - geometry.rProgressRail * Math.sin((geometry.fadeStartLowDeg * Math.PI) / 180);
   const yBottom =
-    geometry.cy -
-    geometry.rProgressRail * Math.sin((geometry.minVisibleDeg * Math.PI) / 180);
+    geometry.cy - geometry.rProgressRail * Math.sin((geometry.minVisibleDeg * Math.PI) / 180);
   const ySpan = Math.max(1, yBottom - yTop);
   const stopHigh = Math.max(0.01, Math.min(0.49, (yFadeHigh - yTop) / ySpan));
   const stopLow = Math.max(0.51, Math.min(0.99, (yFadeLow - yTop) / ySpan));
   const idleRailSpec = railSpecForState('idle', isDarkMode);
 
+  // Uniform true-clock hours around the viewport
+  const visibleHours = useMemo(() => {
+    const arr: number[] = [];
+    for (let h = startHour - 1; h <= endHour + 1; h++) {
+      const hp = h - startHour;
+      if (Math.abs(hp - windowCenterHour) <= 4.5) {
+        arr.push(h);
+      }
+    }
+    return arr;
+  }, [startHour, endHour, windowCenterHour]);
+
   return (
     <GestureDetector gesture={panGesture}>
       <View
         ref={hostRef}
-        style={[
-          styles.canvas,
-          { width: geometry.width, height: geometry.height },
-        ]}
+        style={[styles.canvas, { width: geometry.width, height: geometry.height }]}
         collapsable={false}
       >
-        {/* Subtle Concentric Guide Arcs & Continuous Outer Progress Rail */}
         <Svg
           width={geometry.width}
           height={geometry.height}
@@ -1625,9 +1824,7 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
           {railSegments.map((segment) => {
             const spec = railSpecForState(segment.state, isDarkMode);
             const dimFactor =
-              activeBotFilter !== null && !segment.bots.includes(activeBotFilter)
-                ? 0.2
-                : 1;
+              activeBotFilter !== null && !segment.bots.includes(activeBotFilter) ? 0.2 : 1;
             return (
               <ContinuousRailSegment
                 key={segment.id}
@@ -1661,58 +1858,54 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
             strokeWidth={1}
             strokeDasharray="3 6"
           />
+          {nowHourPos !== null && (
+            <NowPlayhead
+              nowHourPos={nowHourPos}
+              position={position}
+              radialPulse={radialPulse}
+              geometry={geometry}
+              color={nowNeedleColor}
+            />
+          )}
         </Svg>
 
-        {/* Ambient Continuous Watch-Crown Ticks beyond first & last slots */}
-        {[-3, -2, -1, count, count + 1, count + 2].map((extIdx) => {
-          const ambientMajorColor = isDarkMode
-            ? 'rgba(255,255,255,0.62)'
-            : 'rgba(30,27,53,0.52)';
-          const ambientMinorColor = isDarkMode
-            ? 'rgba(255,255,255,0.42)'
-            : 'rgba(30,27,53,0.32)';
+        {/* True Uniform Clock-Hour Ticks & Labels */}
+        {visibleHours.map((hr) => {
+          const hp = hr - startHour;
+          const isNowHour = nowHourPos !== null && Math.floor(nowHourPos) === hp;
           return (
-            <React.Fragment key={`amb_${extIdx}`}>
-              <CrownMajorTick
-                index={extIdx}
-                position={position}
-                radialPulse={radialPulse}
-                geometry={geometry}
-                color={ambientMajorColor}
-              />
-              {extIdx < count + 2 &&
-                SUB_TICK_FRACTIONS.map((fraction) => (
-                  <CrownSubTick
-                    key={`amb_${extIdx}_${fraction}`}
-                    index={extIdx}
-                    fraction={fraction}
-                    position={position}
-                    radialPulse={radialPulse}
-                    geometry={geometry}
-                    color={ambientMinorColor}
-                    dimFactor={1}
-                  />
-                ))}
-            </React.Fragment>
+            <HourTickMark
+              key={`hr_${hr}`}
+              hourPos={hp}
+              hourLabel={formatHourTickLabel(hr)}
+              isNowHour={isNowHour}
+              position={position}
+              radialPulse={radialPulse}
+              geometry={geometry}
+              majorColor={majorTickColor}
+              minorColor={minorTickColor}
+              labelColor={isNowHour ? palette.ink : palette.inkMuted}
+              drawSubTicks={hr <= endHour}
+            />
           );
         })}
 
-        {/* Per-Slot Chronometer Ticks + Labels + Action Tokens */}
+        {/* Event / Task / Note Nodes anchored to real clock time */}
         {slots.map((slot, index) => {
+          if (Math.abs(slot.displayHourPos - windowCenterHour) > 4.6) return null;
           const isDimmed =
             activeBotFilter !== null && !slot.bots.includes(activeBotFilter);
           return (
             <WheelSlotNode
               key={slot.id}
               slot={slot}
-              index={index}
               position={position}
               radialPulse={radialPulse}
+              livePulse={livePulse}
               geometry={geometry}
               palette={palette}
               isDarkMode={isDarkMode}
               isDimmed={isDimmed}
-              isLast={index === count - 1}
               onPress={() => onPressSlot(slot, index)}
               onRunTask={onRunTask}
               onPauseTask={onPauseTask}
@@ -1737,16 +1930,24 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     left: 0,
-    width: 24,
-    height: 2.2,
-    borderRadius: 2,
+    width: 18,
+    height: 1.9,
+    borderRadius: 1,
   },
-  labelWrap: {
+  anchorPin: {
     position: 'absolute',
     top: 0,
     left: 0,
-    width: 52,
-    height: 20,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  hourLabelWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 48,
+    height: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1754,7 +1955,7 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    letterSpacing: 0.3,
     fontVariant: ['tabular-nums'],
   },
   tokenWrap: {
@@ -1762,14 +1963,9 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     width: 118,
-    height: 48,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  quietDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
   },
   unloggedPill: {
     width: 24,
@@ -1791,7 +1987,7 @@ const styles = StyleSheet.create({
     gap: 5,
     maxWidth: 116,
     paddingHorizontal: 9,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
   },
@@ -1824,25 +2020,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  plannedPillRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    maxWidth: 116,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-  },
   stadiumText: {
     fontFamily: MONO_FONT,
     fontSize: 10.5,
     fontWeight: '800',
     letterSpacing: 1.5,
-  },
-  plannedText: {
-    fontFamily: MONO_FONT,
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.7,
   },
   gapPill: {
     paddingHorizontal: 11,
@@ -1912,9 +2094,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   circleToken: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1.8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1930,46 +2112,35 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: -0.2,
   },
-  noteBlock: {
-    maxWidth: 84,
-    alignItems: 'center',
-  },
-  noteLine: {
-    fontFamily: MONO_FONT,
-    fontSize: 8.5,
-    fontWeight: '700',
-    lineHeight: 11,
-    textAlign: 'center',
-  },
   actionBeadWrap: {
     position: 'absolute',
     top: 0,
     left: 0,
-    width: 26,
-    height: 26,
+    width: 20,
+    height: 20,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 18,
   },
   actionBead: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1.5,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.3,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.42,
-    shadowRadius: 6,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.32,
+    shadowRadius: 4,
+    elevation: 3,
   },
   actionCountBadge: {
     position: 'absolute',
     top: -4,
     right: -5,
-    minWidth: 14,
-    height: 14,
-    borderRadius: 7,
+    minWidth: 13,
+    height: 13,
+    borderRadius: 6.5,
     borderWidth: 1,
     paddingHorizontal: 2,
     alignItems: 'center',
@@ -1977,87 +2148,78 @@ const styles = StyleSheet.create({
   },
   actionCountText: {
     fontFamily: MONO_FONT,
-    fontSize: 7.5,
+    fontSize: 7,
     fontWeight: '900',
   },
-  richTaskCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 6,
-    justifyContent: 'space-between',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.24,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  richTaskRow: {
+  orbitalWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
+    height: 44,
   },
-  richTaskRowRtl: {
+  orbitalWrapRtl: {
     flexDirection: 'row-reverse',
   },
-  richTaskTitle: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 11.5,
-    fontWeight: '800',
-  },
-  richTaskReadout: {
-    fontFamily: MONO_FONT,
-    fontSize: 9.5,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-    flexShrink: 0,
-  },
-  richTaskFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  richTaskStatusBadge: {
-    borderRadius: 999,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  richTaskMetaGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  richTaskCycleBadge: {
-    borderRadius: 999,
-    borderWidth: 1,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  richTaskCycleText: {
-    fontFamily: MONO_FONT,
-    fontSize: 8,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  richTaskStatusText: {
-    fontFamily: MONO_FONT,
-    fontSize: 8,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  richTaskBtns: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  richTaskIconBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
+  orbitalRingBox: {
+    width: ORBIT_SIZE,
+    height: ORBIT_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
+  },
+  orbitalHalo: {
+    position: 'absolute',
+    width: ORBIT_SIZE + 8,
+    height: ORBIT_SIZE + 8,
+    borderRadius: (ORBIT_SIZE + 8) / 2,
+  },
+  orbitalIconCenter: {
+    position: 'absolute',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbitalLiveDot: {
+    position: 'absolute',
+    top: 1,
+    right: 1,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.5,
+  },
+  orbitalTextCol: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+    gap: 1.5,
+  },
+  orbitalTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: -0.15,
+  },
+  orbitalMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  orbitalStatus: {
+    fontFamily: MONO_FONT,
+    fontSize: 8.5,
+    fontWeight: '800',
+    letterSpacing: 0.45,
+  },
+  orbitalReadout: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  orbitalEta: {
+    fontFamily: MONO_FONT,
+    fontSize: 8.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    opacity: 0.82,
   },
 });

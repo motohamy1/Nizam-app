@@ -58,7 +58,7 @@ export const ChecklistCard: React.FC<ChecklistCardProps> = ({
   const { colors, isDarkMode } = useTheme();
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = React.useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createMonthCardFrame(palette, isDarkMode, colors);
 
   const displayTasks = tasks.length > 0 ? tasks : [];

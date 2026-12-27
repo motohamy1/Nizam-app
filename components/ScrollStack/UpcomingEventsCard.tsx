@@ -45,7 +45,7 @@ export const UpcomingEventsCard: React.FC<UpcomingEventsCardProps> = ({
   const { colors, isDarkMode } = useTheme();
   const { language } = useAuth();
   const { t, isArabic } = useTranslation(language);
-  const styles = createScrollStackStyles(colors, isArabic, isDarkMode);
+  const styles = useMemo(() => createScrollStackStyles(colors, isArabic, isDarkMode), [colors, isArabic, isDarkMode]);
   const frame = createMonthCardFrame(palette, isDarkMode, colors);
 
   // Completed section: hidden by default, revealed by swipe-down or tap.

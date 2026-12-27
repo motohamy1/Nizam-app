@@ -25,10 +25,7 @@ import useTheme from "@/hooks/useTheme";
 import { useAuth } from "@/hooks/useAuth";
 import { useTranslation } from "@/utils/i18n";
 import { getServerNow } from "@/utils/offlineStorage";
-import { useDailyReminders } from "@/hooks/useDailyReminders";
-import { useDeadlineReminders } from "@/hooks/useDeadlineReminders";
 import { useScreenGuide } from "@/hooks/useScreenGuide";
-import { useTaskTimers } from "@/hooks/useTaskTimers";
 import { computeRepeatOccurrence, RepeatPeriod } from "@/utils/notifications";
 
 import {
@@ -188,11 +185,8 @@ const Index = () => {
   );
 
   const scrollViewRef = useRef<any>(null);
-  const homeStyles = createHomeStyles(colors, isArabic);
+  const homeStyles = useMemo(() => createHomeStyles(colors, isArabic), [colors, isArabic]);
   const { showGuide, dismissGuide } = useScreenGuide('home');
-  useTaskTimers(todos, updateStatus, linkedChildren as any[], setTimerMutation, language, sleepCutoffHour);
-  useDailyReminders(todos, language);
-  useDeadlineReminders(todos, language);
 
   const homeTips: GuideTip[] = isArabic ? [
     { icon: 'add-circle-outline', title: 'أضف مهمة', description: 'اضغط على زر + الدائري بالأسفل لإضافة مهمة جديدة بسرعة.', accentColor: '#dbd4fd' },
@@ -350,6 +344,20 @@ const Index = () => {
         return byPriority(a, b);
       });
   }, [normalizedTodos, selectedDate, todayStart, sortActive, sleepCutoffHour]);
+
+  const { dayDoneCount, dayTotalCount, activeRunningTask } = useMemo(() => {
+    let done = 0;
+    let running: any = null;
+    for (const task of currentDayTasks) {
+      if (task.status === 'done') done++;
+      if (!running && task.status === 'in_progress') running = task;
+    }
+    return {
+      dayDoneCount: done,
+      dayTotalCount: currentDayTasks.length,
+      activeRunningTask: running,
+    };
+  }, [currentDayTasks]);
 
   const handleEditTask = (id: Id<"todos">, section?: 'subtask') => {
     setEditingTaskId(id);
@@ -702,6 +710,15 @@ const Index = () => {
                       homeStyles={homeStyles}
                       isArabic={isArabic}
                       taskCounts={dayTaskCounts}
+                      doneCount={dayDoneCount}
+                      totalCount={dayTotalCount}
+                      streakCount={streakCount}
+                      hasRunningTask={Boolean(activeRunningTask)}
+                      onStartFocusTimer={handleStartFocusTimer}
+                      onQuickAddTask={() => setIsTaskModalVisible(true)}
+                      onOpenRunningTask={() => {
+                        if (activeRunningTask?._id) handleEditTask(activeRunningTask._id);
+                      }}
                     />
 
                     {/* 2. FEATURES & TOOLS: BounceCards pile (title removed, spacing preserved) */}
@@ -770,96 +787,110 @@ const Index = () => {
         />
       )}
 
-      {/* Feature Sheet Modal for Checklist & Reminders */}
-      <FeatureSheet
-        visible={activeFeature !== null}
-        onClose={() => setActiveFeature(null)}
-        isArabic={isArabic}
-      >
-        {activeFeature === 'checklist' && (
-          <ChecklistCard
-            tasks={todayChecklistTasks}
-            doneCount={checklistDoneCount}
-            totalCount={checklistTotalCount}
-            onToggleTask={handleToggleTaskStatus}
-            onOpenTaskDetail={(id) => handleEditTask(id)}
-            onQuickManage={() => setGlobalActionModalVisible(true)}
-            onScrollToTasksSection={() => {
-              setActiveFeature(null);
-            }}
-            onAddNewTask={() => {
-              setActiveFeature(null);
-              setTimeout(() => setIsTaskModalVisible(true), 140);
-            }}
-            onAddChecklistItem={() => openChecklistItemModal(null)}
-            onOpenChecklistItem={(id) => openChecklistItemModal(id)}
-            streakScore={streakCount}
-            notesCount="186"
-          />
-        )}
+      {/* Feature Sheet Modal for Checklist & Reminders (mounted only when open) */}
+      {activeFeature !== null && (
+        <FeatureSheet
+          visible
+          onClose={() => setActiveFeature(null)}
+          isArabic={isArabic}
+        >
+          {activeFeature === 'checklist' && (
+            <ChecklistCard
+              tasks={todayChecklistTasks}
+              doneCount={checklistDoneCount}
+              totalCount={checklistTotalCount}
+              onToggleTask={handleToggleTaskStatus}
+              onOpenTaskDetail={(id) => handleEditTask(id)}
+              onQuickManage={() => setGlobalActionModalVisible(true)}
+              onScrollToTasksSection={() => {
+                setActiveFeature(null);
+              }}
+              onAddNewTask={() => {
+                setActiveFeature(null);
+                setTimeout(() => setIsTaskModalVisible(true), 140);
+              }}
+              onAddChecklistItem={() => openChecklistItemModal(null)}
+              onOpenChecklistItem={(id) => openChecklistItemModal(id)}
+              streakScore={streakCount}
+              notesCount="186"
+            />
+          )}
 
-        {activeFeature === 'reminders' && (
-          <UpcomingEventsCard
-            events={upcomingEvents}
-            onOpenEventModal={handleOpenEventModal}
-            onToggleDone={handleToggleEventDone}
-          />
-        )}
-      </FeatureSheet>
+          {activeFeature === 'reminders' && (
+            <UpcomingEventsCard
+              events={upcomingEvents}
+              onOpenEventModal={handleOpenEventModal}
+              onToggleDone={handleToggleEventDone}
+            />
+          )}
+        </FeatureSheet>
+      )}
 
-      {/* Minimalist Task Creation Modal (Restored) */}
-      <QuickAddTaskModal
-        visible={isTaskModalVisible}
-        onClose={() => setIsTaskModalVisible(false)}
-        initialDate={selectedDate}
-        isArabic={isArabic}
-      />
+      {/* Minimalist Task Creation Modal (mounted only when open) */}
+      {isTaskModalVisible && (
+        <QuickAddTaskModal
+          visible
+          onClose={() => setIsTaskModalVisible(false)}
+          initialDate={selectedDate}
+          isArabic={isArabic}
+        />
+      )}
 
-      {/* Task Edit Modal (for existing tasks) */}
-      <TaskDetailModal 
-        key={editingTaskId ? `edit-task-${editingTaskId}` : 'edit-task-closed'}
-        visible={editingTaskId !== null}
-        onClose={() => { setEditingTaskId(null); setEditingTaskSection(undefined); }}
-        todoId={editingTaskId}
-        initialSection={editingTaskSection}
-      />
+      {/* Task Edit Modal (mounted only when editing) */}
+      {editingTaskId !== null && (
+        <TaskDetailModal
+          key={`edit-task-${editingTaskId}`}
+          visible
+          onClose={() => { setEditingTaskId(null); setEditingTaskSection(undefined); }}
+          todoId={editingTaskId}
+          initialSection={editingTaskSection}
+        />
+      )}
 
       {/* Checklist Item Modal */}
-      <ChecklistItemModal
-        visible={isChecklistItemModalVisible}
-        onClose={() => { setIsChecklistItemModalVisible(false); setEditingChecklistItemId(null); }}
-        itemId={editingChecklistItemId}
-        session={checklistItemSession}
-        initialDate={selectedDate}
-        candidateTasks={normalizedTodos.map(task => ({ _id: task._id, text: task.text, status: task.status }))}
-        onOpenTask={(id) => handleEditTask(id)}
-      />
+      {isChecklistItemModalVisible && (
+        <ChecklistItemModal
+          visible
+          onClose={() => { setIsChecklistItemModalVisible(false); setEditingChecklistItemId(null); }}
+          itemId={editingChecklistItemId}
+          session={checklistItemSession}
+          initialDate={selectedDate}
+          candidateTasks={normalizedTodos.map(task => ({ _id: task._id, text: task.text, status: task.status }))}
+          onOpenTask={(id) => handleEditTask(id)}
+        />
+      )}
 
       {/* Event Management Modal */}
-      <EventManagementModal
-        visible={isEventModalVisible}
-        onClose={() => setIsEventModalVisible(false)}
-        initialDate={selectedDate}
-        eventToEdit={eventToEdit}
-        onSaveEvent={handleSaveEvent}
-        onDeleteEvent={handleDeleteEvent}
-      />
+      {isEventModalVisible && (
+        <EventManagementModal
+          visible
+          onClose={() => setIsEventModalVisible(false)}
+          initialDate={selectedDate}
+          eventToEdit={eventToEdit}
+          onSaveEvent={handleSaveEvent}
+          onDeleteEvent={handleDeleteEvent}
+        />
+      )}
 
       {/* Focus Timer Modal */}
-      <TimerModal
-        visible={isFocusTimerModalVisible}
-        onClose={() => setFocusTimerModalVisible(false)}
-        onSave={handleSaveFocusTimer}
-        initialDate={selectedDate}
-      />
+      {isFocusTimerModalVisible && (
+        <TimerModal
+          visible
+          onClose={() => setFocusTimerModalVisible(false)}
+          onSave={handleSaveFocusTimer}
+          initialDate={selectedDate}
+        />
+      )}
 
       {/* Screen Guide Tooltips */}
-      <ScreenGuide
-        visible={showGuide}
-        tips={homeTips}
-        onDismiss={dismissGuide}
-        isArabic={isArabic}
-      />
+      {showGuide && (
+        <ScreenGuide
+          visible
+          tips={homeTips}
+          onDismiss={dismissGuide}
+          isArabic={isArabic}
+        />
+      )}
     </View>
   );
 };

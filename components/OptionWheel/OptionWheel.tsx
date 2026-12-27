@@ -1,15 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
-  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
   type StyleProp,
-  type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  type SharedValue,
+  cancelAnimation,
+  runOnJS,
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 
 export const DAYS_OF_WEEK = [
@@ -24,11 +32,9 @@ export const DAYS_OF_WEEK = [
 
 export interface OptionWheelProps {
   items?: readonly string[];
-  /** Optional Ionicons name per item, rendered beside its label. */
   icons?: readonly (string | undefined)[];
   defaultSelected?: number;
   onChange?: (index: number, item: string) => void;
-  /** Fired when the user activates the centred item (tap it again). Dragging only changes selection. */
   onCommit?: (index: number, item: string) => void;
   onDragStateChange?: (dragging: boolean) => void;
   textColor?: string;
@@ -53,38 +59,122 @@ export interface OptionWheelProps {
 }
 
 const REM_PX = 16;
+const WHEEL_SPRING = { damping: 20, stiffness: 200, mass: 0.85 };
 
-function parseHexColor(color: string): [number, number, number] | null {
-  const clean = color.trim().replace('#', '');
-  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
-    return [
-      parseInt(clean[0] + clean[0], 16),
-      parseInt(clean[1] + clean[1], 16),
-      parseInt(clean[2] + clean[2], 16),
-    ];
-  }
-  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
-    return [
-      parseInt(clean.slice(0, 2), 16),
-      parseInt(clean.slice(2, 4), 16),
-      parseInt(clean.slice(4, 6), 16),
-    ];
-  }
-  return null;
+interface WheelItemRowProps {
+  label: string;
+  icon?: string;
+  index: number;
+  count: number;
+  position: SharedValue<number>;
+  rowH: number;
+  radius: number;
+  tiltRad: number;
+  curve: number;
+  mirror: number;
+  fade: number;
+  minOpacity: number;
+  fontSizePx: number;
+  itemHeightPx: number;
+  iconSizePx: number;
+  inset: number;
+  side: 'left' | 'right';
+  loop: boolean;
+  isSelected: boolean;
+  textColor: string;
+  activeColor: string;
+  hasIcons: boolean;
+  onTap: (index: number) => void;
 }
 
-function blendColor(from: string, to: string, progress: number): string {
-  const clamped = Math.max(0, Math.min(1, progress));
-  const a = parseHexColor(from);
-  const b = parseHexColor(to);
-  if (!a || !b) {
-    return clamped >= 0.5 ? to : from;
+const WheelItemRow: React.FC<WheelItemRowProps> = React.memo(
+  ({
+    label,
+    icon,
+    index,
+    count,
+    position,
+    rowH,
+    radius,
+    tiltRad,
+    curve,
+    mirror,
+    fade,
+    minOpacity,
+    fontSizePx,
+    itemHeightPx,
+    iconSizePx,
+    inset,
+    side,
+    loop,
+    isSelected,
+    textColor,
+    activeColor,
+    hasIcons,
+    onTap,
+  }) => {
+    const animatedStyle = useAnimatedStyle(() => {
+      let d = index - position.value;
+      if (loop && count > 1) {
+        d = ((d % count) + count) % count;
+        if (d > count / 2) d -= count;
+      }
+      const dist = Math.abs(d);
+      let x = 0;
+      let y = d * rowH;
+      let rot = 0;
+      if (radius > 0) {
+        const ang = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, d * tiltRad));
+        y = radius * Math.sin(ang);
+        x = -mirror * radius * (1 - Math.cos(ang)) * curve;
+        rot = (mirror * ang * 180) / Math.PI;
+      }
+      const opacity = Math.max(minOpacity, 1 - dist * fade);
+      return {
+        opacity,
+        transform: [
+          { translateX: x },
+          { translateY: y - itemHeightPx / 2 },
+          { rotate: `${rot}deg` },
+        ],
+      };
+    });
+
+    const anchorStyle: ViewStyle = side === 'right' ? { right: inset } : { left: inset };
+    const color = isSelected ? activeColor : textColor;
+
+    return (
+      <Animated.View style={[styles.item, anchorStyle, animatedStyle]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: isSelected }}
+          onPress={() => onTap(index)}
+          style={hasIcons ? styles.itemWithIcon : undefined}
+          hitSlop={6}
+        >
+          {hasIcons && icon ? (
+            <Ionicons name={icon as any} size={iconSizePx} color={color} />
+          ) : null}
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.label,
+              {
+                fontSize: fontSizePx,
+                lineHeight: fontSizePx,
+                fontWeight: isSelected ? '600' : '300',
+                color,
+              },
+            ]}
+          >
+            {label}
+          </Text>
+        </Pressable>
+      </Animated.View>
+    );
   }
-  const r = Math.round(a[0] + (b[0] - a[0]) * clamped);
-  const g = Math.round(a[1] + (b[1] - a[1]) * clamped);
-  const bl = Math.round(a[2] + (b[2] - a[2]) * clamped);
-  return `rgb(${r}, ${g}, ${bl})`;
-}
+);
+WheelItemRow.displayName = 'WheelItemRow';
 
 export const OptionWheel: React.FC<OptionWheelProps> = ({
   items = DAYS_OF_WEEK,
@@ -100,10 +190,8 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
   spacing = 1.45,
   curve = 1,
   tilt = 9,
-  blur = 1,
   fade = 0.3,
   minOpacity = 0.06,
-  smoothing = 200,
   inset = 24,
   loop = false,
   draggable = true,
@@ -115,24 +203,18 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
 }) => {
   const count = items.length;
   const clampedDefault = count > 0 ? Math.max(0, Math.min(count - 1, defaultSelected)) : 0;
-  const [position, setPosition] = useState(clampedDefault);
   const [selectedIndex, setSelectedIndex] = useState(clampedDefault);
 
   const rootRef = useRef<ComponentRef<typeof View> | null>(null);
-  const posRef = useRef(clampedDefault);
-  const targetRef = useRef(clampedDefault);
-  const selectedRef = useRef(clampedDefault);
-  const rafRef = useRef<number | null>(null);
-  const lastRef = useRef(0);
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dragStartRef = useRef(clampedDefault);
+  const position = useSharedValue(clampedDefault);
+  const dragStart = useSharedValue(clampedDefault);
+  const lastReportedIdx = useSharedValue(clampedDefault);
+
   const onChangeRef = useRef(onChange);
   const onCommitRef = useRef(onCommit);
   const onDragStateChangeRef = useRef(onDragStateChange);
   const itemsRef = useRef(items);
-  const countRef = useRef(items.length);
-  const tapStartPageYRef = useRef(0);
-  const tapMovedRef = useRef(false);
   const lastTapAtRef = useRef(0);
 
   useEffect(() => {
@@ -140,7 +222,6 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
     onCommitRef.current = onCommit;
     onDragStateChangeRef.current = onDragStateChange;
     itemsRef.current = items;
-    countRef.current = items.length;
   });
 
   const fontSizePx = Math.max(fontSize * REM_PX, 1);
@@ -152,162 +233,92 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
   const radius = tiltRad > 0.0005 ? rowH / tiltRad : 0;
   const mirror = side === 'right' ? -1 : 1;
 
-  const runFrame = useCallback(
-    (now: number) => {
-      const dt = Math.min((now - lastRef.current) / 1000, 0.05);
-      lastRef.current = now;
-      const tau = Math.max(smoothing, 1) / 1000;
-      const k = 1 - Math.exp(-dt / tau);
-      const target = targetRef.current;
-      const cur = posRef.current;
-      let next = cur + (target - cur) * k;
-      const settled = Math.abs(target - next) < 0.001;
-      if (settled) next = target;
-      posRef.current = next;
-      setPosition(next);
-      rafRef.current = settled ? null : requestAnimationFrame(runFrame);
-    },
-    [smoothing]
-  );
-
-  const startLoop = useCallback(() => {
-    if (rafRef.current != null) {
-      cancelAnimationFrame(rafRef.current);
+  const notifyChange = useCallback((idx: number) => {
+    setSelectedIndex(idx);
+    const list = itemsRef.current;
+    if (idx >= 0 && idx < list.length) {
+      onChangeRef.current?.(idx, list[idx]);
     }
-    lastRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    rafRef.current = requestAnimationFrame(runFrame);
-  }, [runFrame]);
+  }, []);
 
-  const applyTarget = useCallback(
-    (value: number, snap: boolean) => {
-      const count = countRef.current;
-      if (count === 0) return;
-      const list = itemsRef.current;
-      let next = value;
-      if (!loop) {
-        next = Math.min(Math.max(next, 0), Math.max(count - 1, 0));
-      }
-      if (snap) {
-        next = Math.round(next);
-      }
-      targetRef.current = next;
-      const idx = ((Math.round(next) % count) + count) % count;
-      if (idx !== selectedRef.current) {
-        selectedRef.current = idx;
-        setSelectedIndex(idx);
-        onChangeRef.current?.(idx, list[idx]);
-      }
-      startLoop();
+  const notifyDrag = useCallback((dragging: boolean) => {
+    onDragStateChangeRef.current?.(dragging);
+  }, []);
+
+  useAnimatedReaction(
+    () => {
+      if (count === 0) return 0;
+      const rounded = Math.round(position.value);
+      return loop ? ((rounded % count) + count) % count : Math.max(0, Math.min(count - 1, rounded));
     },
-    [loop, startLoop]
+    (idx, prev) => {
+      if (prev !== null && idx !== prev && idx !== lastReportedIdx.value) {
+        lastReportedIdx.value = idx;
+        runOnJS(notifyChange)(idx);
+      }
+    },
+    [count, loop]
   );
 
-  // Rotate the wheel so `index` sits at the centre (selection only, no action).
   const selectItem = useCallback(
     (index: number) => {
-      const count = countRef.current;
       if (count === 0) return;
-      const cur = targetRef.current;
+      const cur = position.value;
       let delta = index - (((cur % count) + count) % count);
       if (loop && count > 1) {
         if (delta > count / 2) delta -= count;
         else if (delta < -count / 2) delta += count;
       }
-      applyTarget(cur + delta, true);
+      const next = loop ? cur + delta : Math.max(0, Math.min(count - 1, cur + delta));
+      position.value = withSpring(Math.round(next), WHEEL_SPRING);
     },
-    [applyTarget, loop]
+    [count, loop, position]
   );
 
-  // Tapping the already-centred item commits it; tapping another item just
-  // scrolls it into the centre so browsing never triggers an action by accident.
   const handleWheelTap = useCallback(
     (index: number) => {
-      const count = countRef.current;
       if (index < 0 || index >= count) return;
       const now = Date.now();
       if (now - lastTapAtRef.current < 240) return;
       lastTapAtRef.current = now;
-      if (index === selectedRef.current) {
+      if (index === selectedIndex) {
         onCommitRef.current?.(index, itemsRef.current[index]);
         return;
       }
       selectItem(index);
     },
-    [selectItem]
+    [count, selectedIndex, selectItem]
   );
 
-  const panResponder = useMemo(
+  const panGesture = useMemo(
     () =>
-      PanResponder.create({
-        // Claim the gesture from touch-start so drags never get stolen by child
-        // presses or a parent ScrollView; taps are detected on release.
-        onStartShouldSetPanResponder: () => draggable && countRef.current > 0,
-        onStartShouldSetPanResponderCapture: () => draggable && countRef.current > 0,
-        onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          draggable && Math.abs(gesture.dy) > 4,
-        onMoveShouldSetPanResponder: (_, gesture) =>
-          draggable && Math.abs(gesture.dy) > 4,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: (evt, gesture) => {
-          dragStartRef.current = targetRef.current;
-          tapStartPageYRef.current =
-            evt?.nativeEvent?.pageY ?? gesture?.y0 ?? 0;
-          tapMovedRef.current = false;
-          onDragStateChangeRef.current?.(true);
-        },
-        onPanResponderMove: (_, gesture) => {
-          if (Math.abs(gesture.dy) > 4) tapMovedRef.current = true;
-          if (tapMovedRef.current) {
-            applyTarget(dragStartRef.current - gesture.dy / rowH, false);
-          }
-        },
-        onPanResponderRelease: () => {
-          onDragStateChangeRef.current?.(false);
-          if (!tapMovedRef.current) {
-            // Tap: hit-test the item under the touch using current geometry.
-            const pageY = tapStartPageYRef.current;
-            const node = rootRef.current as any;
-            if (node && typeof node.measureInWindow === 'function') {
-              node.measureInWindow((_x: number, y: number, _w: number, h: number) => {
-                const localY = pageY - y;
-                const count = countRef.current;
-                let best = -1;
-                let bestDist = Infinity;
-                for (let i = 0; i < count; i++) {
-                  let d = i - posRef.current;
-                  if (loop && count > 1) {
-                    d = ((d % count) + count) % count;
-                    if (d > count / 2) d -= count;
-                  }
-                  let iy = d * rowH;
-                  if (radius > 0) {
-                    const ang = Math.max(
-                      -Math.PI / 2,
-                      Math.min(Math.PI / 2, d * tiltRad)
-                    );
-                    iy = radius * Math.sin(ang);
-                  }
-                  const dist = Math.abs(iy - (localY - h / 2));
-                  if (dist < bestDist) {
-                    bestDist = dist;
-                    best = i;
-                  }
-                }
-                if (best >= 0 && bestDist <= Math.max(rowH * 0.9, 20)) {
-                  handleWheelTap(best);
-                }
-              });
-            }
-            return;
-          }
-          applyTarget(targetRef.current, true);
-        },
-        onPanResponderTerminate: () => {
-          applyTarget(targetRef.current, true);
-          onDragStateChangeRef.current?.(false);
-        },
-      }),
-    [applyTarget, draggable, handleWheelTap, loop, radius, rowH, tiltRad]
+      Gesture.Pan()
+        .enabled(draggable && count > 0)
+        .activeOffsetY([-6, 6])
+        .failOffsetX([-20, 20])
+        .onBegin(() => {
+          'worklet';
+          cancelAnimation(position);
+          dragStart.value = position.value;
+          runOnJS(notifyDrag)(true);
+        })
+        .onUpdate((e) => {
+          'worklet';
+          const next = dragStart.value - e.translationY / rowH;
+          position.value = loop ? next : Math.max(0, Math.min(Math.max(0, count - 1), next));
+        })
+        .onEnd((e) => {
+          'worklet';
+          const projected = position.value - (e.velocityY / rowH) * 0.08;
+          const snapped = Math.round(projected);
+          const target = loop ? snapped : Math.max(0, Math.min(Math.max(0, count - 1), snapped));
+          position.value = withSpring(target, WHEEL_SPRING);
+        })
+        .onFinalize(() => {
+          'worklet';
+          runOnJS(notifyDrag)(false);
+        }),
+    [count, draggable, dragStart, loop, notifyDrag, position, rowH]
   );
 
   useEffect(() => {
@@ -319,134 +330,70 @@ export const OptionWheel: React.FC<OptionWheelProps> = ({
       e.preventDefault();
       const delta = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
       const step = Math.max(-1, Math.min(1, delta / rowH));
-      applyTarget(targetRef.current + step, false);
+      const next = position.value + step;
+      position.value = loop ? next : Math.max(0, Math.min(Math.max(0, count - 1), next));
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
-      wheelTimerRef.current = setTimeout(() => applyTarget(targetRef.current, true), 140);
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        applyTarget(Math.round(targetRef.current) - 1, true);
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-        e.preventDefault();
-        applyTarget(Math.round(targetRef.current) + 1, true);
-      }
+      wheelTimerRef.current = setTimeout(() => {
+        const snapped = Math.round(position.value);
+        position.value = withSpring(
+          loop ? snapped : Math.max(0, Math.min(Math.max(0, count - 1), snapped)),
+          WHEEL_SPRING
+        );
+      }, 140);
     };
 
     node.addEventListener('wheel', handleWheel, { passive: false });
-    node.addEventListener('keydown', handleKeyDown);
     return () => {
       node.removeEventListener('wheel', handleWheel);
-      node.removeEventListener('keydown', handleKeyDown);
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
     };
-  }, [applyTarget, rowH]);
-
-  useEffect(
-    () => () => {
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-      if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
-    },
-    []
-  );
-
-  const webRootProps =
-    Platform.OS === 'web'
-      ? ({
-          role: 'listbox',
-          tabIndex: 0,
-        } as object)
-      : {};
+  }, [count, loop, position, rowH]);
 
   return (
-    <View
-      ref={rootRef}
-      style={[styles.root, { width, height }, style]}
-      {...panResponder.panHandlers}
-      {...webRootProps}
-    >
-      {showIndicator && (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.indicator,
-            side === 'right' ? { right: Math.max(8, inset - 14) } : { left: Math.max(8, inset - 14) },
-            { backgroundColor: indicatorColor },
-          ]}
-        />
-      )}
-      {items.map((label, index) => {
-        let d = index - position;
-        if (loop && count > 1) {
-          d = ((d % count) + count) % count;
-          if (d > count / 2) d -= count;
-        }
-        const dist = Math.abs(d);
-        let x = 0;
-        let y = d * rowH;
-        let rot = 0;
-        if (radius > 0) {
-          const ang = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, d * tiltRad));
-          y = radius * Math.sin(ang);
-          x = -mirror * radius * (1 - Math.cos(ang)) * curve;
-          rot = (mirror * ang * 180) / Math.PI;
-        }
-        const progress = Math.max(0, 1 - Math.min(dist, 1));
-        const opacity = Math.max(minOpacity, 1 - dist * fade);
-        const isSelected = selectedIndex === index;
-        const anchorStyle: ViewStyle = side === 'right' ? { right: inset } : { left: inset };
-        const webTextStyle =
-          Platform.OS === 'web' && blur > 0
-            ? ({ filter: `blur(${(dist * blur).toFixed(2)}px)` } as unknown as TextStyle)
-            : undefined;
-
-        return (
-          <Pressable
-            key={`${label}-${index}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isSelected }}
-            onPress={() => handleWheelTap(index)}
+    <GestureDetector gesture={panGesture}>
+      <View ref={rootRef} style={[styles.root, { width, height }, style]}>
+        {showIndicator && (
+          <View
+            pointerEvents="none"
             style={[
-              styles.item,
-              anchorStyle,
-              hasIcons && styles.itemWithIcon,
-              {
-                opacity,
-                transform: [
-                  { translateX: x },
-                  { translateY: y - itemHeightPx / 2 },
-                  { rotate: `${rot.toFixed(3)}deg` },
-                ],
-              },
+              styles.indicator,
+              side === 'right'
+                ? { right: Math.max(8, inset - 14) }
+                : { left: Math.max(8, inset - 14) },
+              { backgroundColor: indicatorColor },
             ]}
-          >
-            {hasIcons && icons?.[index] ? (
-              <Ionicons
-                name={icons[index] as any}
-                size={iconSizePx}
-                color={blendColor(textColor, activeColor, progress)}
-              />
-            ) : null}
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.label,
-                {
-                  fontSize: fontSizePx,
-                  lineHeight: fontSizePx,
-                  fontWeight: isSelected ? '600' : '300',
-                  color: blendColor(textColor, activeColor, progress),
-                },
-                webTextStyle,
-              ]}
-            >
-              {label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
+          />
+        )}
+        {items.map((label, index) => (
+          <WheelItemRow
+            key={`${label}-${index}`}
+            label={label}
+            icon={icons?.[index]}
+            index={index}
+            count={count}
+            position={position}
+            rowH={rowH}
+            radius={radius}
+            tiltRad={tiltRad}
+            curve={curve}
+            mirror={mirror}
+            fade={fade}
+            minOpacity={minOpacity}
+            fontSizePx={fontSizePx}
+            itemHeightPx={itemHeightPx}
+            iconSizePx={iconSizePx}
+            inset={inset}
+            side={side}
+            loop={loop}
+            isSelected={selectedIndex === index}
+            textColor={textColor}
+            activeColor={activeColor}
+            hasIcons={hasIcons}
+            onTap={handleWheelTap}
+          />
+        ))}
+      </View>
+    </GestureDetector>
   );
 };
 

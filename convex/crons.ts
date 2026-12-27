@@ -27,4 +27,14 @@ crons.monthly(
   {}
 );
 
+// Adaptive behavioral notification sweep — learns each user's peak hours,
+// enforces quiet/day-off/active-timer/fatigue gatekeepers, and delivers
+// personalized EN/AR nudges via Expo Push when the moment is right.
+crons.interval(
+  "adaptiveNotificationSweep",
+  { hours: 1 },
+  internal.notifications.runAdaptiveNudgeSweep,
+  {}
+);
+
 export default crons;

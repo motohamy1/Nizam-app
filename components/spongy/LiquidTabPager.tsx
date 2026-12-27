@@ -178,37 +178,13 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
     [config.duration, progress, reducedMotion, target, tweenActive, tweenFrom, tweenLengthMs, tweenMomentum, tweenStartMs, tweenTo, velocity]
   );
 
-  useEffect(() => {
-    if (isDragging.value === 1) return;
-    if (Math.abs(target.value - activeIndex) < 0.001 && Math.abs(progress.value - activeIndex) < 0.001) {
-      return;
-    }
-    if (reducedMotion) {
-      progress.value = withTiming(activeIndex, { duration: 160 });
-      target.value = activeIndex;
-      velocity.value = 0;
-      tweenActive.value = 0;
-      if (progressValue) {
-        progressValue.value = activeIndex;
-      }
-      return;
-    }
-    const lead = target.value - progress.value;
-    target.value = activeIndex;
-    const dist = Math.min(1, Math.abs(activeIndex - progress.value));
-    tweenFrom.value = progress.value;
-    tweenTo.value = activeIndex;
-    tweenStartMs.value = Date.now();
-    tweenLengthMs.value = Math.max(220, config.duration * 920 * Math.sqrt(Math.max(0.15, dist)));
-    tweenMomentum.value = -1;
-    if (Math.abs(lead) > 0.01) {
-      tweenMomentum.value = clampNum((1.25 * lead) / (activeIndex - progress.value), 0, 1);
-    }
-    tweenActive.value = 1;
-  }, [activeIndex, config.duration, isDragging, progress, reducedMotion, target, tweenActive, tweenFrom, tweenLengthMs, tweenMomentum, tweenStartMs, tweenTo, velocity]);
-
   const hasProgressCb = Boolean(onDragProgressChange);
-  useFrameCallback((frameInfo) => {
+  const frameCallbackRef = useRef<{ setActive: (active: boolean) => void } | null>(null);
+  const setFrameActive = useCallback((active: boolean) => {
+    frameCallbackRef.current?.setActive(active);
+  }, []);
+
+  const frameCallback = useFrameCallback((frameInfo) => {
     'worklet';
     const dt = clampNum((frameInfo.timeSincePreviousFrame ?? 16.6) / 1000, 0.001, 0.05);
     const before = progress.value;
@@ -229,7 +205,10 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
         target.value = tweenTo.value;
         velocity.value = 0;
         tweenActive.value = 0;
+        runOnJS(setFrameActive)(false);
       }
+    } else {
+      runOnJS(setFrameActive)(false);
     }
     if (progressValue) {
       progressValue.value = progress.value;
@@ -237,7 +216,39 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
     if (hasProgressCb && (isDragging.value === 1 || tweenActive.value === 1)) {
       runOnJS(notifyProgress)(progress.value);
     }
-  });
+  }, false);
+  frameCallbackRef.current = frameCallback;
+
+  useEffect(() => {
+    if (isDragging.value === 1) return;
+    if (Math.abs(target.value - activeIndex) < 0.001 && Math.abs(progress.value - activeIndex) < 0.001) {
+      return;
+    }
+    if (reducedMotion) {
+      progress.value = withTiming(activeIndex, { duration: 160 });
+      target.value = activeIndex;
+      velocity.value = 0;
+      tweenActive.value = 0;
+      setFrameActive(false);
+      if (progressValue) {
+        progressValue.value = activeIndex;
+      }
+      return;
+    }
+    const lead = target.value - progress.value;
+    target.value = activeIndex;
+    const dist = Math.min(1, Math.abs(activeIndex - progress.value));
+    tweenFrom.value = progress.value;
+    tweenTo.value = activeIndex;
+    tweenStartMs.value = Date.now();
+    tweenLengthMs.value = Math.max(220, config.duration * 920 * Math.sqrt(Math.max(0.15, dist)));
+    tweenMomentum.value = -1;
+    if (Math.abs(lead) > 0.01) {
+      tweenMomentum.value = clampNum((1.25 * lead) / (activeIndex - progress.value), 0, 1);
+    }
+    tweenActive.value = 1;
+    setFrameActive(true);
+  }, [activeIndex, config.duration, isDragging, progress, progressValue, reducedMotion, setFrameActive, target, tweenActive, tweenFrom, tweenLengthMs, tweenMomentum, tweenStartMs, tweenTo, velocity]);
 
   const panGesture = useMemo(() => {
     const w = Math.max(1, layout.width);
@@ -258,6 +269,7 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
         lastDragTime.value = Date.now();
         crossedThreshold.value = 0;
         pointerY.value = clampNum(e.y / h, 0.08, 0.92);
+        runOnJS(setFrameActive)(true);
         runOnJS(notifyDragActive)(true);
       })
       .onUpdate((e) => {
@@ -297,6 +309,9 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
         isDragging.value = 0;
         runOnJS(notifyDragActive)(false);
         startTween(nextPage, true);
+        if (tweenActive.value === 1) {
+          runOnJS(setFrameActive)(true);
+        }
         if (nextPage !== originPage) {
           runOnJS(fireHapticLight)();
           runOnJS(notifyIndex)(nextPage);
@@ -308,6 +323,9 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
           isDragging.value = 0;
           runOnJS(notifyDragActive)(false);
           startTween(Math.round(target.value) as 0 | 1, true);
+          if (tweenActive.value === 1) {
+            runOnJS(setFrameActive)(true);
+          }
         }
       });
   }, [
@@ -318,6 +336,7 @@ export const LiquidTabPager: React.FC<LiquidTabPagerProps> = ({
     enabled,
     fireHapticLight,
     fireHapticTick,
+    setFrameActive,
     hasLock,
     isArabic,
     isDragging,
