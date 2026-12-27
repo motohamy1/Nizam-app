@@ -1,5 +1,5 @@
 ---
-name: Nizam
+name: Nizamy
 description: Dual-register quartet system — obsidian dark with pastel accents (#f6e5f9 family), daylight light with saturated same-hue inks, clean typography, rich contrast
 colors:
   bg: "#0E0F14"
@@ -41,6 +41,9 @@ colorsLight:
     mint: "#007973"
     lavender: "#6C38E9"
 typography:
+  brandVoice:
+    fontFamily: "OleoScript_700Bold"
+    usage: "Logo, Splash Screen, Onboarding welcome, Auth header, and App Store hero headlines ONLY (Nizamy ✦)"
   display:
     fontFamily: "Archivo Black"
     fontSize: "32px"
@@ -78,7 +81,7 @@ spacing:
   xxxl: "64px"
 ---
 
-# Design System: Nizam (Precision Quartet, Two Registers)
+# Design System: Nizamy (Precision Quartet, Two Registers)
 
 ## 1. Overview
 

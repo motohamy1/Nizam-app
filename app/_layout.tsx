@@ -21,6 +21,7 @@ import {
   Cairo_900Black,
 } from '@expo-google-fonts/cairo';
 import { ArchivoBlack_400Regular } from '@expo-google-fonts/archivo-black';
+import { OleoScript_700Bold } from '@expo-google-fonts/oleo-script';
 
 enableFreeze(true);
 // Prevent the splash screen from auto-hiding before asset loading is complete.
@@ -68,6 +69,7 @@ function RootLayoutContent() {
     Cairo_800ExtraBold,
     Cairo_900Black,
     ArchivoBlack_400Regular,
+    OleoScript_700Bold,
   });
 
   const { isLoading, setLanguage } = useAuth();

@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Dimensions,
+  Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,10 +26,10 @@ interface Slide {
 const SLIDES: Slide[] = [
   {
     icon: 'checkmark-done-circle-outline',
-    titleEn: 'Welcome to ToDoIt',
-    titleAr: 'مرحباً بك في ToDoIt',
-    descEn: 'Your premium task manager. Stay focused, organized, and on top of everything.',
-    descAr: 'مدير مهامك المتميز. ابقَ مركزاً ومنظماً وفوق كل شيء.',
+    titleEn: 'Welcome to Nizamy',
+    titleAr: 'مرحباً بك في نظامي',
+    descEn: 'Your intelligent task & life orchestrator. Stay focused, organized, and on top of everything.',
+    descAr: 'منظم مهامك وحياتك الذكي. ابقَ مركزاً ومنظماً وفوق كل شيء.',
     accentColor: '#dbd4fd',
   },
   {
@@ -84,8 +85,13 @@ export default function WelcomeOnboarding({ onComplete }: Props) {
     return (
       <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
         <View style={styles.logoRow}>
-          <Ionicons name="checkmark-done-circle" size={48} color={colors.primary} />
-          <Text style={[styles.appName, { color: colors.surfaceText }]}>ToDoIt</Text>
+          <Image
+            source={require('@/assets/images/nizam.png')}
+            style={styles.logoMark}
+          />
+          <Text style={[styles.appName, { color: colors.primary }]}>
+            Nizamy <Text style={styles.brandSpark}>✦</Text>
+          </Text>
         </View>
 
         <Text style={[styles.langTitle, { color: colors.surfaceText }]}>Choose Your Language</Text>
@@ -193,10 +199,19 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 8,
   },
+  logoMark: {
+    width: 48,
+    height: 48,
+    borderRadius: 13,
+  },
   appName: {
-    fontSize: 36,
-    fontWeight: '800',
-    letterSpacing: -1,
+    fontFamily: 'OleoScript_700Bold',
+    fontSize: 38,
+    lineHeight: 46,
+    letterSpacing: -0.5,
+  },
+  brandSpark: {
+    fontSize: 22,
   },
   langTitle: {
     fontSize: 28,

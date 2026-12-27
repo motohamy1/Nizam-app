@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Nizam",
+    "name": "Nizamy",
     "slug": "nizam",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -19,7 +19,7 @@
     "android": {
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#0E0F14",
+        "backgroundColor": "#6C38E9",
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png"
       },
@@ -63,7 +63,7 @@
         "expo-notifications",
         {
           "icon": "./assets/images/adaptive-icon-monochrome.png",
-          "color": "#5E5CE6",
+          "color": "#6C38E9",
           "defaultChannel": "reminders_v3_reminder",
           "sounds": [
             "./assets/alarm_tone.wav",

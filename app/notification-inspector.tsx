@@ -225,7 +225,7 @@ export default function NotificationInspectorScreen() {
                     timerStartTime: Date.now(),
                     timerDuration: 25 * 60 * 1000,
                     timerDirection: 'down',
-                    projectName: 'Nizam',
+                    projectName: 'Nizamy',
                   },
                   language
                 )
@@ -261,7 +261,7 @@ export default function NotificationInspectorScreen() {
               onPress={() =>
                 showNotificationToast({
                   title: 'Focus session complete',
-                  body: '25m logged to Nizam',
+                  body: '25m logged to Nizamy',
                   tone: 'success',
                 })
               }

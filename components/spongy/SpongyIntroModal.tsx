@@ -148,7 +148,7 @@ export const SpongyIntroModal: React.FC<SpongyIntroModalProps> = ({
               <TextInput
                 value={priority}
                 onChangeText={setPriority}
-                placeholder={isArabic ? 'مثال: إطلاق النسخة الأولى' : 'e.g. Ship v1 of Nizam'}
+                placeholder={isArabic ? 'مثال: إطلاق النسخة الأولى' : 'e.g. Ship v1 of Nizamy'}
                 placeholderTextColor={colors.textMuted}
                 style={[
                   styles.input,

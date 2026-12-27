@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, StatusBar, Image } from 'react-native';
 import { KeyboardAwareFormScrollView } from '@/components/keyboard';
 import { useAction } from 'convex/react';
 import { api } from '@/convex/_generated/api';
@@ -180,9 +180,12 @@ const AuthScreen = () => {
           keyboardShouldPersistTaps="handled"
         >
             <View style={styles.header}>
-              <View style={[styles.logoContainer, { backgroundColor: colors.primary, shadowColor: colors.text }]}>
-                <Ionicons name="checkbox" size={40} color={colors.primaryText} />
+              <View style={[styles.logoContainer, { backgroundColor: '#6C38E9', shadowColor: colors.text, overflow: 'hidden' }]}>
+                <Image source={require('@/assets/images/nizam.png')} style={{ width: '100%', height: '100%' }} />
               </View>
+              <Text style={{ fontFamily: 'OleoScript_700Bold', fontSize: 32, lineHeight: 40, color: colors.primary, marginBottom: 4 }}>
+                Nizamy <Text style={{ fontSize: 18 }}>✦</Text>
+              </Text>
               <Text style={[styles.title, { color: colors.text }]}>
                 {isLogin ? (isArabic ? 'مرحباً بعودتك' : 'Welcome Back') : (isArabic ? 'إنشاء حساب' : 'Create Account')}
               </Text>
