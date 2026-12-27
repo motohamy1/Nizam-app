@@ -75,5 +75,8 @@
     "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
   },
+  "overrides": {
+    "@expo/image-utils": "^0.12.7"
+  },
   "private": true
 }
