@@ -359,6 +359,7 @@ export interface UpdateTaskDomainInput {
   location?: string;
   meetingLink?: string;
   startMs?: number;
+  endMs?: number;
   scheduledDate?: number;
   durationMs?: number;
   timerDirection?: TimerDirection;
@@ -479,12 +480,12 @@ export function buildUpdateTaskPatch(
   let nextDur: number | undefined = requestedDur ?? existingDur;
 
   // Invariant: Switching to/keeping countdown requires duration > 0
-  if (requestedDir === "down" && !nextDur) {
+  if ((requestedDir === "down" || nextDir === "down") && !nextDur) {
     return {
       ok: false,
       errorCode: "COUNTDOWN_REQUIRES_DURATION",
       errorMessage:
-        "Cannot switch to countdown (Time Down) because this task has no duration yet. Provide durationMinutes (or ask the user how long it should run).",
+        "Cannot use countdown (Time Down) because this task has no timerDuration set yet. Pass durationMinutes > 0 (e.g. from conversation history or ask the user), OR set timerDirection='up' if they want an open elapsed timer.",
     };
   }
 
@@ -567,14 +568,42 @@ export function buildUpdateTaskPatch(
 
   if (timerTimingChanged) {
     if (nextStatus === "done") {
-      if (wasRunning && typeof existing.timerStartTime === "number") {
+      const hasExplicitRange =
+        targetStartMs !== undefined ||
+        input.endMs !== undefined ||
+        requestedDur !== undefined;
+
+      if (hasExplicitRange) {
+        const finalStart =
+          targetStartMs ??
+          existing.timerFirstStartTime ??
+          existing.dueDate ??
+          (requestedDur ? nowMs - requestedDur : nowMs);
+        const finalEnd =
+          input.endMs !== undefined && input.endMs > finalStart
+            ? input.endMs
+            : requestedDur
+            ? finalStart + requestedDur
+            : Math.max(finalStart + 60000, nowMs);
+        const finalWorked = Math.max(60000, finalEnd - finalStart);
+
+        setField("dueDate", finalStart);
+        setField("date", input.scheduledDate ?? finalStart);
+        setField("timerFirstStartTime", finalStart);
+        setField("completedAt", finalEnd);
+        setField("actualDurationMs", finalWorked);
+        undoSnapshot.timerSegments = existing.timerSegments ?? null;
+        patch.timerSegments = [{ startedAt: finalStart, endedAt: finalEnd }];
+      } else if (wasRunning && typeof existing.timerStartTime === "number") {
         setField("actualDurationMs", Math.max(0, computeWorkedMs(existing, nowMs)));
         const closed = closeSegment(existing.timerSegments, existing.timerStartTime, nowMs);
         undoSnapshot.timerSegments = existing.timerSegments ?? null;
         patch.timerSegments = closed.segments;
+        setField("completedAt", existing.completedAt ?? nowMs);
+      } else {
+        setField("completedAt", existing.completedAt ?? nowMs);
       }
       setField("status", "done");
-      setField("completedAt", existing.completedAt ?? nowMs);
       setField("timerStartTime", undefined);
       setField("timeLeftAtPause", undefined);
       setField("timerPausedAt", undefined);
@@ -1120,6 +1149,21 @@ export function buildTaskReceiptSummary(
 ): string {
   const s = summarizeTaskState(task, nowMs, timeZoneOffsetMins);
   const parts: string[] = [`${verb}: ${task.text}`];
+  if (task.status === "done") {
+    const startPart = s.startLocal || "";
+    const endPart =
+      typeof task.completedAt === "number"
+        ? `→${formatLocalTimeOnly(task.completedAt, timeZoneOffsetMins)}`
+        : "";
+    const durPart =
+      typeof s.elapsedMinutes === "number" && s.elapsedMinutes > 0
+        ? ` (${formatDurationLabel(s.elapsedMinutes * 60000)})`
+        : "";
+    if (startPart || durPart) {
+      parts.push(`${startPart}${endPart}${durPart}`.trim());
+    }
+    return parts.join(" · ");
+  }
   if (s.timerDirection === "down") {
     const startPart = s.startLocal ? `${s.startLocal}` : "";
     const endPart = s.expectedEndLocal ? `→${s.expectedEndLocal}` : "";

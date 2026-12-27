@@ -1090,6 +1090,7 @@ export const executeSpongyToolBatch = internalMutation({
                 description: input.description,
                 priority: input.priority,
                 startMs: win.startMs,
+                endMs: win.endMs,
                 durationMs: win.durationMs,
                 timerDirection:
                   input.timerDirection === "up" || input.timerDirection === "down"
@@ -1128,22 +1129,37 @@ export const executeSpongyToolBatch = internalMutation({
             effects.push(...domainRes.data.effects);
 
             const updatedDoc = (await ctx.db.get(todo._id))!;
-            // Avoid double-logging on completion
-            if (act === "complete" || convexPatch.status === "done") {
+            // Keep linked activityLog in sync for completed tasks (and avoid double-logging)
+            if (act === "complete" || updatedDoc.status === "done") {
               const dayKey = updatedDoc.originDayKey || args.dayKey;
               const existingLogs = await ctx.db
                 .query("activityLogs")
                 .withIndex("by_user_dayKey", (q) => q.eq("userId", args.userId).eq("dayKey", dayKey))
                 .take(60);
-              const alreadyLogged = existingLogs.some(
+              const linkedLog = existingLogs.find(
                 (l) => !l.isDeleted && l.linkedTodoId === todo._id
               );
-              if (!alreadyLogged) {
-                const dur = Math.max(
-                  60000,
-                  updatedDoc.actualDurationMs ?? computeWorkedMs(updatedDoc as TaskLike, nowMs) ?? 15 * 60000
-                );
-                const start = updatedDoc.timerFirstStartTime ?? updatedDoc.dueDate;
+              const start = updatedDoc.timerFirstStartTime ?? updatedDoc.dueDate;
+              const dur = Math.max(
+                60000,
+                updatedDoc.actualDurationMs ?? computeWorkedMs(updatedDoc as TaskLike, nowMs) ?? 15 * 60000
+              );
+              const end =
+                typeof updatedDoc.completedAt === "number" && start && updatedDoc.completedAt > start
+                  ? updatedDoc.completedAt
+                  : start
+                  ? start + dur
+                  : undefined;
+
+              if (linkedLog) {
+                await ctx.db.patch(linkedLog._id, {
+                  title: updatedDoc.text,
+                  startTime: start,
+                  endTime: end,
+                  durationMs: dur,
+                  isFuzzyDuration: !start,
+                });
+              } else {
                 await ctx.db.insert("activityLogs", {
                   userId: args.userId,
                   dayKey,
@@ -1151,7 +1167,7 @@ export const executeSpongyToolBatch = internalMutation({
                   bucket: "planned_focus",
                   actor: "spongy",
                   startTime: start,
-                  endTime: start ? start + dur : undefined,
+                  endTime: end,
                   durationMs: dur,
                   isFuzzyDuration: !start,
                   source: args.isAudio ? "voice" : "chat",
@@ -1680,6 +1696,7 @@ export const executeSpongyToolBatch = internalMutation({
                 nowMs,
                 status: targetStatus,
                 startMs: win.startMs,
+                endMs: win.endMs,
                 durationMs: win.durationMs,
                 timerDirection:
                   input.timerDirection === "up" || input.timerDirection === "down"

@@ -19,8 +19,9 @@ import type {
 import type { DomainEffect } from "./timerDomain";
 
 const MAX_AGENT_STEPS = 4;
-const STEP_TIMEOUT_MS = 12000;
-const TOTAL_BUDGET_MS = 22000;
+const GEMINI_STEP_TIMEOUT_MS = 7500;
+const GROQ_STEP_TIMEOUT_MS = 9000;
+const PROVIDER_BUDGET_MS = 20000;
 
 export interface AgentOrchestrationArgs {
   userId: Id<"users"> | string;
@@ -138,6 +139,7 @@ CORE PRINCIPLES (STRICT):
 4. Distinguish LIVE TASKS vs RETROACTIVE FINISHED LOGS:
    - Actively working now OR started earlier and STILL working ("started at 8, still working", "I've been working 2h, time up") -> manage_task(create or update) with status="in_progress", startTime={localTime:"08:00"}.
    - Countdown ("time down", "timer down", "countdown") -> timerDirection="down" + durationMinutes > 0. If user didn't give duration and it's not in conversation history, ASK concisely before switching!
+   - If a countdown task's start + duration already ended before current time (tool returns alreadyElapsed=true, e.g. started 08:00 for 2.5h -> ended 10:30, while now is 14:16), do NOT leave a dead 00:00 live timer: either mark it status="done" (08:00–10:30) if that past block is finished, OR ask whether to switch it to Time Up (08:00 -> now) or extend the duration past now!
    - Stopwatch ("time up", "elapsed") -> timerDirection="up" (+ startTime or hasElapsedTimeOnly=true with durationMinutes).
    - Finished past work / breaks / drift -> manage_activity_log(log) or manage_task(status="done").
 5. Returning to a completed morning task later ("worked another 30m on X, add it to morning task") -> use control_timer(action="add_work_session") with sessionMode:
@@ -517,10 +519,10 @@ async function runGeminiAgentLoop(
   trace: ToolTraceEntry[];
   effects: DomainEffect[];
 } | null> {
-  const models: Array<{ name: string; useThinkingLevel: boolean }> = [
-    { name: "gemini-3.8-flash", useThinkingLevel: true },
-    { name: "gemini-3.6-flash", useThinkingLevel: true },
-    { name: "gemini-flash-latest", useThinkingLevel: false },
+  const models: Array<{ name: string; thinkingMode: "level_low" | "budget_512" | "none" }> = [
+    { name: "gemini-3.5-flash-lite", thinkingMode: "level_low" },
+    { name: "gemini-3.8-flash", thinkingMode: "level_low" },
+    { name: "gemini-flash-latest", thinkingMode: "budget_512" },
   ];
   const geminiTools = toGeminiTools();
 
@@ -552,9 +554,10 @@ async function runGeminiAgentLoop(
     { role: "user", parts: initialUserParts },
   ];
 
+  const providerStart = Date.now();
   // Try cascade only on step 1 if provider fails before any mutation ran
   for (let step = 0; step < MAX_AGENT_STEPS; step++) {
-    if (Date.now() - startedAtMs > TOTAL_BUDGET_MS) {
+    if (Date.now() - providerStart > PROVIDER_BUDGET_MS) {
       if (allReceipts.length > 0 || allTrace.length > 0) {
         return {
           completed: true,
@@ -576,8 +579,10 @@ async function runGeminiAgentLoop(
         const generationConfig: Record<string, any> = {
           maxOutputTokens: 2048,
         };
-        if (m.useThinkingLevel) {
+        if (m.thinkingMode === "level_low") {
           generationConfig.thinkingConfig = { thinkingLevel: "low" };
+        } else if (m.thinkingMode === "budget_512") {
+          generationConfig.thinkingConfig = { thinkingBudget: 512 };
         }
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${m.name}:generateContent?key=${geminiApiKey}`,
@@ -590,17 +595,18 @@ async function runGeminiAgentLoop(
               tools: geminiTools,
               generationConfig,
             }),
-            signal: AbortSignal.timeout(STEP_TIMEOUT_MS),
+            signal: AbortSignal.timeout(GEMINI_STEP_TIMEOUT_MS),
           }
         );
         if (res.ok) {
           candidateData = await res.json();
           activeModel = m;
+          console.info(`Spongy Gemini ${m.name} ok (step ${step})`);
           break;
         }
         console.warn(`Spongy Gemini ${m.name} error (${res.status}):`, await res.text());
-      } catch (e) {
-        console.warn(`Spongy Gemini ${m.name} exception:`, e);
+      } catch (e: any) {
+        console.warn(`Spongy Gemini ${m.name} exception:`, e?.name, e?.message || e);
       }
     }
 
@@ -736,8 +742,9 @@ async function runGroqAgentLoop(
     { role: "user", content: userText },
   ];
 
+  const providerStart = Date.now();
   for (let step = 0; step < MAX_AGENT_STEPS; step++) {
-    if (Date.now() - startedAtMs > TOTAL_BUDGET_MS) {
+    if (Date.now() - providerStart > PROVIDER_BUDGET_MS) {
       if (allReceipts.length > 0 || allTrace.length > 0) {
         return {
           completed: true,
@@ -768,16 +775,17 @@ async function runGroqAgentLoop(
             tool_choice: "auto",
             temperature: 0.2,
           }),
-          signal: AbortSignal.timeout(STEP_TIMEOUT_MS),
+          signal: AbortSignal.timeout(GROQ_STEP_TIMEOUT_MS),
         });
         if (res.ok) {
           data = await res.json();
           activeModel = m;
+          console.info(`Spongy Groq ${m} ok (step ${step})`);
           break;
         }
         console.warn(`Spongy Groq ${m} error (${res.status}):`, await res.text());
-      } catch (e) {
-        console.warn(`Spongy Groq ${m} exception:`, e);
+      } catch (e: any) {
+        console.warn(`Spongy Groq ${m} exception:`, e?.name, e?.message || e);
       }
     }
 
