@@ -248,6 +248,16 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   const textAlign = isArabic ? 'right' : 'left';
   const rowDir = isArabic ? styles.rowRtl : undefined;
 
+  // Single source of truth for task controls so running/paused/planned states
+  // never diverge or render inverted controls.
+  const taskDoc = slot.runningTodo || slot.todo;
+  const isInteractiveTaskSlot = Boolean(
+    taskDoc && (slot.kind === 'live' || slot.kind === 'planned') && !taskDoc.autoCompletedAt
+  );
+  const taskStatus: string = taskDoc?.status || 'not_started';
+  const isTaskRunning = taskStatus === 'in_progress';
+  const isTaskPaused = taskStatus === 'paused';
+
   return (
     <View style={styles.overlay} pointerEvents="box-none">
       <Pressable
@@ -482,92 +492,72 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                 </>
               )}
 
-              {slot.kind === 'live' && slot.runningTodo && (
+              {isInteractiveTaskSlot && taskDoc && (
                 <>
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      onPauseTask(slot.runningTodo);
-                      onClose();
-                    }}
-                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.cream }]}
-                  >
-                    <Ionicons name="pause" size={11} color={palette.onCream} />
-                    <Text style={[styles.pillText, { color: palette.onCream }]}>
-                      {isArabic ? 'إيقاف' : 'Pause'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      onCompleteTask(slot.runningTodo);
-                      onClose();
-                    }}
-                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
-                  >
-                    <Ionicons name="checkmark" size={12} color={palette.onLime} />
-                    <Text style={[styles.pillText, { color: palette.onLime }]}>
-                      {isArabic ? 'إنهاء' : 'Finish'}
-                    </Text>
-                  </TouchableOpacity>
-                  {onOpenTaskDetails && (
+                  {isTaskRunning ? (
                     <TouchableOpacity
                       activeOpacity={0.84}
                       onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        onPauseTask(taskDoc);
                         onClose();
-                        onOpenTaskDetails(slot.runningTodo._id);
                       }}
-                      style={[
-                        styles.pill,
-                        styles.pillGhost,
-                        styles.pillIconRow,
-                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
-                      ]}
+                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.cream }]}
                     >
-                      <Ionicons name="options-outline" size={11} color={palette.ink} />
-                      <Text style={[styles.pillText, { color: palette.ink }]}>
-                        {isArabic ? 'التفاصيل' : 'Details'}
+                      <Ionicons name="pause" size={11} color={palette.onCream} />
+                      <Text style={[styles.pillText, { color: palette.onCream }]}>
+                        {isArabic ? 'إيقاف' : 'Pause'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                        onStartTaskFocus(taskDoc);
+                        onClose();
+                      }}
+                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
+                    >
+                      <Ionicons name="play" size={11} color={palette.onLime} />
+                      <Text style={[styles.pillText, { color: palette.onLime }]}>
+                        {isTaskPaused
+                          ? isArabic
+                            ? 'متابعة'
+                            : 'Continue'
+                          : isArabic
+                          ? 'ابدأ'
+                          : 'Start'}
                       </Text>
                     </TouchableOpacity>
                   )}
-                </>
-              )}
-
-              {slot.kind === 'live' && !slot.runningTodo && slot.todo?.status === 'paused' && (
-                <>
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                      onStartTaskFocus(slot.todo);
-                      onClose();
-                    }}
-                    style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
-                  >
-                    <Ionicons name="play" size={11} color={palette.onLime} />
-                    <Text style={[styles.pillText, { color: palette.onLime }]}>
-                      {isArabic ? 'متابعة' : 'Continue'}
-                    </Text>
-                  </TouchableOpacity>
                   <TouchableOpacity
                     activeOpacity={0.84}
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
-                      onCompleteTask(slot.todo);
+                      onCompleteTask(taskDoc);
                       onClose();
                     }}
                     style={[
                       styles.pill,
-                      styles.pillGhost,
+                      !isTaskRunning && styles.pillGhost,
                       styles.pillIconRow,
-                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                      isTaskRunning
+                        ? { backgroundColor: palette.lime }
+                        : { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
                     ]}
                   >
-                    <Ionicons name="checkmark" size={12} color={palette.ink} />
-                    <Text style={[styles.pillText, { color: palette.ink }]}>
+                    <Ionicons
+                      name="checkmark"
+                      size={12}
+                      color={isTaskRunning ? palette.onLime : palette.ink}
+                    />
+                    <Text
+                      style={[
+                        styles.pillText,
+                        { color: isTaskRunning ? palette.onLime : palette.ink },
+                      ]}
+                    >
                       {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
                   </TouchableOpacity>
@@ -577,7 +567,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       onPress={() => {
                         Haptics.selectionAsync().catch(() => {});
                         onClose();
-                        onOpenTaskDetails(slot.todo._id);
+                        onOpenTaskDetails(taskDoc._id);
                       }}
                       style={[
                         styles.pill,
@@ -595,7 +585,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                 </>
               )}
 
-              {slot.kind === 'live' && !slot.runningTodo && slot.todo?.autoCompletedAt && (
+              {slot.kind === 'live' && !isTaskRunning && slot.todo?.autoCompletedAt && (
                 <>
                   {onConfirmAutoDone && (
                     <TouchableOpacity
@@ -676,88 +666,6 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       {isArabic ? 'بالصوت' : 'Voice'}
                     </Text>
                   </TouchableOpacity>
-                </>
-              )}
-
-              {slot.kind === 'planned' && slot.todo && (
-                <>
-                  {slot.todo.status === 'in_progress' ? (
-                    <TouchableOpacity
-                      activeOpacity={0.84}
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                        onPauseTask(slot.todo);
-                        onClose();
-                      }}
-                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.cream }]}
-                    >
-                      <Ionicons name="pause" size={11} color={palette.onCream} />
-                      <Text style={[styles.pillText, { color: palette.onCream }]}>
-                        {isArabic ? 'إيقاف' : 'Pause'}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <TouchableOpacity
-                      activeOpacity={0.84}
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                        onStartTaskFocus(slot.todo);
-                        onClose();
-                      }}
-                      style={[styles.pill, styles.pillIconRow, { backgroundColor: palette.lime }]}
-                    >
-                      <Ionicons name="play" size={11} color={palette.onLime} />
-                      <Text style={[styles.pillText, { color: palette.onLime }]}>
-                        {slot.todo.status === 'paused'
-                          ? isArabic
-                            ? 'متابعة'
-                            : 'Continue'
-                          : isArabic
-                          ? 'ابدأ'
-                          : 'Start'}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      onCompleteTask(slot.todo);
-                      onClose();
-                    }}
-                    style={[
-                      styles.pill,
-                      styles.pillGhost,
-                      styles.pillIconRow,
-                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
-                    ]}
-                  >
-                    <Ionicons name="checkmark" size={12} color={palette.ink} />
-                    <Text style={[styles.pillText, { color: palette.ink }]}>
-                      {isArabic ? 'إنهاء' : 'Finish'}
-                    </Text>
-                  </TouchableOpacity>
-                  {onOpenTaskDetails && (
-                    <TouchableOpacity
-                      activeOpacity={0.84}
-                      onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
-                        onClose();
-                        onOpenTaskDetails(slot.todo._id);
-                      }}
-                      style={[
-                        styles.pill,
-                        styles.pillGhost,
-                        styles.pillIconRow,
-                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
-                      ]}
-                    >
-                      <Ionicons name="options-outline" size={11} color={palette.ink} />
-                      <Text style={[styles.pillText, { color: palette.ink }]}>
-                        {isArabic ? 'التفاصيل' : 'Details'}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
                 </>
               )}
 

@@ -20,6 +20,7 @@ interface SpongyReceiptCardProps {
     mode: 'trim' | 'keep_both'
   ) => void;
   onActivateReceiptTarget?: (item: any) => void;
+  todoStatusById?: Record<string, string>;
 }
 
 export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
@@ -32,6 +33,7 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
   onConfirmLink,
   onResolveOverlap,
   onActivateReceiptTarget,
+  todoStatusById,
 }) => {
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
@@ -144,29 +146,65 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
                 {item.summary}
               </Text>
               <View style={[styles.itemActions, isArabic && styles.rowRtl]}>
-                {onActivateReceiptTarget &&
-                  !item.undone &&
-                  item.targetId &&
-                  (item.kind === 'activity_log' ||
-                    (item.kind === 'todo_created' &&
-                      !String(item.summary || '').startsWith('Created & started'))) && (
-                    <TouchableOpacity
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                        onActivateReceiptTarget(item);
-                      }}
-                      style={[
-                        styles.startChip,
-                        { backgroundColor: palette.lime },
-                        isArabic && styles.rowRtl,
-                      ]}
-                    >
-                      <Ionicons name="play" size={10} color={palette.onLime} />
-                      <Text style={[styles.startLabel, { color: palette.onLime }]}>
-                        {isArabic ? 'تشغيل' : 'Start'}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
+                {(() => {
+                  const targetStatus =
+                    item.kind === 'todo_created' && item.targetId
+                      ? todoStatusById?.[String(item.targetId)]
+                      : undefined;
+                  const alreadyRunning = targetStatus === 'in_progress';
+                  const alreadyDone = targetStatus === 'done';
+                  if (alreadyRunning && !item.undone) {
+                    return (
+                      <View
+                        style={[
+                          styles.startChip,
+                          { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.lime },
+                          isArabic && styles.rowRtl,
+                        ]}
+                      >
+                        <Ionicons name="radio-button-on" size={9} color={palette.lime} />
+                        <Text style={[styles.startLabel, { color: palette.lime }]}>
+                          {isArabic ? 'نشط' : 'Live'}
+                        </Text>
+                      </View>
+                    );
+                  }
+                  if (
+                    !alreadyDone &&
+                    onActivateReceiptTarget &&
+                    !item.undone &&
+                    item.targetId &&
+                    (item.kind === 'activity_log' ||
+                      (item.kind === 'todo_created' &&
+                        !String(item.summary || '').startsWith('Created & started')))
+                  ) {
+                    return (
+                      <TouchableOpacity
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                          onActivateReceiptTarget(item);
+                        }}
+                        style={[
+                          styles.startChip,
+                          { backgroundColor: palette.lime },
+                          isArabic && styles.rowRtl,
+                        ]}
+                      >
+                        <Ionicons name="play" size={10} color={palette.onLime} />
+                        <Text style={[styles.startLabel, { color: palette.onLime }]}>
+                          {targetStatus === 'paused'
+                            ? isArabic
+                              ? 'متابعة'
+                              : 'Resume'
+                            : isArabic
+                            ? 'تشغيل'
+                            : 'Start'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  }
+                  return null;
+                })()}
                 {item.canUndo && !item.undone && (
                   <TouchableOpacity
                     onPress={() => {

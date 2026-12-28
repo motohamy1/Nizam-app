@@ -607,7 +607,7 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
     const cornerRadius = isDual ? 4.5 : 6;
     const lineWidth = Math.max(4, barWidth * 0.44);
     const borderStroke = isDual ? 1.5 : 1.8;
-    const MIN_CAPSULE_ARC_PX = 8;
+    const MIN_CAPSULE_ARC_PX = 10;
     const baseRoundStart = segment.roundStart !== false;
     const baseRoundEnd = segment.roundEnd !== false;
 
@@ -621,12 +621,20 @@ const ContinuousRailSegment: React.FC<ContinuousRailSegmentProps> = React.memo(
       let sDeg = startDegRaw;
       let eDeg = endDegRaw;
       // Minimum visual pill guard: prevent ultra-short live slices (e.g. 10s-2m)
-      // from collapsing into a sharp jagged triangle/shard
-      if (rawSpanDeg > 0 && rawArcPx < MIN_CAPSULE_ARC_PX && baseRoundStart && baseRoundEnd) {
+      // from collapsing into sharp corners or a jagged sliver
+      if (rawSpanDeg > 0 && rawArcPx < MIN_CAPSULE_ARC_PX && (baseRoundStart || baseRoundEnd)) {
         const minDeg = (MIN_CAPSULE_ARC_PX / r) * (180 / Math.PI);
-        const mid = (startDegRaw + endDegRaw) / 2;
-        sDeg = mid + minDeg / 2;
-        eDeg = mid - minDeg / 2;
+        if (baseRoundStart && baseRoundEnd) {
+          const mid = (startDegRaw + endDegRaw) / 2;
+          sDeg = mid + minDeg / 2;
+          eDeg = mid - minDeg / 2;
+        } else if (baseRoundStart) {
+          sDeg = startDegRaw;
+          eDeg = Math.min(endDegRaw, startDegRaw - minDeg);
+        } else {
+          eDeg = endDegRaw;
+          sDeg = Math.max(startDegRaw, endDegRaw + minDeg);
+        }
       }
 
       const clippedStart = sDeg > maxVisibleDeg;

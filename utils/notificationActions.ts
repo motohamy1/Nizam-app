@@ -17,6 +17,7 @@ import {
   type TimerNotificationData,
 } from './notifications';
 import { computeActualDurationMs } from './timerActions';
+import { clearPendingOverlay } from './offlineStorage';
 import { dismissActiveTimerNotifee, dismissNotifeeById } from './notifeeBridge';
 
 const apiAny = api as any;
@@ -111,6 +112,7 @@ export async function executeNotificationAction(input: ExecuteActionInput): Prom
     }
 
     if (actionId === TIMER_ACTIONS.PAUSE) {
+      clearPendingOverlay(taskIdRaw);
       await bgConvex.mutation(api.todos.pauseTimer, { id: taskId });
       await cancelTaskNotification(taskIdRaw);
       const updated = await bgConvex.query(api.todos.getById, { id: taskId });
@@ -124,6 +126,7 @@ export async function executeNotificationAction(input: ExecuteActionInput): Prom
     }
 
     if (actionId === TIMER_ACTIONS.RESUME || actionId === REMINDER_ACTIONS.START_FOCUS) {
+      clearPendingOverlay(taskIdRaw);
       await bgConvex.mutation(api.todos.startTimer, { id: taskId });
       const updated = await bgConvex.query(api.todos.getById, { id: taskId });
       if (updated) {
@@ -177,6 +180,7 @@ export async function executeNotificationAction(input: ExecuteActionInput): Prom
     }
 
     if (actionId === TIMER_ACTIONS.DONE || actionId === RUNAWAY_ACTIONS.WRAP_UP) {
+      clearPendingOverlay(taskIdRaw);
       const actualDurationMs = computeActualDurationMs(
         {
           _id: String(task._id),
@@ -200,6 +204,7 @@ export async function executeNotificationAction(input: ExecuteActionInput): Prom
     }
 
     if (actionId === TIMER_ACTIONS.RESET) {
+      clearPendingOverlay(taskIdRaw);
       await bgConvex.mutation(api.todos.updateStatus, { id: taskId, status: 'not_started' });
       await dismissAllNotificationsForTask(taskIdRaw);
       await syncActiveTimerLiveSurface(null, language);

@@ -959,6 +959,17 @@ export const executeSpongyToolBatch = internalMutation({
               hashtags: Array.isArray(input.hashtags) ? input.hashtags.filter((h: any) => typeof h === "string") : undefined,
             });
 
+            if (
+              d.status === "not_started" &&
+              typeof d.dueDate === "number" &&
+              d.dueDate > nowMs
+            ) {
+              await ctx.scheduler.runAt(d.dueDate, internal.notifications.notifyScheduledTaskStart, {
+                id: newId,
+                expectedDueDate: d.dueDate,
+              });
+            }
+
             if (d.status === "done" && d.actualDurationMs) {
               await ctx.db.insert("activityLogs", {
                 userId: args.userId,
@@ -1129,6 +1140,22 @@ export const executeSpongyToolBatch = internalMutation({
             effects.push(...domainRes.data.effects);
 
             const updatedDoc = (await ctx.db.get(todo._id))!;
+            if (
+              !updatedDoc.parentId &&
+              (!updatedDoc.type || updatedDoc.type === "task") &&
+              updatedDoc.status === "not_started" &&
+              typeof updatedDoc.dueDate === "number" &&
+              updatedDoc.dueDate > nowMs
+            ) {
+              await ctx.scheduler.runAt(
+                updatedDoc.dueDate,
+                internal.notifications.notifyScheduledTaskStart,
+                {
+                  id: updatedDoc._id,
+                  expectedDueDate: updatedDoc.dueDate,
+                }
+              );
+            }
             // Keep linked activityLog in sync for completed tasks (and avoid double-logging)
             if (act === "complete" || updatedDoc.status === "done") {
               const dayKey = updatedDoc.originDayKey || args.dayKey;
@@ -1716,6 +1743,22 @@ export const executeSpongyToolBatch = internalMutation({
             await ctx.db.patch(todo._id, tr.data.patch);
             effects.push(...tr.data.effects);
             const updatedDoc = (await ctx.db.get(todo._id))!;
+            if (
+              !updatedDoc.parentId &&
+              (!updatedDoc.type || updatedDoc.type === "task") &&
+              updatedDoc.status === "not_started" &&
+              typeof updatedDoc.dueDate === "number" &&
+              updatedDoc.dueDate > nowMs
+            ) {
+              await ctx.scheduler.runAt(
+                updatedDoc.dueDate,
+                internal.notifications.notifyScheduledTaskStart,
+                {
+                  id: updatedDoc._id,
+                  expectedDueDate: updatedDoc.dueDate,
+                }
+              );
+            }
             const verb = act === "pause" ? "Paused timer" : "Started timer";
             const sum = buildTaskReceiptSummary(verb, updatedDoc as TaskLike, nowMs, tz);
             receipts.push({

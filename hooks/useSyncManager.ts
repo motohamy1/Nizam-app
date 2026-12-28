@@ -6,6 +6,7 @@ import {
   removeQueuedMutation,
   bumpQueuedItemRetry,
   dropQueuedDependents,
+  markPendingOverlaySynced,
   queuedItemOwner,
   setServerClock,
   subscribeToQueue,
@@ -277,6 +278,17 @@ export function useSyncManager() {
           // Commit removal per item: if the app dies mid-batch, already
           // applied mutations can never be replayed.
           await removeQueuedMutation(item.id);
+
+          // Mark synced overlays so they reconcile promptly once Convex echoes the write.
+          const touchedIds: string[] = [];
+          if (typeof preparedArgs?.id === 'string') touchedIds.push(preparedArgs.id);
+          if (typeof preparedArgs?.todoId === 'string') touchedIds.push(preparedArgs.todoId);
+          if (Array.isArray(preparedArgs?.updates)) {
+            for (const u of preparedArgs.updates) {
+              if (typeof u?.id === 'string') touchedIds.push(u.id);
+            }
+          }
+          touchedIds.forEach((tid) => markPendingOverlaySynced(tid));
         } catch (err: any) {
           if (isTransientNetworkError(err)) {
             // The mutation never reached the server — it is still valid and

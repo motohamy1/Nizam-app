@@ -545,10 +545,13 @@ if (Notifications) {
               route: data.route,
             });
           }
-          // Let timer completion play sound gently in foreground without blocking OS banner.
+          // Let timer completion and scheduled start alerts play sound gently in foreground without blocking OS banner.
           return {
             shouldShowAlert: false,
-            shouldPlaySound: data.kind === 'timer_done' || data.kind === 'subtask_done',
+            shouldPlaySound:
+              data.kind === 'timer_done' ||
+              data.kind === 'subtask_done' ||
+              data.kind === 'deadline',
             shouldSetBadge: false,
             shouldShowBanner: false,
             shouldShowList: false,
@@ -1047,7 +1050,8 @@ export async function scheduleDeadlineReminder(
   taskId: string,
   title: string,
   dueDateMs: number,
-  language: string = 'en'
+  language: string = 'en',
+  durationMs?: number
 ): Promise<string> {
   const prefs = getCachedNotificationPrefs();
   if (!Notifications || !prefs.enabled || !prefs.reminders) return '';
@@ -1055,6 +1059,24 @@ export async function scheduleDeadlineReminder(
 
   const t = getDict(language);
   const isAr = language === 'ar';
+  const hasDuration = typeof durationMs === 'number' && durationMs > 0;
+  let durLabel = '';
+  if (hasDuration) {
+    const mins = Math.round(durationMs / 60000);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    durLabel = isAr
+      ? h > 0
+        ? m > 0
+          ? `${h}س ${m}د`
+          : `${h}س`
+        : `${m}د`
+      : h > 0
+      ? m > 0
+        ? `${h}h ${m}m`
+        : `${h}h`
+      : `${m}m`;
+  }
 
   try {
     const now = Date.now();
@@ -1062,11 +1084,18 @@ export async function scheduleDeadlineReminder(
     const { channelId, soundFile } = await resolveChannelId('overdue');
     await ensureNotificationChannels();
 
+    const notifTitle = hasDuration
+      ? isAr
+        ? 'حان وقت البدء'
+        : 'Time to start'
+      : t.deadlineNotifTitle || (isAr ? 'حان الموعد النهائي' : 'Due now');
+    const notifBody = durLabel ? `${title} · ${durLabel}` : title;
+
     const id = await Notifications.scheduleNotificationAsync({
       identifier: getDeadlineNotificationId(taskId),
       content: {
-        title: t.deadlineNotifTitle || (isAr ? 'حان الموعد النهائي' : 'Due now'),
-        body: title,
+        title: notifTitle,
+        body: notifBody,
         sound: iosSound(soundFile),
         priority: Notifications.AndroidNotificationPriority?.HIGH,
         categoryIdentifier: NOTIFICATION_CATEGORIES.REMINDER_ACTIONABLE,

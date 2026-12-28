@@ -77,9 +77,11 @@ export const getServerNow = () => Date.now() + clockOffsetMs;
 interface OverlayEntry {
   patch: Record<string, any>;
   ts: number;
+  syncedAt?: number;
 }
 
 const OVERLAY_TTL_MS = 120000;
+const SYNCED_OVERLAY_GRACE_MS = 1500;
 const pendingOverlays: Record<string, OverlayEntry> = {};
 
 // Deletion tombstones: IDs deleted locally that must never be resurrected
@@ -104,7 +106,19 @@ export const setPendingOverlay = (id: string, patch: Record<string, any>) => {
   if (!id || id.startsWith('temp_')) return; // temp docs use pendingTempTodos
   if (deletedIdsTombstone.has(id)) return;
   const prev = pendingOverlays[id];
-  pendingOverlays[id] = { patch: { ...(prev?.patch || {}), ...patch }, ts: Date.now() };
+  pendingOverlays[id] = {
+    patch: { ...(prev?.patch || {}), ...patch },
+    ts: Date.now(),
+    syncedAt: undefined,
+  };
+};
+
+export const markPendingOverlaySynced = (id: string) => {
+  if (!id) return;
+  const o = pendingOverlays[id];
+  if (o && !o.syncedAt) {
+    o.syncedAt = Date.now();
+  }
 };
 
 export const clearPendingOverlay = (id: string) => {
@@ -114,11 +128,43 @@ export const clearPendingOverlay = (id: string) => {
 const liveOverlay = (id: string): OverlayEntry | undefined => {
   const o = pendingOverlays[id];
   if (!o) return undefined;
-  if (Date.now() - o.ts > OVERLAY_TTL_MS) {
+  const now = Date.now();
+  if (now - o.ts > OVERLAY_TTL_MS) {
+    delete pendingOverlays[id];
+    return undefined;
+  }
+  if (o.syncedAt && now - o.syncedAt > SYNCED_OVERLAY_GRACE_MS) {
     delete pendingOverlays[id];
     return undefined;
   }
   return o;
+};
+
+const overlayFieldMatches = (key: string, serverVal: any, patchVal: any): boolean => {
+  if (patchVal === undefined) {
+    return serverVal === undefined || serverVal === null;
+  }
+  if (serverVal === patchVal) return true;
+  // Timestamps generated on client vs server can differ slightly due to clock skew / latency
+  if (
+    (key === 'timerStartTime' ||
+      key === 'timerFirstStartTime' ||
+      key === 'timerPausedAt' ||
+      key === 'completedAt') &&
+    typeof serverVal === 'number' &&
+    typeof patchVal === 'number'
+  ) {
+    return Math.abs(serverVal - patchVal) <= 15000;
+  }
+  // Arrays like timerSegments are distinct object references on fresh Convex snapshots
+  if (key === 'timerSegments' && Array.isArray(patchVal) && Array.isArray(serverVal)) {
+    if (serverVal.length !== patchVal.length) return false;
+    if (serverVal.length === 0) return true;
+    const sLast = serverVal[serverVal.length - 1];
+    const pLast = patchVal[patchVal.length - 1];
+    return Boolean(sLast?.endedAt) === Boolean(pLast?.endedAt);
+  }
+  return false;
 };
 
 // Clear an overlay once the server has echoed the same values for its keys.
@@ -127,13 +173,21 @@ export const reconcileOverlay = (item: any) => {
   if (deletedIdsTombstone.has(item._id)) return;
   const o = pendingOverlays[item._id];
   if (!o) return;
+  if (o.syncedAt && Date.now() - o.syncedAt > SYNCED_OVERLAY_GRACE_MS) {
+    delete pendingOverlays[item._id];
+    return;
+  }
   const patchKeys = Object.keys(o.patch);
-  const allMatch = patchKeys.every(
-    (k) => o.patch[k] === undefined || item[k] === o.patch[k] ||
-      // normalize undefined vs null vs missing fields
-      (o.patch[k] === undefined && (item[k] === undefined || item[k] === null))
-  );
-  if (allMatch) delete pendingOverlays[item._id];
+  const allMatch = patchKeys.every((k) => overlayFieldMatches(k, item[k], o.patch[k]));
+  if (allMatch) {
+    delete pendingOverlays[item._id];
+    return;
+  }
+  // If the mutation already synced on Convex and server status matches, don't let
+  // derived fields (e.g. server-corrected timeLeftAtPause / segments) keep the overlay stuck.
+  if (o.syncedAt && o.patch.status !== undefined && item.status === o.patch.status) {
+    delete pendingOverlays[item._id];
+  }
 };
 
 export const applyOverlay = (item: any) => {
@@ -1005,10 +1059,27 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
         }
         return [];
       };
+      const findCachedTodo = (id: string): any => {
+        for (const key of Object.keys(memoryCache)) {
+          if (!key.startsWith('CACHE_todos') || !isActiveAccountCacheKey(key)) continue;
+          const cached = memoryCache[key];
+          if (Array.isArray(cached)) {
+            const found = cached.find((t: any) => t?._id === id);
+            if (found) return found;
+          } else if (cached && typeof cached === 'object' && cached._id === id) {
+            return cached;
+          }
+        }
+        return undefined;
+      };
+
       const applyOne = (update: any, existing?: any) => {
         const now = getServerNow();
         const patch: Record<string, any> = { status: update.status };
         if (update.status === 'in_progress') {
+          if (existing?.status === 'in_progress' && typeof existing?.timerStartTime === 'number') {
+            return {};
+          }
           patch.timerStartTime =
             typeof update.timerStartTime === 'number' ? update.timerStartTime : now;
           patch.timeLeftAtPause = undefined;
@@ -1019,7 +1090,9 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
           if (!existing?.timerFirstStartTime) {
             patch.timerFirstStartTime = now;
           }
-          if (!existing?.timerDuration && !existing?.timerDirection) {
+          // Only infer count-up when we actually have the existing doc and confirmed
+          // it has neither a countdown duration nor an explicit timerDirection.
+          if (existing && !existing.timerDuration && !existing.timerDirection) {
             patch.timerDirection = 'up';
           }
         } else if (update.status === 'paused') {
@@ -1050,7 +1123,9 @@ export const applyOptimisticMutation = (mutationPath: string, args: any): any =>
 
       updates.forEach((update: any) => {
         if (!update?.id) return;
-        const patch = applyOne(update);
+        const existing = findCachedTodo(update.id);
+        const patch = applyOne(update, existing);
+        if (Object.keys(patch).length === 0) return;
         if (update.id.startsWith('temp_')) {
           patchTempTodo(update.id, patch);
         } else {

@@ -42,6 +42,7 @@ import { SpongyFocalHUD } from './SpongyFocalHUD';
 import { SpongyActiveTaskDock } from './SpongyActiveTaskDock';
 import { DAY_CUTOFF_HOUR, getEffectiveTaskDay } from '@/utils/taskDateUtils';
 import { computeActualDurationMs, pauseUpdate, startUpdate } from '@/utils/timerActions';
+import { clearPendingOverlay } from '@/utils/offlineStorage';
 
 interface SpongyHomeViewProps {
   userId: string;
@@ -561,6 +562,26 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   const restMs = bucketTotals?.rest ?? 0;
   const driftMs = bucketTotals?.drift ?? 0;
 
+  const selectedPopoverSlot = useMemo(() => {
+    if (!selectedSlotId) return focusedSlot;
+    return slots.find((s) => s.id === selectedSlotId) ?? null;
+  }, [selectedSlotId, slots, focusedSlot]);
+
+  useEffect(() => {
+    if (popoverOpen && selectedSlotId && !selectedPopoverSlot) {
+      setPopoverOpen(false);
+      setSelectedSlotId(null);
+    }
+  }, [popoverOpen, selectedSlotId, selectedPopoverSlot]);
+
+  const todoStatusById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const t of todos || []) {
+      if (t?._id && t?.status) map[String(t._id)] = String(t.status);
+    }
+    return map;
+  }, [todos]);
+
   return (
     <View style={[styles.container, { backgroundColor: palette.ground }]}>
       {/* Layer 3: Pure Concentric Wheel Chron (renders immediately from local cache / clock, beneath tab dock) */}
@@ -734,13 +755,13 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 
       {/* Tap-to-open Floating Item Popover */}
       <SpongyFocalHUD
-        visible={popoverOpen}
+        visible={popoverOpen && Boolean(selectedPopoverSlot)}
         onClose={() => {
           setPopoverOpen(false);
           setSelectedSlotId(null);
         }}
         geometry={geometry}
-        slot={(selectedSlotId ? slots.find((s) => s.id === selectedSlotId) : null) ?? focusedSlot}
+        slot={selectedPopoverSlot}
         activeBotFilter={activeBotFilter}
         isArabic={isArabic}
         onClearBotFilter={() => setActiveBotFilter(null)}
@@ -949,6 +970,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
             spongy.mutations.undoReceipt({ messageId, receiptItemId })
           }
           onConfirmLink={handleConfirmLinkFromReceipt}
+          todoStatusById={todoStatusById}
           onActivateReceiptTarget={(item) => {
             if (!item?.targetId) return;
             if (item.kind === 'activity_log') {
@@ -956,8 +978,10 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
             } else if (item.kind === 'todo_created') {
               const matched = (todos || []).find((t) => String(t._id) === String(item.targetId));
               if (matched) {
+                if (matched.status === 'in_progress' || matched.status === 'done') return;
                 handleStartTaskFocus(matched);
               } else {
+                clearPendingOverlay(String(item.targetId));
                 spongy.mutations.startTimer({ id: item.targetId });
               }
             }

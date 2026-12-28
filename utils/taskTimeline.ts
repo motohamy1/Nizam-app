@@ -231,12 +231,21 @@ export function computeTaskTimelineSlices(
       }
     }
     if (seg.endMs > seg.startMs || seg.isLive) {
-      currentGroup.slices.push({
-        kind: 'work',
-        startMs: seg.startMs,
-        endMs: Math.max(seg.startMs, seg.endMs),
-        ...(seg.isLive ? { isLive: true } : {}),
-      });
+      const segEnd = Math.max(seg.startMs, seg.endMs);
+      const prevSlice = currentGroup.slices[currentGroup.slices.length - 1];
+      // Coalesce consecutive work slices when there was no pause slice between them
+      // so tiny adjacent slivers never steal rounded start caps on the wheel.
+      if (prevSlice && prevSlice.kind === 'work') {
+        prevSlice.endMs = Math.max(prevSlice.endMs, segEnd);
+        if (seg.isLive) prevSlice.isLive = true;
+      } else {
+        currentGroup.slices.push({
+          kind: 'work',
+          startMs: seg.startMs,
+          endMs: segEnd,
+          ...(seg.isLive ? { isLive: true } : {}),
+        });
+      }
     }
   }
 

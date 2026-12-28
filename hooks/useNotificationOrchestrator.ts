@@ -575,7 +575,7 @@ export function useNotificationOrchestrator({
           continue;
         }
 
-        const sig = `${todo.dueDate}|${repeatPeriod}|${todo.repeatCount || 1}|${todo.text}|${language}`;
+        const sig = `${todo.dueDate}|${todo.timerDuration || 0}|${repeatPeriod}|${todo.repeatCount || 1}|${todo.text}|${language}`;
 
         if (isReminderCard && typeof todo.dueDate === 'number') {
           seenDeadlines.add(id);
@@ -626,7 +626,10 @@ export function useNotificationOrchestrator({
               id,
               todo.text || 'Task',
               todo.dueDate,
-              language
+              language,
+              typeof todo.timerDuration === 'number' && todo.timerDuration > 0
+                ? todo.timerDuration
+                : undefined
             );
             if (nid) scheduledDeadlinesRef.current.set(id, sig);
           }

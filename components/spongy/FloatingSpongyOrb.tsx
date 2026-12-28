@@ -23,6 +23,7 @@ import {
 import { SpongyChatDrawer } from './SpongyChatDrawer';
 import { SpongyRecordingOverlay } from './SpongyRecordingOverlay';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
+import { clearPendingOverlay } from '@/utils/offlineStorage';
 
 const STORAGE_KEY = 'nizam_floating_spongy_pos_v1';
 const HINT_KEY = 'nizam_floating_spongy_hint_seen_v2';
@@ -664,6 +665,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
             if (item.kind === 'activity_log') {
               spongy.activateLog(item.targetId);
             } else if (item.kind === 'todo_created') {
+              clearPendingOverlay(String(item.targetId));
               spongy.mutations.startTimer({ id: item.targetId });
             }
           }}

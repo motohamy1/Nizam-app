@@ -25,6 +25,28 @@ function closeSegment(
 }
 
 
+async function scheduleStartReminderIfEligible(
+  ctx: { scheduler: { runAt: (ts: number, fn: any, args: any) => Promise<any> } },
+  todoId: Id<"todos">,
+  doc: {
+    parentId?: Id<"todos">;
+    type?: string;
+    status?: string;
+    dueDate?: number;
+  }
+) {
+  if (doc.parentId) return;
+  if (doc.type && doc.type !== "task") return;
+  if (doc.status !== "not_started") return;
+  if (typeof doc.dueDate !== "number" || !Number.isFinite(doc.dueDate)) return;
+  if (doc.dueDate <= Date.now()) return;
+
+  await ctx.scheduler.runAt(doc.dueDate, internal.notifications.notifyScheduledTaskStart, {
+    id: todoId,
+    expectedDueDate: doc.dueDate,
+  });
+}
+
 export const get = query({
   args: { userId: v.union(v.id("users"), v.string()) },
   handler: async (ctx, args) => {
@@ -245,6 +267,13 @@ export const addTodo = mutation({
         console.warn("Passive note log skipped:", e);
       }
     }
+
+    await scheduleStartReminderIfEligible(ctx, todoId, {
+      parentId: args.parentId,
+      type: args.type,
+      status: finalStatus,
+      dueDate: args.dueDate,
+    });
 
     return todoId;
   },
@@ -475,6 +504,11 @@ export const setTimer = mutation({
       ...(args.dueDate !== undefined ? { dueDate: args.dueDate } : ('dueDate' in args ? { dueDate: undefined } : {})),
       ...(args.date !== undefined && { date: args.date })
     });
+
+    const refreshed = await ctx.db.get(args.id);
+    if (refreshed) {
+      await scheduleStartReminderIfEligible(ctx, args.id, refreshed);
+    }
   },
 });
 
@@ -652,12 +686,15 @@ export const setTimerRunState = mutation({
 
       const patch: Partial<Doc<"todos">> = { status: update.status };
       if (update.status === "in_progress") {
+        // Idempotent guard: never append a duplicate segment or reset clock
+        // when the task is already running.
+        if (todo.status === "in_progress" && typeof todo.timerStartTime === "number") {
+          continue;
+        }
         patch.timerStartTime =
           typeof update.timerStartTime === "number"
             ? update.timerStartTime
-            : todo.status === "in_progress" && typeof todo.timerStartTime === "number"
-              ? todo.timerStartTime
-              : serverTime;
+            : serverTime;
         patch.timeLeftAtPause = undefined;
         patch.timerPausedAt = undefined;
         patch.timerSegments = Array.isArray(update.timerSegments)
@@ -674,14 +711,27 @@ export const setTimerRunState = mutation({
         patch.timerSegments = Array.isArray(update.timerSegments)
           ? update.timerSegments.slice(-MAX_TIMER_SEGMENTS)
           : closeSegment(todo.timerSegments, todo.timerStartTime, serverTime);
+        const isCountdown =
+          todo.timerDirection !== "up" &&
+          typeof todo.timerDuration === "number" &&
+          todo.timerDuration > 0;
         if (typeof update.timeLeftAtPause === "number") {
-          patch.timeLeftAtPause = update.timeLeftAtPause;
+          // Guard against stale client overlays sending elapsed time instead of remaining time
+          if (isCountdown && todo.status === "in_progress" && typeof todo.timerStartTime === "number") {
+            const elapsed = Math.max(0, serverTime - todo.timerStartTime);
+            const expectedRemaining = Math.max(0, todo.timerDuration! - elapsed);
+            const looksLikeElapsed =
+              Math.abs(update.timeLeftAtPause - elapsed) < 5000 &&
+              Math.abs(expectedRemaining - elapsed) > 15000;
+            patch.timeLeftAtPause = looksLikeElapsed ? expectedRemaining : update.timeLeftAtPause;
+          } else {
+            patch.timeLeftAtPause = update.timeLeftAtPause;
+          }
         } else if (todo.status === "in_progress" && todo.timerStartTime) {
           const elapsed = Math.max(0, serverTime - todo.timerStartTime);
-          patch.timeLeftAtPause =
-            todo.timerDirection === "up" || !todo.timerDuration
-              ? elapsed
-              : Math.max(0, todo.timerDuration - elapsed);
+          patch.timeLeftAtPause = isCountdown
+            ? Math.max(0, todo.timerDuration! - elapsed)
+            : elapsed;
         }
       } else {
         patch.timerStartTime = undefined;
@@ -895,6 +945,11 @@ export const updateTodo = mutation({
     const oldTodo = await ctx.db.get(id);
     
     await ctx.db.patch(id, finalUpdates as any);
+
+    const updatedAfterPatch = await ctx.db.get(id);
+    if (updatedAfterPatch) {
+      await scheduleStartReminderIfEligible(ctx, id, updatedAfterPatch);
+    }
     
     // Process hashtags if they changed
     if (updates.hashtags !== undefined && args.userId) {

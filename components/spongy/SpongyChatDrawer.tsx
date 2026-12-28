@@ -36,6 +36,7 @@ interface SpongyChatDrawerProps {
     mode: 'trim' | 'keep_both'
   ) => void;
   onActivateReceiptTarget?: (item: any) => void;
+  todoStatusById?: Record<string, string>;
   catchUpSummary?: SpongyCatchUpSummary;
   onCatchUpLogDone?: (item: SpongyCatchUpItem, durationMinutes: number) => Promise<void> | void;
   onCatchUpMoveLater?: (item: SpongyCatchUpItem) => Promise<void> | void;
@@ -58,6 +59,7 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   onConfirmLink,
   onResolveOverlap,
   onActivateReceiptTarget,
+  todoStatusById,
   catchUpSummary,
   onCatchUpLogDone,
   onCatchUpMoveLater,
@@ -212,6 +214,7 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
                         onConfirmLink={onConfirmLink}
                         onResolveOverlap={onResolveOverlap}
                         onActivateReceiptTarget={onActivateReceiptTarget}
+                        todoStatusById={todoStatusById}
                       />
                     );
                   }

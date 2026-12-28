@@ -687,3 +687,129 @@ export const runAdaptiveNudgeSweep = internalAction({
     return { sent };
   },
 });
+
+export const getScheduledTaskNotifyPayload = internalQuery({
+  args: {
+    id: v.id("todos"),
+    expectedDueDate: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const todo = await ctx.db.get(args.id);
+    if (!todo) return null;
+    if (todo.parentId || (todo.type && todo.type !== "task")) return null;
+    if (todo.status !== "not_started") return null;
+    if (todo.dueDate !== args.expectedDueDate) return null;
+    if (!todo.userId) return null;
+
+    const normalizedUserId =
+      typeof todo.userId === "string"
+        ? ctx.db.normalizeId("users", todo.userId)
+        : todo.userId;
+    const user = normalizedUserId ? await ctx.db.get(normalizedUserId) : null;
+    if (user?.notificationsEnabled === false) return null;
+    if (user?.notificationPreferences?.reminders === false) return null;
+
+    // Skip remote push if the user was just active in the app (< 90s ago),
+    // since the local scheduled notification / in-app toast already fires cleanly.
+    if (typeof user?.lastActiveAt === "number" && Date.now() - user.lastActiveAt < 90_000) {
+      return null;
+    }
+
+    const tokens = await ctx.db
+      .query("pushTokens")
+      .withIndex("by_user", (q) => q.eq("userId", todo.userId!))
+      .collect();
+    const activeTokens = tokens.filter((t) => t.isActive).map((t) => t.token);
+    if (activeTokens.length === 0) return null;
+
+    const language = user?.language === "ar" ? "ar" : "en";
+    const durMs = typeof todo.timerDuration === "number" ? todo.timerDuration : 0;
+    let durLabel = "";
+    if (durMs > 0) {
+      const mins = Math.round(durMs / 60000);
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      if (language === "ar") {
+        durLabel = h > 0 ? (m > 0 ? `${h}س ${m}د` : `${h}س`) : `${m}د`;
+      } else {
+        durLabel = h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+      }
+    }
+
+    const title = language === "ar" ? "حان وقت البدء" : "Time to start";
+    const body = durLabel ? `${todo.text} · ${durLabel}` : todo.text;
+
+    return {
+      taskId: String(todo._id),
+      dueDate: args.expectedDueDate,
+      tokens: activeTokens,
+      title,
+      body,
+      taskText: todo.text,
+    };
+  },
+});
+
+export const notifyScheduledTaskStart = internalAction({
+  args: {
+    id: v.id("todos"),
+    expectedDueDate: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const payload = await ctx.runQuery(
+      internal.notifications.getScheduledTaskNotifyPayload,
+      args
+    );
+    if (!payload || payload.tokens.length === 0) {
+      return { sent: 0 };
+    }
+
+    const messages = payload.tokens.map((token: string) => ({
+      to: token,
+      sound: "default",
+      title: payload.title,
+      body: payload.body,
+      categoryId: "nizam_reminder_actionable",
+      priority: "high",
+      data: {
+        taskId: payload.taskId,
+        dueDate: payload.dueDate,
+        tier: "critical",
+        kind: "deadline",
+        route: "/(tabs)",
+        title: payload.taskText,
+      },
+    }));
+
+    let sent = 0;
+    try {
+      const res = await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Accept-encoding": "gzip, deflate",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(messages),
+      });
+      const json = (await res.json()) as {
+        data?: Array<{ status?: string; details?: { error?: string } }>;
+      };
+      const tickets = Array.isArray(json?.data) ? json.data : [];
+      for (let i = 0; i < tickets.length; i++) {
+        const ticket = tickets[i];
+        if (ticket?.status === "error" && ticket?.details?.error === "DeviceNotRegistered") {
+          await ctx.runMutation(internal.notifications.deactivatePushToken, {
+            token: payload.tokens[i],
+          });
+        } else if (ticket?.status === "ok") {
+          sent++;
+        }
+      }
+    } catch (e) {
+      console.warn("Scheduled task start push failed:", e);
+    }
+
+    return { sent };
+  },
+});

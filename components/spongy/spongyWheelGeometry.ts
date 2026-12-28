@@ -79,9 +79,11 @@ export function buildRoundedArcCapsulePath(
   const midArcPx = (spanDeg * Math.PI / 180) * rMid;
   const innerArcPx = (spanDeg * Math.PI / 180) * rIn;
 
-  // Clamp corner radius safely so Bézier corners never cross or invert
+  // Clamp corner radius safely so Bézier corners never cross or invert.
+  // When only one end is rounded, nearly the full inner arc is available for it.
   const maxByThick = thick * 0.46;
-  const maxBySpan = innerArcPx * 0.46;
+  const bothRounded = roundStart && roundEnd;
+  const maxBySpan = innerArcPx * (bothRounded ? 0.46 : 0.9);
   const effStartR = roundStart ? Math.max(0, Math.min(cornerRadius, maxByThick, maxBySpan)) : 0;
   const effEndR = roundEnd ? Math.max(0, Math.min(cornerRadius, maxByThick, maxBySpan)) : 0;
 
