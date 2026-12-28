@@ -97,15 +97,15 @@ export const BUCKET_META: Record<
   },
   reactive_work: {
     pastel: '#f6e5c9',
-    labelEn: 'Reactive',
-    labelAr: 'تفاعلي',
-    icon: 'call-outline',
+    labelEn: 'Life / Other',
+    labelAr: 'أنشطة أخرى',
+    icon: 'walk-outline',
   },
   rest: {
     pastel: '#defef9',
-    labelEn: 'Rest',
-    labelAr: 'راحة',
-    icon: 'cafe-outline',
+    labelEn: 'Rest / Sleep',
+    labelAr: 'راحة / نوم',
+    icon: 'bed-outline',
   },
   drift: {
     pastel: '#FB7185',

@@ -11,6 +11,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { useDayWindow } from '@/hooks/useDayWindow';
+import {
+  calculateLocalPrayerTimes,
+  getDynamicPrayerTimes,
+  getUserLocationConfig,
+  type PrayerTimeItem,
+} from '@/utils/prayerTimes';
 import { OptionWheel } from '@/components/OptionWheel/OptionWheel';
 import {
   formatDayKey,
@@ -90,6 +97,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
 }) => {
   const { width, height } = useWindowDimensions();
   const { isDarkMode } = useTheme();
+  const { showPrayers } = useDayWindow();
   const palette = getSpongyPalette(isDarkMode);
   const insets = useSafeAreaInsets();
 
@@ -211,6 +219,28 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     [selY, selM, selD]
   );
 
+  const locationConfig = useMemo(() => getUserLocationConfig(), []);
+  const [prayerTimes, setPrayerTimes] = useState<PrayerTimeItem[]>([]);
+  useEffect(() => {
+    if (!showPrayers) {
+      setPrayerTimes([]);
+      return;
+    }
+    let mounted = true;
+    const local = calculateLocalPrayerTimes(selY, (selM || 1) - 1, selD || 1, locationConfig);
+    setPrayerTimes(local);
+    getDynamicPrayerTimes(selY, (selM || 1) - 1, selD || 1)
+      .then((times) => {
+        if (mounted && Array.isArray(times) && times.length === 5) {
+          setPrayerTimes(times);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [showPrayers, selY, selM, selD, locationConfig]);
+
   const dayTasks = useMemo(() => {
     if (!todos) return [];
     return todos.filter((todo) => {
@@ -265,6 +295,8 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         autoCompletedTodo,
         catchUpSummary: spongy.catchUpItems,
         latestSpongyMessage: spongy.latestSpongyMessage,
+        showPrayers,
+        prayerTimes: showPrayers ? prayerTimes : [],
         isArabic,
       }),
     [
@@ -281,6 +313,8 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       autoCompletedTodo,
       spongy.catchUpItems,
       spongy.latestSpongyMessage,
+      showPrayers,
+      prayerTimes,
       isArabic,
     ]
   );
@@ -449,8 +483,8 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
           : 'Focus Block'
         : bucket === 'reactive_work'
         ? isArabic
-          ? 'عمل طارئ'
-          : 'Reactive Work'
+          ? 'نشاط آخر'
+          : 'Life / Activity'
         : bucket === 'rest'
         ? isArabic
           ? 'راحة / نوم'
@@ -715,7 +749,12 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         </View>
         {reactiveMs > 0 && (
           <View style={styles.bucketItem}>
-            <View style={[styles.bucketDot, { backgroundColor: palette.cream }]} />
+            <View
+              style={[
+                styles.bucketDot,
+                { backgroundColor: isDarkMode ? '#FBBF24' : '#D97706' },
+              ]}
+            />
             <Text style={[styles.bucketVal, { color: palette.inkMuted }]}>
               {formatDurationCompact(reactiveMs, isArabic)}
             </Text>

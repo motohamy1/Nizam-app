@@ -118,7 +118,23 @@ export function computeTaskTimelineSlices(
       const endMs = hasEnd
         ? Math.max(seg.startedAt, seg.endedAt as number)
         : Math.max(seg.startedAt, isLive ? nowMs : (todo?.timerPausedAt ?? todo?.completedAt ?? nowMs));
+      if (!isLive && endMs <= seg.startedAt) continue;
       workSegments.push({ startMs: seg.startedAt, endMs, isLive });
+    }
+    if (
+      status === 'in_progress' &&
+      typeof todo?.timerStartTime === 'number' &&
+      !workSegments.some((s) => s.isLive)
+    ) {
+      const liveStart = Math.min(todo.timerStartTime, nowMs);
+      const kept =
+        todo.timerFirstStartTime === todo.timerStartTime
+          ? []
+          : workSegments.filter(
+              (s) => s.endMs <= liveStart && isSameCalendarDay(s.endMs, liveStart)
+            );
+      workSegments.length = 0;
+      workSegments.push(...kept, { startMs: liveStart, endMs: nowMs, isLive: true });
     }
   } else if (status === 'in_progress' && typeof todo?.timerStartTime === 'number') {
     const worked = Math.max(0, nowMs - todo.timerStartTime);

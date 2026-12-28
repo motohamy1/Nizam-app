@@ -47,6 +47,7 @@ import {
   getDynamicPrayerTimes,
   getUserLocationConfig
 } from '@/utils/prayerTimes';
+import { getPrayerKeyFromTitle, isPrayerTitle } from '@/utils/prayerHelpers';
 import type { SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
 import { BUCKET_META, bucketColor, formatDurationCompact } from '@/components/spongy/spongyTheme';
 
@@ -227,6 +228,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     }
     for (const log of activityLogs) {
       if (log.isDeleted) continue;
+      if (!showPrayers && isPrayerTitle(log.title)) continue;
       if (
         !log.isFuzzyDuration &&
         typeof log.startTime === 'number' &&
@@ -251,7 +253,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       );
     }
     return resolveFlexDayWindow(baseWin, year, month, day, candidateTimestamps);
-  }, [baseWin, baseStartMin, tasks, activityLogs, checklistItems, bulletItems, year, month, day]);
+  }, [baseWin, baseStartMin, tasks, activityLogs, checklistItems, bulletItems, showPrayers, year, month, day]);
 
   const win = flexWindow.window;
   const startMin = win.startMinutes;
@@ -366,6 +368,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     const loggedTodoIds = new Set<string>();
     for (const log of activityLogs) {
       if (log.isDeleted) continue;
+      if (!showPrayers && isPrayerTitle(log.title)) continue;
       if (log.linkedTodoId && !log.isFuzzyDuration && typeof log.startTime === 'number' && typeof log.endTime === 'number' && log.endTime > log.startTime) {
         loggedTodoIds.add(log.linkedTodoId);
       }
@@ -554,6 +557,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
             startOffsetMin: cOffset,
             isCompleted: todo.status === 'done',
             startTimeMs: model.anchorStartMs,
+            endTimeMs: model.expectedEndMs,
             expectedEndMs: model.expectedEndMs,
             hasDuration: false,
             isPoint,
@@ -595,6 +599,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     // 2. Spongy Unified Activity Logs (timed -> grid, fuzzy -> flexible logged strip)
     activityLogs.forEach((log) => {
       if (log.isDeleted) return;
+      const isPrayerLog = isPrayerTitle(log.title);
+      if (isPrayerLog && !showPrayers) return;
       const hasExactRange =
         !log.isFuzzyDuration &&
         typeof log.startTime === 'number' &&
@@ -627,7 +633,9 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         ? linkedTodo.status === 'done'
         : typeof log.isCompleted === 'boolean'
         ? log.isCompleted
-        : Boolean(log.autoCompletedAt) || log.source === 'timer';
+        : Boolean(log.autoCompletedAt) ||
+          log.source === 'timer' ||
+          (typeof log.endTime === 'number' && log.endTime <= liveClockMs);
 
       scheduledItems.push({
         id: log._id,
@@ -639,7 +647,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           : log.source === 'chat'
           ? (isArabic ? 'مسجّل عبر سبونجي' : 'Logged by Spongy')
           : undefined,
-        kind: log.bucket,
+        kind: isPrayerLog ? 'prayer' : log.bucket,
         timeHour: startDt.getHours(),
         timeMinute: startDt.getMinutes(),
         durationMinutes: durMins,
@@ -721,7 +729,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     });
 
     return { scheduledItems, unscheduledEntries, fuzzyLogs };
-  }, [tasks, checklistItems, bulletItems, activityLogs, isArabic, isDarkMode, colors.primary, effectiveWindowStartMs, totalMinutes, variant, year, month, day, baseStartMin, liveClockMs]);
+  }, [tasks, checklistItems, bulletItems, activityLogs, showPrayers, isArabic, isDarkMode, colors.primary, effectiveWindowStartMs, totalMinutes, variant, year, month, day, baseStartMin, liveClockMs]);
 
   const TOP_OFFSET = 12;
 
@@ -1062,11 +1070,18 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
 
   // Everything with a clock time, prayers included, for the bento board.
   const bentoItems = useMemo<BentoItem[]>(() => {
+    const loggedPrayers = scheduledItems.filter((it) => it.kind === 'prayer');
     const prayerItems: BentoItem[] = (showPrayers ? prayerTimes : [])
       .map((prayer) => {
         const offset = offsetInWindow(prayer.hour, prayer.minute, { startMinutes: startMin, lengthMinutes: totalMinutes });
         if (offset === null) return null;
         const startTimeMs = new Date(year, month, day, prayer.hour, prayer.minute).getTime();
+        const isDup = loggedPrayers.some(
+          (lp) =>
+            getPrayerKeyFromTitle(lp.title) === prayer.key ||
+            (typeof lp.startTimeMs === 'number' && Math.abs(lp.startTimeMs - startTimeMs) <= 45 * 60000)
+        );
+        if (isDup) return null;
         return {
           id: `prayer-${prayer.key}`,
           source: 'prayer' as const,

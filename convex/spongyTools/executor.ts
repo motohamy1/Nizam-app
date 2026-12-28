@@ -1137,6 +1137,10 @@ export const executeSpongyToolBatch = internalMutation({
             for (const [k, val] of Object.entries(domainRes.data.patch)) {
               convexPatch[k] = val;
             }
+            if (win.startDayKey && win.startDayKey !== todo.originDayKey) {
+              domainRes.data.undoSnapshot.originDayKey = todo.originDayKey ?? null;
+              convexPatch.originDayKey = win.startDayKey;
+            }
             await ctx.db.patch(todo._id, convexPatch);
             effects.push(...domainRes.data.effects);
 

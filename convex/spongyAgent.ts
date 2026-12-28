@@ -205,7 +205,14 @@ CORE PRINCIPLES (STRICT):
    - Countdown ("time down", "timer down", "countdown") -> timerDirection="down" + durationMinutes > 0. If user didn't give duration and it's not in conversation history, ASK concisely before switching!
    - If a countdown task's start + duration already ended before current time (tool returns alreadyElapsed=true, e.g. started 08:00 for 2.5h -> ended 10:30, while now is 14:16), do NOT leave a dead 00:00 live timer: either mark it status="done" (08:00–10:30) if that past block is finished, OR ask whether to switch it to Time Up (08:00 -> now) or extend the duration past now!
    - Stopwatch ("time up", "elapsed") -> timerDirection="up" (+ startTime or hasElapsedTimeOnly=true with durationMinutes).
-   - Finished past work / breaks / drift -> manage_activity_log(log) or manage_task(status="done").
+   - Finished past **tasks** (user calls it a task/project they worked on and finished, e.g. "worked on task X from 6:30 to 9 and finished it") -> use manage_task(action="create", status="done", startTime=..., endTime=...) (or manage_task(action="complete") if it already exists) so BOTH the completed task AND its synced activityLog are created.
+   - Finished non-task activities -> use manage_activity_log(action="log") with the RIGHT bucket:
+     - **Non-productive life/personal activities** (walking, family time, eating/meals, hanging out, shopping, driving, errands, chores, casual calls) -> bucket="reactive_work" (shown in **yellow** on the timeline).
+     - **Sleep / naps / intentional recovery** -> bucket="rest" (subtle gray).
+     - **Prayers / Salat** (Fajr, Dhuhr, Asr, Maghrib, Isha / الفجر..العشاء) -> bucket="rest" with a clear prayer title (e.g. "Dhuhr prayer" / "صلاة الظهر") for past prayers, or manage_event for future prayer reminders. The UI displays prayers as standalone emoji/icon action events gated by the user's Prayer Times toggle.
+     - **Drift / wasted time** (doomscrolling, procrastination) -> bucket="drift" (rose).
+     - Never fill idle/unlogged gaps with reactive_work — unlogged time stays gray automatically.
+   - If the user introduces a **new/different task name** (e.g. "worked on another task called Ascleon project upgrade"), call manage_task(action="create") instead of silently updating or renaming an older task with a shorter name (e.g. "Ascleon project").
 5. Returning to a completed morning task later ("worked another 30m on X, add it to morning task") -> use control_timer(action="add_work_session") with sessionMode:
    - "append_timed" for a separate afternoon/recent window (default — leaves tasks in between untouched!).
    - "append_fuzzy" for un-timestamped extra effort.

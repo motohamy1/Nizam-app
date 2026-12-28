@@ -273,11 +273,11 @@ function railSpecForState(state: WheelRailState, isDarkMode: boolean): RailVisua
       };
     case 'unlogged':
       return {
-        fillHex: isDarkMode ? '#FBBF24' : '#D97706',
-        baseOpacity: isDarkMode ? 0.24 : 0.22,
-        lineHex: isDarkMode ? '#FEF3C7' : '#92400E',
-        lineOpacity: isDarkMode ? 0.34 : 0.34,
-        glowHex: '#FBBF24',
+        fillHex: isDarkMode ? '#64748B' : '#94A3B8',
+        baseOpacity: isDarkMode ? 0.22 : 0.2,
+        lineHex: isDarkMode ? '#CBD5E1' : '#475569',
+        lineOpacity: isDarkMode ? 0.22 : 0.24,
+        glowHex: '#64748B',
         glowOpacity: 0,
         thickness: 16,
         hasGlow: false,
@@ -1234,13 +1234,35 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
             style={[
               styles.unloggedPill,
               {
-                borderColor: isDarkMode ? 'rgba(251,191,36,0.38)' : 'rgba(217,119,6,0.38)',
-                backgroundColor: isDarkMode ? 'rgba(251,191,36,0.08)' : 'rgba(217,119,6,0.08)',
+                borderColor: isDarkMode ? 'rgba(148,163,184,0.34)' : 'rgba(100,116,139,0.34)',
+                backgroundColor: isDarkMode ? 'rgba(148,163,184,0.08)' : 'rgba(100,116,139,0.08)',
               },
             ]}
           >
             <Text
-              style={[styles.unloggedText, { color: isDarkMode ? '#FBBF24' : '#B45309' }]}
+              style={[styles.unloggedText, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}
+              numberOfLines={1}
+            >
+              {slot.primaryTokenText}
+            </Text>
+          </View>
+        );
+      }
+
+      if (slot.tokenVariant === 'prayer_event') {
+        return (
+          <View
+            style={[
+              styles.prayerEventChip,
+              {
+                backgroundColor: isDarkMode ? 'rgba(24,25,34,0.92)' : 'rgba(255,255,255,0.96)',
+                borderColor: isDarkMode ? 'rgba(219,212,253,0.48)' : 'rgba(108,56,233,0.34)',
+              },
+            ]}
+          >
+            <Text style={styles.prayerEmoji}>{slot.emoji || '🕌'}</Text>
+            <Text
+              style={[styles.prayerEventTitle, { color: palette.ink }]}
               numberOfLines={1}
             >
               {slot.primaryTokenText}
@@ -1251,13 +1273,19 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
 
       if (slot.tokenVariant === 'activity_chip') {
         const isFuzzyChip = Boolean(slot.log?.isFuzzyDuration);
+        const chipAccent =
+          slot.kind === 'reactive'
+            ? isDarkMode
+              ? '#FBBF24'
+              : '#D97706'
+            : accent;
         return (
           <View
             style={[
               styles.activityChip,
               {
                 backgroundColor: isDarkMode ? 'rgba(24,25,34,0.88)' : 'rgba(255,255,255,0.94)',
-                borderColor: isFuzzyChip ? palette.border : accent,
+                borderColor: isFuzzyChip ? palette.border : chipAccent,
                 borderStyle: isFuzzyChip ? 'dashed' : 'solid',
               },
             ]}
@@ -1265,7 +1293,7 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
             <View
               style={[
                 styles.activityDot,
-                { backgroundColor: isFuzzyChip ? palette.inkMuted : accent },
+                { backgroundColor: isFuzzyChip ? palette.inkMuted : chipAccent },
               ]}
             />
             <Text
@@ -1281,7 +1309,7 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
               <Text
                 style={[
                   styles.activityDur,
-                  { color: isFuzzyChip ? palette.inkMuted : accent },
+                  { color: isFuzzyChip ? palette.inkMuted : chipAccent },
                 ]}
                 numberOfLines={1}
               >
@@ -1441,6 +1469,14 @@ const WheelSlotNode: React.FC<WheelSlotNodeProps> = React.memo(
         ? isDarkMode
           ? '#4ADE80'
           : '#16A34A'
+        : slot.kind === 'reactive'
+        ? isDarkMode
+          ? '#FBBF24'
+          : '#D97706'
+        : slot.kind === 'unlogged'
+        ? isDarkMode
+          ? '#64748B'
+          : '#94A3B8'
         : slot.log?.isFuzzyDuration
         ? palette.inkMuted
         : accent;
@@ -1961,6 +1997,25 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 10,
     fontWeight: '800',
+  },
+  prayerEventChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 116,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  prayerEmoji: {
+    fontSize: 12,
+    lineHeight: 15,
+  },
+  prayerEventTitle: {
+    fontSize: 10,
+    fontWeight: '700',
+    flexShrink: 1,
   },
   activityChip: {
     flexDirection: 'row',

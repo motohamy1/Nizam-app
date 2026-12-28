@@ -1,10 +1,13 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
+import { useMutation, useQuery } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { useDayWindow } from '@/hooks/useDayWindow';
+import { formatDayKey, type SpongyActivityLog } from '@/hooks/useSpongyOrchestrator';
+import { ActivityLogEditModal } from '@/components/spongy/ActivityLogEditModal';
 import DayTimelineSchedule from '@/components/DayTimelineSchedule';
 
 export const PURPLE_ACCENT = '#A084E8';
@@ -38,8 +41,19 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
   const { userId } = useAuth();
   const { dayWindow, setDayWindow, showPrayers, setShowPrayers } = useDayWindow();
   const wrapperY = useRef(0);
+  const [editingActivityLog, setEditingActivityLog] = useState<SpongyActivityLog | null>(null);
 
   const d = new Date(selectedDate);
+  const dayKey = useMemo(() => formatDayKey(selectedDate), [selectedDate]);
+  const homeDayTimeline = useQuery(
+    (api as any).spongy?.getDayActivityTimeline,
+    userId ? { userId, dayKey } : 'skip'
+  ) as { logs?: SpongyActivityLog[] } | undefined;
+
+  const updateActivityLogMut = useMutation((api as any).spongy?.updateActivityLog);
+  const softDeleteActivityLogMut = useMutation((api as any).spongy?.softDeleteActivityLog);
+  const activateActivityLogMut = useMutation((api as any).spongy?.activateActivityLog);
+
   const checklistItems = useOfflineQuery<any[]>(
     'home.plannerItems_checklist',
     api.projects.getPlannerItems,
@@ -108,6 +122,35 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
         onRunTask={onRunTask}
         onPauseTask={onPauseTask}
         onNowOffset={handleNowOffset}
+        activityLogs={homeDayTimeline?.logs || []}
+        onPressActivityLog={(log) => setEditingActivityLog(log)}
+        onToggleActivityLog={(log, nextCompleted) => {
+          if (!log?._id) return;
+          Promise.resolve(updateActivityLogMut({ id: log._id, isCompleted: nextCompleted })).catch(() => {});
+          if (log.linkedTodoId) {
+            updateStatus({
+              id: log.linkedTodoId as any,
+              status: nextCompleted ? 'done' : 'not_started',
+            });
+          }
+        }}
+        onDeleteActivityLog={(id) => softDeleteActivityLogMut({ id })}
+      />
+      <ActivityLogEditModal
+        log={editingActivityLog}
+        onClose={() => setEditingActivityLog(null)}
+        isArabic={isArabic}
+        onSave={(patch) => updateActivityLogMut(patch)}
+        onDelete={(id) => softDeleteActivityLogMut({ id })}
+        onMakeActive={async (log) => {
+          if (!userId || !log?._id) return;
+          await activateActivityLogMut({
+            userId,
+            logId: log._id,
+            dayKey,
+            nowMs: Date.now(),
+          });
+        }}
       />
     </View>
   );

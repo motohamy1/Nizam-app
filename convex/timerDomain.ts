@@ -151,6 +151,14 @@ export function closeSegment(
 
 export function computeWorkedMs(task: TaskLike, nowMs: number): number {
   const segs = cloneSegments(task.timerSegments);
+  const hasOpenSeg = segs.some((s) => s.endedAt === undefined);
+  if (
+    task.status === "in_progress" &&
+    !hasOpenSeg &&
+    typeof task.timerStartTime === "number"
+  ) {
+    return Math.max(0, nowMs - task.timerStartTime);
+  }
   if (segs.length > 0) {
     let total = 0;
     for (const s of segs) {
@@ -651,29 +659,46 @@ export function buildUpdateTaskPatch(
       setField("timerDirection", effDir);
       setField("timeLeftAtPause", undefined);
       setField("timerPausedAt", undefined);
+      if (existing.completedAt !== undefined) {
+        setField("completedAt", undefined);
+      }
+      if (existing.status === "done" && existing.actualDurationMs !== undefined) {
+        setField("actualDurationMs", undefined);
+      }
 
-      // Preserve existing segments if re-anchoring an active task with multiple segments;
-      // update start time cleanly when explicitly provided.
+      // Preserve existing segments if re-anchoring an active task with a valid live tail;
+      // otherwise reset cleanly to a single open segment so stale closed segments never break duration/UI.
       const prevSegs = cloneSegments(existing.timerSegments);
       let newTimerStart: number;
+      let preservedMultiSeg = false;
 
       if (targetStartMs !== undefined) {
         newTimerStart = targetStartMs;
         setField("timerFirstStartTime", targetStartMs);
-        if (prevSegs.length === 0) {
-          undoSnapshot.timerSegments = null;
-          patch.timerSegments = [{ startedAt: targetStartMs }];
-        } else {
-          // Single continuous segment (or adjust first segment start)
-          const updated = prevSegs.length === 1
-            ? [{ startedAt: targetStartMs }]
-            : [{ ...prevSegs[0], startedAt: targetStartMs }, ...prevSegs.slice(1)];
+        const hasLiveTail =
+          wasRunning &&
+          prevSegs.length > 1 &&
+          prevSegs[prevSegs.length - 1].endedAt === undefined &&
+          typeof prevSegs[0].endedAt === "number" &&
+          prevSegs[0].endedAt > targetStartMs;
+        if (hasLiveTail) {
+          preservedMultiSeg = true;
           undoSnapshot.timerSegments = existing.timerSegments ?? null;
-          patch.timerSegments = updated;
+          patch.timerSegments = [
+            { ...prevSegs[0], startedAt: targetStartMs },
+            ...prevSegs.slice(1),
+          ];
+        } else {
+          undoSnapshot.timerSegments = existing.timerSegments ?? null;
+          patch.timerSegments = [{ startedAt: targetStartMs }];
         }
       } else if (wasRunning) {
         // Keep the existing running clock anchor (do NOT reset to nowMs!)
         newTimerStart = existing.timerStartTime ?? nowMs;
+        if (prevSegs.length > 0 && prevSegs[prevSegs.length - 1].endedAt !== undefined) {
+          undoSnapshot.timerSegments = existing.timerSegments ?? null;
+          patch.timerSegments = [{ startedAt: newTimerStart }];
+        }
       } else if (existing.status === "paused") {
         // Resuming from paused: preserve elapsed worked time seamlessly
         newTimerStart = nowMs - effectiveWorkedMs;
@@ -693,7 +718,7 @@ export function buildUpdateTaskPatch(
       if (existing._id) effects.push({ type: "cancel_timer", taskId: existing._id });
       if (effDir === "down" && nextDur) {
         const workedNow =
-          prevSegs.length > 1 && targetStartMs === undefined
+          preservedMultiSeg || (prevSegs.length > 1 && targetStartMs === undefined)
             ? effectiveWorkedMs
             : Math.max(0, nowMs - newTimerStart);
         plannedEndMs = nowMs + Math.max(0, nextDur - workedNow);

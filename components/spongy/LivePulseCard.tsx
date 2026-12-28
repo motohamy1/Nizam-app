@@ -189,23 +189,23 @@ export const LivePulseCard: React.FC<LivePulseCardProps> = ({
     },
     {
       key: 'reactive',
-      label: isArabic ? 'تفاعلي' : 'Reactive',
-      shortHint: isArabic ? 'طارئ / مفاجئ' : 'Urgent / ad-hoc',
+      label: isArabic ? 'أنشطة أخرى' : 'Life / Other',
+      shortHint: isArabic ? 'مشي، عائلة، مشاوير' : 'Walking, family, errands',
       fullDesc: isArabic
-        ? 'المهام غير المخططة والردود العاجلة أو مساعدة الآخرين (ليست تشتتاً).'
-        : 'Unplanned urgent work, quick calls, errands, or helping others (never drift).',
-      icon: 'call',
+        ? 'الأنشطة اليومية غير الإنتاجية مثل المشي، وقت العائلة، الوجبات، المشاوير، أو المكالمات العادية (تظهر باللون الأصفر).'
+        : 'Non-productive life activities you log such as walking, family time, meals, errands, or calls (shown in yellow).',
+      icon: 'walk',
       dot: palette.cream,
       ms: reactiveMs,
     },
     {
       key: 'rest',
-      label: isArabic ? 'راحة' : 'Rest',
-      shortHint: isArabic ? 'استراحة وصلاة' : 'Breaks & meals',
+      label: isArabic ? 'راحة / نوم' : 'Rest / Sleep',
+      shortHint: isArabic ? 'نوم واستراحة' : 'Sleep & recovery',
       fullDesc: isArabic
-        ? 'الاستراحات المقصودة، الوجبات، المشي، وأوقات الصلاة.'
-        : 'Intentional recovery, meals, walks, or prayer windows.',
-      icon: 'cafe',
+        ? 'النوم، القيلولة، أو فترات الاستراحة المقصودة.'
+        : 'Sleep, naps, or intentional recovery breaks.',
+      icon: 'bed',
       dot: palette.mint,
       ms: restMs,
     },

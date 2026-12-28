@@ -347,7 +347,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
               style={[styles.title, { color: palette.ink, textAlign }]}
               numberOfLines={2}
             >
-              {slot.title}
+              {slot.emoji ? `${slot.emoji} ${slot.title}` : slot.title}
             </Text>
 
             {/* Concise Subtitle */}
@@ -624,6 +624,12 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                   {(
                     [
                       ['planned_focus', isArabic ? 'تركيز' : 'Focus', palette.lime, palette.onLime],
+                      [
+                        'reactive_work',
+                        isArabic ? 'نشاط آخر' : 'Life / Other',
+                        isDarkMode ? 'rgba(251,191,36,0.18)' : 'rgba(217,119,6,0.14)',
+                        isDarkMode ? '#FBBF24' : '#B45309',
+                      ],
                       ['rest', isArabic ? 'راحة / نوم' : 'Rest / Sleep', palette.surfaceHigh, palette.ink],
                       ['drift', isArabic ? 'غير منتج' : 'Drift', palette.roseTint, palette.rose],
                     ] as const
@@ -642,7 +648,13 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                         {
                           backgroundColor: bg,
                           borderColor:
-                            bucket === 'drift' ? palette.roseBorder : palette.border,
+                            bucket === 'drift'
+                              ? palette.roseBorder
+                              : bucket === 'reactive_work'
+                              ? isDarkMode
+                                ? 'rgba(251,191,36,0.45)'
+                                : 'rgba(217,119,6,0.4)'
+                              : palette.border,
                         },
                       ]}
                     >
@@ -708,7 +720,48 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                 </>
               )}
 
-              {slot.log && (
+              {slot.kind === 'prayer' && (
+                <>
+                  {slot.log && (
+                    <TouchableOpacity
+                      activeOpacity={0.84}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        onClose();
+                        onEditLog(slot.log);
+                      }}
+                      style={[
+                        styles.pill,
+                        styles.pillGhost,
+                        { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: palette.ink }]}>
+                        {isArabic ? 'تعديل' : 'Edit'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      onClose();
+                      onVoiceLog();
+                    }}
+                    style={[
+                      styles.pill,
+                      styles.pillGhost,
+                      { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: palette.lavender }]}>
+                      {isArabic ? 'بالصوت' : 'Voice'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {slot.log && slot.kind !== 'prayer' && (
                 <>
                   {onActivateLog && (
                     <TouchableOpacity
@@ -732,7 +785,12 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                   {(
                     [
                       ['planned_focus', isArabic ? 'تركيز' : 'Focus', palette.lime, palette.onLime],
-                      ['reactive_work', isArabic ? 'طارئ' : 'Reactive', palette.cream, palette.onCream],
+                      [
+                        'reactive_work',
+                        isArabic ? 'نشاط آخر' : 'Life',
+                        isDarkMode ? '#FBBF24' : '#D97706',
+                        '#1C1404',
+                      ],
                       ['rest', isArabic ? 'راحة' : 'Rest', palette.mint, palette.onMint],
                       ['drift', isArabic ? 'تشتت' : 'Drift', palette.rose, palette.onRose],
                     ] as const

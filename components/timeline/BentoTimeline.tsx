@@ -188,7 +188,7 @@ const BentoCard: React.FC<CardProps> = ({
   const isCountdownHollow =
     item.source === 'todo' &&
     item.kind === 'task' &&
-    Boolean(item.hasDuration) &&
+    (Boolean(item.hasDuration) || Boolean(item.isCountUp)) &&
     Boolean(item.timelineGroup) &&
     !done;
   const greenBorder = isDarkMode ? '#4ADE80' : '#16A34A';
@@ -1199,6 +1199,7 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   const resolvedItems = useMemo(() => {
     return items.map((item) => {
       if (!item.isCountUp || item.source !== 'todo' || !item.rawItem) return item;
+      if (item.timelineGroup && item.timelineGroup.totalParts > 1) return item;
       const raw = item.rawItem;
       let elapsedMs = 0;
       if (raw.status === 'done' && typeof raw.actualDurationMs === 'number' && raw.actualDurationMs > 0) {
@@ -1209,10 +1210,23 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
         elapsedMs = Math.max(0, nowMs - raw.timerStartTime);
       }
       const elapsedMin = elapsedMs / 60000;
+      const nextGroup =
+        raw.status === 'in_progress' && item.timelineGroup
+          ? {
+              ...item.timelineGroup,
+              endMs: Math.max(item.timelineGroup.startMs, nowMs),
+              slices: item.timelineGroup.slices.map((sl, idx, arr) =>
+                idx === arr.length - 1 && sl.isLive && sl.kind === 'work'
+                  ? { ...sl, endMs: Math.max(sl.startMs, nowMs) }
+                  : sl
+              ),
+            }
+          : item.timelineGroup;
       return {
         ...item,
         durationMinutes: elapsedMin,
         isPoint: elapsedMin < POINT_TO_BLOCK_MIN,
+        ...(nextGroup ? { timelineGroup: nextGroup } : {}),
       };
     });
   }, [items, nowMs]);

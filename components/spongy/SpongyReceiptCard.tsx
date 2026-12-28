@@ -174,9 +174,9 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
                     onActivateReceiptTarget &&
                     !item.undone &&
                     item.targetId &&
-                    (item.kind === 'activity_log' ||
-                      (item.kind === 'todo_created' &&
-                        !String(item.summary || '').startsWith('Created & started')))
+                    item.kind === 'todo_created' &&
+                    !String(item.summary || '').startsWith('Created & started') &&
+                    !String(item.summary || '').startsWith('Logged completed')
                   ) {
                     return (
                       <TouchableOpacity

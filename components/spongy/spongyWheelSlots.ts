@@ -10,6 +10,8 @@ import type {
 import type { CrewBotKey } from './FreeCrewDock';
 import { isExplicitClockTime } from '@/utils/timerActions';
 import { computeTaskTimelineSlices, type TaskTimelineModel } from '@/utils/taskTimeline';
+import { getPrayerEmoji, getPrayerKeyFromTitle, isPrayerTitle } from '@/utils/prayerHelpers';
+import type { PrayerTimeItem } from '@/utils/prayerTimes';
 import {
   format24hTime,
   formatDurationCompact,
@@ -23,6 +25,7 @@ export type WheelSlotKind =
   | 'focus'
   | 'reactive'
   | 'rest'
+  | 'prayer'
   | 'drift'
   | 'envelope'
   | 'parallel'
@@ -38,6 +41,7 @@ export type WheelTokenVariant =
   | 'quiet_hour'
   | 'unlogged_pill'
   | 'activity_chip'
+  | 'prayer_event'
   | 'planned_pill'
   | 'live_timer'
   | 'stack_badges'
@@ -123,6 +127,7 @@ export interface WheelChronSlot {
   tokenVariant: WheelTokenVariant;
   primaryTokenText: string;
   secondaryTokenText?: string;
+  emoji?: string;
   stackBadges?: WheelStackBadge[];
   noteLines?: string[];
   accentKey: 'lavender' | 'lime' | 'cream' | 'mint' | 'rose' | 'accent' | 'muted';
@@ -156,6 +161,8 @@ export interface BuildWheelSlotsInput {
   autoCompletedTodo: any | null;
   catchUpSummary: SpongyCatchUpSummary | undefined;
   latestSpongyMessage: SpongyMessage | null;
+  showPrayers?: boolean;
+  prayerTimes?: PrayerTimeItem[];
   isArabic: boolean;
 }
 
@@ -288,6 +295,8 @@ function railStateForSlot(
     case 'rest':
     case 'day_off':
       return 'rest';
+    case 'prayer':
+      return 'idle';
     case 'unlogged':
       return 'unlogged';
     case 'free':
@@ -489,6 +498,7 @@ function isCardVariant(variant: WheelTokenVariant): boolean {
     variant === 'planned_pill' ||
     variant === 'live_timer' ||
     variant === 'activity_chip' ||
+    variant === 'prayer_event' ||
     variant === 'gap_pill' ||
     variant === 'start_pill' ||
     variant === 'stack_badges' ||
@@ -516,6 +526,8 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     runningTodo,
     autoCompletedTodo,
     latestSpongyMessage,
+    showPrayers = false,
+    prayerTimes = [],
     isArabic,
   } = input;
 
@@ -756,9 +768,53 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  // Activity logs: timed logs paint background rail; fuzzy notes stay compact chips with ZERO rail fill
+  // Activity logs: timed logs paint background rail; prayers render as standalone emoji action events (gated by showPrayers)
+  const loggedPrayerKeys = new Set<string>();
+  const loggedPrayerTimesMs: number[] = [];
   for (const log of topLevelLogs) {
     const isFuzzy = Boolean(log.isFuzzyDuration || !log.startTime || !log.endTime || log.endTime <= log.startTime);
+
+    if (isPrayerTitle(log.title)) {
+      if (!showPrayers) continue;
+      const pKey = getPrayerKeyFromTitle(log.title);
+      if (pKey && pKey !== 'general') loggedPrayerKeys.add(pKey);
+      const baseTs = log.startTime ?? log._creationTime ?? nowMs;
+      loggedPrayerTimesMs.push(baseTs);
+      const startM = tsToDayMinutes(baseTs);
+      const durMins = Math.max(1, (log.durationMs || 0) / 60000);
+      const endM = log.endTime ? tsToDayMinutes(log.endTime) : startM + durMins;
+      const adjustedEndM = endM < startM ? endM + 1440 : endM;
+      if (!isFuzzy) {
+        occupiedHours.add(Math.floor(startM / 60));
+      }
+      const matchedReceipts = receiptByTargetId.get(log._id) || [];
+      const compactTitle =
+        log.title.length > 14 ? `${log.title.slice(0, 13).trim()}…` : log.title;
+      pushSlot({
+        id: `prayer_log_${log._id}`,
+        sortMinutes: startM,
+        endMinutes: isFuzzy ? undefined : adjustedEndM,
+        timeLabel: isFuzzy ? `~${shortDur(log.durationMs || 0, isArabic)}` : formatHourMin(startM),
+        rangeLabel: isFuzzy
+          ? isArabic ? 'صلاة' : 'Prayer'
+          : `${formatHourMin(startM)} - ${formatHourMin(adjustedEndM)}`,
+        kind: 'prayer',
+        actor: 'user',
+        bots: [],
+        title: log.title,
+        subtitle: isArabic ? 'حدث صلاة' : 'Prayer action event',
+        tokenVariant: 'prayer_event',
+        emoji: getPrayerEmoji(log.title),
+        primaryTokenText: compactTitle,
+        secondaryTokenText: isFuzzy ? undefined : formatHourMin(startM),
+        accentKey: 'lavender',
+        log,
+        receiptItems: matchedReceipts.length > 0 ? matchedReceipts : undefined,
+        sourceMessageId: matchedReceipts.length > 0 ? latestSpongyMessage?._id : undefined,
+        isFresh: matchedReceipts.length > 0,
+      });
+      continue;
+    }
 
     if (log.parallelLaneGroupId && !isFuzzy) {
       if (usedParallel.has(log.parallelLaneGroupId)) continue;
@@ -769,7 +825,9 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       const startM = tsToDayMinutes(baseTs);
       const maxDur = group.reduce((m, item) => Math.max(m, item.durationMs || 0), 0);
       const endM = startM + Math.max(5, maxDur / 60000);
-      occupiedHours.add(Math.floor(startM / 60));
+      for (let hr = Math.floor(startM / 60); hr <= Math.floor(Math.max(startM, endM - 1) / 60); hr++) {
+        occupiedHours.add(hr);
+      }
       const matchedBots = Array.from(new Set(group.flatMap((item) => inferBotsFromLog(item))));
       const matchedReceipts = group.flatMap((item) => receiptByTargetId.get(item._id) || []);
       const matchedSuggestions = group.flatMap((item) => suggestedByLogId.get(item._id) || []);
@@ -820,7 +878,9 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     const endM = log.endTime ? tsToDayMinutes(log.endTime) : startM + durMins;
     const adjustedEndM = endM < startM ? endM + 1440 : endM;
     if (!isFuzzy) {
-      occupiedHours.add(Math.floor(startM / 60));
+      for (let hr = Math.floor(startM / 60); hr <= Math.floor(Math.max(startM, adjustedEndM - 1) / 60); hr++) {
+        occupiedHours.add(hr);
+      }
     }
 
     const carveOuts = childrenByEnvelope.get(log._id) || [];
@@ -956,6 +1016,34 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
           : undefined,
       isFresh: matchedReceipts.length > 0,
     });
+  }
+
+  // Scheduled prayer times as lightweight emoji action events (only when Prayer Times is enabled in Home Timeline)
+  if (showPrayers && Array.isArray(prayerTimes) && prayerTimes.length > 0) {
+    for (const prayer of prayerTimes) {
+      if (loggedPrayerKeys.has(prayer.key)) continue;
+      const pMs = new Date(selY, (selM || 1) - 1, selD || 1, prayer.hour, prayer.minute, 0, 0).getTime();
+      if (loggedPrayerTimesMs.some((t) => Math.abs(t - pMs) <= 45 * 60000)) continue;
+      const pMins = tsToDayMinutes(pMs);
+      const timeStr = formatHourMin(pMins);
+      const label = isArabic ? prayer.ar : prayer.en;
+      pushSlot({
+        id: `prayer_${prayer.key}`,
+        sortMinutes: pMins,
+        timeLabel: timeStr,
+        rangeLabel: `${timeStr} · ${isArabic ? 'وقت صلاة' : 'Prayer time'}`,
+        kind: 'prayer',
+        actor: 'user',
+        bots: [],
+        title: label,
+        subtitle: isArabic ? 'حدث صلاة اختياري' : 'Optional prayer event',
+        tokenVariant: 'prayer_event',
+        emoji: getPrayerEmoji(prayer.key),
+        primaryTokenText: label,
+        secondaryTokenText: timeStr,
+        accentKey: 'lavender',
+      });
+    }
   }
 
   // Allocate up to 2 concentric rail lanes across all active/paused/planned task groups
@@ -1237,6 +1325,19 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
           priority: BACKGROUND_PRIORITY.unlogged,
           bots: [],
         });
+      }
+    }
+  }
+  for (const seg of taskRailSegments) {
+    if (
+      seg.state === 'focus_live' ||
+      seg.state === 'focus' ||
+      seg.state === 'focus_paused'
+    ) {
+      const segStartHr = Math.floor(startHour + seg.startHourPos);
+      const segEndHr = Math.floor(startHour + Math.max(seg.startHourPos, seg.endHourPos - 0.01));
+      for (let hr = segStartHr; hr <= segEndHr; hr++) {
+        occupiedHours.add(hr);
       }
     }
   }
