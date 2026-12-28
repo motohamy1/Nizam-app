@@ -42,6 +42,8 @@ http.route({
     const timeZoneOffsetMins = tzRaw !== null && tzRaw !== "" ? Number(tzRaw) : undefined;
     const audioMimeType =
       url.searchParams.get("mimeType") || req.headers.get("content-type") || "audio/m4a";
+    const previewMode = url.searchParams.get("previewMode") === "true";
+    const revisingMessageId = url.searchParams.get("revisingMessageId") || undefined;
 
     if (!userId || !dayKey) {
       return jsonResponse({ success: false, error: "Missing userId or dayKey" }, 400);
@@ -63,6 +65,8 @@ http.route({
           languageHint,
           localId,
           timeZoneOffsetMins: Number.isFinite(timeZoneOffsetMins) ? timeZoneOffsetMins : undefined,
+          previewMode,
+          revisingMessageId,
         },
         audioBuffer
       );

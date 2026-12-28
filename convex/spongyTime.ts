@@ -195,7 +195,9 @@ export function parseLocalTimeString(raw: string): {
     const h = parseInt(h24Match[1], 10);
     const m = parseInt(h24Match[2], 10);
     if (h < 0 || h > 23 || m < 0 || m > 59) return null;
-    return { hours: h, minutes: m, hasMeridiem: h >= 13 || h === 0 };
+    // Two-digit 24h hours (e.g. "07:00", "08:30", "10:00", "11:00") are explicit;
+    // only single-digit hours like "7:00" remain ambiguous for AM/PM disambiguation.
+    return { hours: h, minutes: m, hasMeridiem: h24Match[1].length === 2 || h >= 13 || h === 0 };
   }
 
   const bareHour = cleaned.match(/^(\d{1,2})$/);

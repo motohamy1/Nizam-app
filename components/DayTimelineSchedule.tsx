@@ -313,10 +313,17 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   };
 
   const [currentMinutesFromStart, setCurrentMinutesFromStart] = useState<number | null>(null);
+  const [liveClockMs, setLiveClockMs] = useState<number>(() => getServerNow());
+  const hasActiveTask = useMemo(
+    () => tasks.some((t) => t?.status === 'in_progress' || t?.status === 'paused'),
+    [tasks]
+  );
 
   useEffect(() => {
     const updateNow = () => {
-      const offset = (Date.now() - effectiveWindowStartMs) / 60000;
+      const now = getServerNow();
+      setLiveClockMs(now);
+      const offset = (now - effectiveWindowStartMs) / 60000;
       if (offset >= 0 && offset <= totalMinutes) {
         setCurrentMinutesFromStart(offset);
       } else {
@@ -324,9 +331,9 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
       }
     };
     updateNow();
-    const timer = setInterval(updateNow, 60000);
+    const timer = setInterval(updateNow, hasActiveTask ? 15000 : 60000);
     return () => clearInterval(timer);
-  }, [effectiveWindowStartMs, totalMinutes]);
+  }, [effectiveWindowStartMs, totalMinutes, hasActiveTask]);
 
   // Build unified chronological timeline items using full timestamps so
   // early-morning Day D items never wrap modulo 24h below current tasks.
@@ -416,7 +423,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         return;
       }
 
-      const nowMs = getServerNow();
+      const nowMs = liveClockMs;
       if (hasCountdownDuration || isCountUp) {
         const model = computeTaskTimelineSlices(todo, nowMs, anchorMs);
         if (hasCountdownDuration && model.groups.length > 0) {
@@ -714,7 +721,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
     });
 
     return { scheduledItems, unscheduledEntries, fuzzyLogs };
-  }, [tasks, checklistItems, bulletItems, activityLogs, isArabic, isDarkMode, colors.primary, effectiveWindowStartMs, totalMinutes, variant, year, month, day, baseStartMin]);
+  }, [tasks, checklistItems, bulletItems, activityLogs, isArabic, isDarkMode, colors.primary, effectiveWindowStartMs, totalMinutes, variant, year, month, day, baseStartMin, liveClockMs]);
 
   const TOP_OFFSET = 12;
 

@@ -1197,11 +1197,49 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     });
   }
 
-  // Past unlogged hours paint subtle dashed amber rail indicators on the continuous clock
+  // Past unlogged time: paint a continuous minute-accurate subtle amber rail
+  // from accountability start right up to NOW (clipped around every logged block
+  // and task work/pause slice), while keeping hourly `?` tap markers on empty hours.
   const accountabilityStartHour = Math.min(
     Math.floor(wakeMins / 60),
     Math.floor(startedMins / 60)
   );
+  if (isToday && nowHourPos !== null) {
+    const accStartHp = Math.max(0, accountabilityStartHour - startHour);
+    if (nowHourPos > accStartHp + 0.02) {
+      // Subtract task work/pause ranges so unlogged amber never bleeds behind task pills
+      const taskCovered: Array<[number, number]> = taskRailSegments
+        .filter((s) => s.state === 'focus_live' || s.state === 'focus' || s.state === 'focus_paused')
+        .map((s) => [s.startHourPos, s.endHourPos] as [number, number])
+        .sort((a, b) => a[0] - b[0]);
+
+      let cursor = accStartHp;
+      for (const [ts, te] of taskCovered) {
+        if (te <= cursor) continue;
+        if (ts >= nowHourPos) break;
+        const segEnd = Math.min(ts, nowHourPos);
+        if (segEnd - cursor > 0.02) {
+          backgroundIntervals.push({
+            startHourPos: cursor,
+            endHourPos: segEnd,
+            state: 'unlogged',
+            priority: BACKGROUND_PRIORITY.unlogged,
+            bots: [],
+          });
+        }
+        cursor = Math.max(cursor, Math.min(te, nowHourPos));
+      }
+      if (nowHourPos - cursor > 0.02) {
+        backgroundIntervals.push({
+          startHourPos: cursor,
+          endHourPos: nowHourPos,
+          state: 'unlogged',
+          priority: BACKGROUND_PRIORITY.unlogged,
+          bots: [],
+        });
+      }
+    }
+  }
   for (let hr = startHour; hr <= endHour; hr++) {
     if (occupiedHours.has(hr)) continue;
     const isPastUnaccounted = isToday && hr < nowHour && hr >= accountabilityStartHour;
@@ -1209,13 +1247,6 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
       const m = hr * 60;
       const lbl = formatHourMin(m);
       const endLbl = formatHourMin(m + 60);
-      backgroundIntervals.push({
-        startHourPos: minToHourPos(m),
-        endHourPos: minToHourPos(m + 60),
-        state: 'unlogged',
-        priority: BACKGROUND_PRIORITY.unlogged,
-        bots: [],
-      });
       pushSlot({
         id: `unlogged_${hr}`,
         sortMinutes: m,

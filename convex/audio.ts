@@ -162,7 +162,7 @@ export async function transcribeBufferWithGroq(
   groqApiKey: string,
   languageHint?: string,
   mimeType?: string,
-  timeoutMs: number = 6000
+  timeoutMs: number = 20000
 ): Promise<{ transcript: string; detectedLanguage: string }> {
   const whisperModels = ["whisper-large-v3-turbo", "whisper-large-v3"];
   const { blobType, filename } = resolveAudioFileMeta(mimeType);
@@ -227,7 +227,7 @@ export async function transcribeBufferWithGemini(
   audioBuffer: ArrayBuffer,
   geminiApiKey: string,
   mimeType?: string,
-  timeoutMs: number = 6500
+  timeoutMs: number = 20000
 ): Promise<string> {
   const geminiAudioModels = [
     { name: "gemini-3.5-flash-lite", useThinkingLevel: true },

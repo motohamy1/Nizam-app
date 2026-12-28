@@ -14,6 +14,7 @@ import useTheme from '@/hooks/useTheme';
 import { useKeyboard } from '@/hooks/useKeyboard';
 import { KeyboardBottomInset, KeyboardModalSheet } from '@/components/keyboard';
 import { SpongyReceiptCard } from './SpongyReceiptCard';
+import { SpongyPlanPreviewCard } from './SpongyPlanPreviewCard';
 import { CatchUpRail } from './CatchUpRail';
 import type { SpongyCatchUpItem, SpongyCatchUpSummary } from '@/hooks/useSpongyOrchestrator';
 import { MONO_FONT, formatClockTime, getSpongyPalette } from './spongyTheme';
@@ -37,6 +38,13 @@ interface SpongyChatDrawerProps {
   ) => void;
   onActivateReceiptTarget?: (item: any) => void;
   todoStatusById?: Record<string, string>;
+  onConfirmPlan?: (
+    messageId: string,
+    actions: Array<{ id: string; tool: string; argsJson: string; title?: string }>
+  ) => Promise<void> | void;
+  onCancelPlan?: (messageId: string) => Promise<void> | void;
+  onRevisePlanByVoice?: (messageId: string) => void;
+  onRevisePlanByText?: (messageId: string, editedTranscript: string) => void;
   catchUpSummary?: SpongyCatchUpSummary;
   onCatchUpLogDone?: (item: SpongyCatchUpItem, durationMinutes: number) => Promise<void> | void;
   onCatchUpMoveLater?: (item: SpongyCatchUpItem) => Promise<void> | void;
@@ -60,6 +68,10 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   onResolveOverlap,
   onActivateReceiptTarget,
   todoStatusById,
+  onConfirmPlan,
+  onCancelPlan,
+  onRevisePlanByVoice,
+  onRevisePlanByText,
   catchUpSummary,
   onCatchUpLogDone,
   onCatchUpMoveLater,
@@ -198,6 +210,25 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
             ) : (
               messages.map((msg) => {
                 if (msg.role === 'spongy') {
+                  if (
+                    msg.pendingPlan &&
+                    msg.pendingPlan.status !== 'confirmed' &&
+                    onConfirmPlan &&
+                    onCancelPlan
+                  ) {
+                    return (
+                      <SpongyPlanPreviewCard
+                        key={msg._id}
+                        message={msg}
+                        isArabic={isArabic}
+                        onConfirm={onConfirmPlan}
+                        onCancel={onCancelPlan}
+                        onReviseByVoice={onRevisePlanByVoice}
+                        onReviseByText={onRevisePlanByText}
+                      />
+                    );
+                  }
+
                   const hasReceipt =
                     (msg.receiptItems || []).length > 0 ||
                     (msg.suggestedLinks || []).some((s: any) => !s.resolved) ||

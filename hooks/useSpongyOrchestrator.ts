@@ -293,13 +293,26 @@ export interface SpongyOrchestratorContract {
   /** Client timezone offset in minutes (`new Date().getTimezoneOffset()`). */
   timeZoneOffsetMins: number;
   /** Sends a text capture through Gemini (or queues offline with original timestamp). */
-  sendTextCapture: (text: string) => Promise<any>;
+  sendTextCapture: (
+    text: string,
+    opts?: { previewMode?: boolean; revisingMessageId?: string }
+  ) => Promise<any>;
   /** Short-tap mic toggle: starts recording, or stops & dispatches 1-pass audio orchestration. */
   toggleVoiceCapture: () => Promise<any>;
   /** Explicitly starts voice capture without toggling. */
   startVoiceCapture: () => Promise<boolean>;
-  /** Stops active recording and dispatches 1-pass audio orchestration. */
-  stopAndSendVoiceCapture: () => Promise<any>;
+  /** Stops active recording and dispatches voice orchestration (defaults to previewMode=true). */
+  stopAndSendVoiceCapture: (opts?: {
+    previewMode?: boolean;
+    revisingMessageId?: string;
+  }) => Promise<any>;
+  /** Confirms and executes a pending voice draft plan. */
+  confirmPendingPlan: (
+    messageId: string,
+    actions: Array<{ id: string; tool: string; argsJson: string; title?: string }>
+  ) => Promise<any>;
+  /** Cancels a pending voice draft plan without writing to DB. */
+  cancelPendingPlan: (messageId: string) => Promise<any>;
   /** Cancels active recording and discards audio. */
   cancelVoiceCapture: () => Promise<void>;
   /** Soft-deletes a log and exposes `lastDeletedLogId` for `undoLastDelete()`. */
@@ -417,6 +430,8 @@ export function useSpongyOrchestrator(
   const updateTodoStatusMut = useMutation(apiAny.todos.updateStatus);
   const startTimerMut = useMutation(apiAny.todos.startTimer);
   const activateActivityLogMut = useMutation(apiAny.spongy.activateActivityLog);
+  const confirmPendingPlanMut = useMutation(apiAny.spongyTools.executor.confirmPendingPlan);
+  const cancelPendingPlanMut = useMutation(apiAny.spongyTools.executor.cancelPendingPlan);
 
   const orchestrateCaptureAct = useAction(apiAny.spongyAI.orchestrateCapture);
   const generateSpaceBlueprintAct = useAction(apiAny.spongyAI.generateSpaceBlueprint);
@@ -528,7 +543,10 @@ export function useSpongyOrchestrator(
   );
 
   const sendTextCapture = useCallback(
-    async (text: string) => {
+    async (
+      text: string,
+      opts?: { previewMode?: boolean; revisingMessageId?: string }
+    ) => {
       const trimmed = text.trim();
       if (!trimmed || !userId) return null;
       const recordedAt = Date.now();
@@ -562,6 +580,8 @@ export function useSpongyOrchestrator(
           languageHint: language,
           localId,
           timeZoneOffsetMins,
+          ...(opts?.previewMode ? { previewMode: true } : {}),
+          ...(opts?.revisingMessageId ? { revisingMessageId: opts.revisingMessageId } : {}),
         });
         await applyClientEffects(res?.clientEffects, res?.receiptItems);
         setLastCaptureNotice(res?.reply || null);
@@ -598,99 +618,133 @@ export function useSpongyOrchestrator(
     await recorder.cancelRecording();
   }, [recorder]);
 
-  const stopAndSendVoiceCapture = useCallback(async () => {
-    if (!userId) return null;
-    const recorded = await recorder.stopRecording();
-    if (!recorded?.uri) return null;
+  const stopAndSendVoiceCapture = useCallback(
+    async (opts?: { previewMode?: boolean; revisingMessageId?: string }) => {
+      if (!userId) return null;
+      const recorded = await recorder.stopRecording();
+      if (!recorded?.uri) return null;
 
-    const recordedAt = Date.now();
-    const localId = `spongy_v_${recordedAt}_${Math.random().toString(36).slice(2, 7)}`;
-    const mimeType = getVoiceMimeType(recorded.uri);
+      const recordedAt = Date.now();
+      const localId = `spongy_v_${recordedAt}_${Math.random().toString(36).slice(2, 7)}`;
+      const mimeType = getVoiceMimeType(recorded.uri);
+      const previewMode = opts?.previewMode !== false;
 
-    if (!offlineQueue.isOnline) {
-      await offlineQueue.enqueueCapture({
-        localId,
-        userId,
-        dayKey: selectedDayKey,
-        recordedAt,
-        audioUri: recorded.uri,
-        audioMimeType: mimeType,
-        languageHint: language,
-        timeZoneOffsetMins,
-      });
-      setLastCaptureNotice(
-        language === 'ar'
-          ? 'تم حفظ التسجيل أوفلاين، سينظمه سبونجي عند عودة الاتصال.'
-          : 'Saved offline, Spongy will organize this once connected.'
-      );
-      return { offline: true };
-    }
-
-    setIsProcessing(true);
-    try {
-      let res: any;
-      if (getConvexSiteUrl()) {
-        // Fast path: direct binary stream to Convex HTTP endpoint (skips Storage upload + download round-trips)
-        res = await postVoiceBinary(
-          '/api/voice/orchestrate',
-          recorded.uri,
-          {
-            userId,
-            dayKey: selectedDayKey,
-            recordedAt,
-            languageHint: language,
-            localId,
-            timeZoneOffsetMins,
-            mimeType,
-          },
-          mimeType
-        );
-      } else {
-        const storageId = await offlineQueue.uploadAudioFile(recorded.uri, mimeType);
-        res = await orchestrateCaptureAct({
+      if (!offlineQueue.isOnline) {
+        await offlineQueue.enqueueCapture({
+          localId,
           userId,
           dayKey: selectedDayKey,
           recordedAt,
-          audioStorageId: storageId,
+          audioUri: recorded.uri,
           audioMimeType: mimeType,
           languageHint: language,
-          localId,
           timeZoneOffsetMins,
         });
-      }
-      if (res && res.success === false) {
         setLastCaptureNotice(
-          res.reply ||
-            (language === 'ar'
-              ? 'لم أسمع الصوت بوضوح — جرّب مرة أخرى أو اكتب في المحادثة.'
-              : "I couldn't hear that clearly — hold Spongy to retry or tap to type in chat.")
+          language === 'ar'
+            ? 'تم حفظ التسجيل أوفلاين، سينظمه سبونجي عند عودة الاتصال.'
+            : 'Saved offline, Spongy will organize this once connected.'
         );
-        return res;
+        return { offline: true };
       }
-      await applyClientEffects(res?.clientEffects, res?.receiptItems);
-      setLastCaptureNotice(res?.reply || null);
-      return res;
-    } catch {
-      await offlineQueue.enqueueCapture({
-        localId,
+
+      setIsProcessing(true);
+      try {
+        let res: any;
+        if (getConvexSiteUrl()) {
+          res = await postVoiceBinary(
+            '/api/voice/orchestrate',
+            recorded.uri,
+            {
+              userId,
+              dayKey: selectedDayKey,
+              recordedAt,
+              languageHint: language,
+              localId,
+              timeZoneOffsetMins,
+              mimeType,
+              previewMode: previewMode ? 'true' : 'false',
+              ...(opts?.revisingMessageId ? { revisingMessageId: opts.revisingMessageId } : {}),
+            },
+            mimeType
+          );
+        } else {
+          const storageId = await offlineQueue.uploadAudioFile(recorded.uri, mimeType);
+          res = await orchestrateCaptureAct({
+            userId,
+            dayKey: selectedDayKey,
+            recordedAt,
+            audioStorageId: storageId,
+            audioMimeType: mimeType,
+            languageHint: language,
+            localId,
+            timeZoneOffsetMins,
+            previewMode,
+            ...(opts?.revisingMessageId ? { revisingMessageId: opts.revisingMessageId } : {}),
+          });
+        }
+        if (res && res.success === false) {
+          setLastCaptureNotice(
+            res.reply ||
+              (language === 'ar'
+                ? 'لم أسمع الصوت بوضوح — جرّب مرة أخرى أو اكتب في المحادثة.'
+                : "I couldn't hear that clearly — hold Spongy to retry or tap to type in chat.")
+          );
+          return res;
+        }
+        await applyClientEffects(res?.clientEffects, res?.receiptItems);
+        setLastCaptureNotice(res?.reply || null);
+        return res;
+      } catch {
+        await offlineQueue.enqueueCapture({
+          localId,
+          userId,
+          dayKey: selectedDayKey,
+          recordedAt,
+          audioUri: recorded.uri,
+          audioMimeType: mimeType,
+          languageHint: language,
+          timeZoneOffsetMins,
+        });
+        setLastCaptureNotice(
+          language === 'ar'
+            ? 'لم يتمكن سبونجي من معالجة التسجيل الآن. حفظته وسأعيد المحاولة عند توفر الخدمة.'
+            : "Spongy couldn't process the recording yet. It's saved and will retry when the service is available."
+        );
+        return { offline: true };
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [applyClientEffects, language, offlineQueue, orchestrateCaptureAct, recorder, selectedDayKey, timeZoneOffsetMins, userId]
+  );
+
+  const confirmPendingPlan = useCallback(
+    async (
+      messageId: string,
+      actions: Array<{ id: string; tool: string; argsJson: string; title?: string }>
+    ) => {
+      if (!userId || !messageId) return null;
+      const res = await confirmPendingPlanMut({
+        messageId,
         userId,
         dayKey: selectedDayKey,
-        recordedAt,
-        audioUri: recorded.uri,
-        audioMimeType: mimeType,
-        languageHint: language,
         timeZoneOffsetMins,
+        actions,
       });
-      setLastCaptureNotice(
-        language === 'ar'
-          ? 'لم يتمكن سبونجي من معالجة التسجيل الآن. حفظته وسأعيد المحاولة عند توفر الخدمة.'
-          : "Spongy couldn't process the recording yet. It's saved and will retry when the service is available."
-      );
-      return { offline: true };
-    } finally {
-      setIsProcessing(false);
-    }
-  }, [applyClientEffects, language, offlineQueue, orchestrateCaptureAct, recorder, selectedDayKey, timeZoneOffsetMins, userId]);
+      await applyClientEffects(res?.clientEffects, res?.receiptItems);
+      return res;
+    },
+    [applyClientEffects, confirmPendingPlanMut, selectedDayKey, timeZoneOffsetMins, userId]
+  );
+
+  const cancelPendingPlan = useCallback(
+    async (messageId: string) => {
+      if (!messageId) return null;
+      return await cancelPendingPlanMut({ messageId });
+    },
+    [cancelPendingPlanMut]
+  );
 
   const toggleVoiceCapture = useCallback(async () => {
     if (!userId) return null;
@@ -762,6 +816,8 @@ export function useSpongyOrchestrator(
     startVoiceCapture,
     stopAndSendVoiceCapture,
     cancelVoiceCapture,
+    confirmPendingPlan,
+    cancelPendingPlan,
     softDeleteWithUndo,
     undoLastDelete,
     activateLog,

@@ -609,6 +609,28 @@ export default defineSchema({
         resolvedMode: v.optional(v.union(v.literal("trim"), v.literal("keep_both"))),
       })
     ),
+    pendingPlan: v.optional(
+      v.object({
+        status: v.union(
+          v.literal("pending"),
+          v.literal("confirmed"),
+          v.literal("cancelled"),
+          v.literal("superseded")
+        ),
+        transcript: v.string(),
+        actions: v.array(
+          v.object({
+            id: v.string(),
+            tool: v.string(),
+            argsJson: v.string(),
+            kind: v.string(),
+            title: v.string(),
+            detail: v.string(),
+            warning: v.optional(v.string()),
+          })
+        ),
+      })
+    ),
     localId: v.optional(v.string()),
   })
     .index("by_user_dayKey", ["userId", "dayKey"])

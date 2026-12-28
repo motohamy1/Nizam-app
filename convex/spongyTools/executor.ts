@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import {
   internalMutation,
   internalQuery,
+  mutation,
   MutationCtx,
   QueryCtx,
 } from "../_generated/server";
@@ -2652,6 +2653,29 @@ export const commitSpongyTurn = internalMutation({
         })
       )
     ),
+    pendingPlan: v.optional(
+      v.object({
+        status: v.union(
+          v.literal("pending"),
+          v.literal("confirmed"),
+          v.literal("cancelled"),
+          v.literal("superseded")
+        ),
+        transcript: v.string(),
+        actions: v.array(
+          v.object({
+            id: v.string(),
+            tool: v.string(),
+            argsJson: v.string(),
+            kind: v.string(),
+            title: v.string(),
+            detail: v.string(),
+            warning: v.optional(v.string()),
+          })
+        ),
+      })
+    ),
+    supersedeMessageId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     if (args.localId) {
@@ -2661,6 +2685,21 @@ export const commitSpongyTurn = internalMutation({
         .first();
       if (existing) {
         return { messageId: existing._id, deduplicated: true };
+      }
+    }
+
+    if (args.supersedeMessageId) {
+      const prevId = ctx.db.normalizeId("spongyMessages", args.supersedeMessageId);
+      if (prevId) {
+        const prevDoc = await ctx.db.get(prevId);
+        if (prevDoc?.pendingPlan && prevDoc.pendingPlan.status === "pending") {
+          await ctx.db.patch(prevId, {
+            pendingPlan: {
+              ...prevDoc.pendingPlan,
+              status: "superseded",
+            },
+          });
+        }
       }
     }
 
@@ -2687,8 +2726,138 @@ export const commitSpongyTurn = internalMutation({
       receiptItems: args.receiptItems,
       toolTrace: args.toolTrace,
       suggestedLinks: (args.suggestedLinks || []).map((s) => ({ ...s, resolved: false })),
+      ...(args.pendingPlan ? { pendingPlan: args.pendingPlan } : {}),
     });
 
     return { messageId: msgId, deduplicated: false };
+  },
+});
+
+function remapDraftIdsDeep(value: any, map: Record<string, string>): any {
+  if (typeof value === "string") {
+    return map[value] ?? value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => remapDraftIdsDeep(v, map));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = remapDraftIdsDeep(v, map);
+    }
+    return out;
+  }
+  return value;
+}
+
+export const confirmPendingPlan = mutation({
+  args: {
+    messageId: v.id("spongyMessages"),
+    userId: v.union(v.id("users"), v.string()),
+    dayKey: v.string(),
+    timeZoneOffsetMins: v.optional(v.number()),
+    actions: v.array(
+      v.object({
+        id: v.string(),
+        tool: v.string(),
+        argsJson: v.string(),
+        title: v.optional(v.string()),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const msg = await ctx.db.get(args.messageId);
+    if (!msg || !msg.pendingPlan) {
+      return { success: false, error: "Pending plan not found", receiptItems: [], clientEffects: [] };
+    }
+    if (msg.pendingPlan.status !== "pending") {
+      return {
+        success: false,
+        error: `Plan is already ${msg.pendingPlan.status}`,
+        receiptItems: msg.receiptItems || [],
+        clientEffects: [],
+      };
+    }
+
+    const nowMs = Date.now();
+    const draftIdMap: Record<string, string> = {};
+    const allReceipts: ReceiptItemPayload[] = [];
+    const allTrace: ToolTraceEntry[] = [];
+    const allEffects: DomainEffect[] = [];
+
+    for (let i = 0; i < args.actions.length; i++) {
+      const act = args.actions[i];
+      let parsedArgs: Record<string, any> = {};
+      try {
+        parsedArgs = JSON.parse(act.argsJson || "{}");
+      } catch {
+        continue;
+      }
+      if (act.title && typeof act.title === "string" && act.title.trim()) {
+        if (parsedArgs.newTitle !== undefined) {
+          parsedArgs.newTitle = act.title.trim();
+        } else {
+          parsedArgs.title = act.title.trim();
+        }
+      }
+      const resolvedArgs = remapDraftIdsDeep(parsedArgs, draftIdMap);
+      const batchRes: ToolExecutionResult[] = await ctx.runMutation(
+        internal.spongyTools.executor.executeSpongyToolBatch,
+        {
+          userId: args.userId,
+          dayKey: args.dayKey,
+          recordedAt: nowMs,
+          timeZoneOffsetMins: args.timeZoneOffsetMins ?? 0,
+          isAudio: true,
+          calls: [{ id: act.id, name: act.tool, argsJson: JSON.stringify(resolvedArgs) }],
+        }
+      );
+      for (const er of batchRes) {
+        allReceipts.push(...er.receipts);
+        allTrace.push(er.trace);
+        allEffects.push(...er.effects);
+        if (er.ok && er.trace?.targetId) {
+          draftIdMap[act.id] = er.trace.targetId;
+          draftIdMap[`__draft_${i + 1}`] = er.trace.targetId;
+        }
+      }
+    }
+
+    const okCount = allReceipts.filter((r) => r.kind !== "action_failed").length;
+    const confirmedReply =
+      okCount > 0 ? allReceipts.map((r) => r.summary).join(" • ") : msg.text;
+
+    await ctx.db.patch(args.messageId, {
+      text: confirmedReply,
+      receiptItems: allReceipts,
+      toolTrace: allTrace,
+      pendingPlan: {
+        ...msg.pendingPlan,
+        status: "confirmed",
+      },
+    });
+
+    return {
+      success: true,
+      receiptItems: allReceipts,
+      clientEffects: allEffects,
+    };
+  },
+});
+
+export const cancelPendingPlan = mutation({
+  args: {
+    messageId: v.id("spongyMessages"),
+  },
+  handler: async (ctx, args) => {
+    const msg = await ctx.db.get(args.messageId);
+    if (!msg?.pendingPlan) return { success: false };
+    await ctx.db.patch(args.messageId, {
+      pendingPlan: {
+        ...msg.pendingPlan,
+        status: "cancelled",
+      },
+    });
+    return { success: true };
   },
 });

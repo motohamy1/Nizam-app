@@ -13,7 +13,11 @@ const TIME_SPEC_SCHEMA = {
   description:
     "Semantic local time specification. NEVER compute Unix epoch milliseconds. Provide localTime (e.g. '08:00', '14:30', '8:00 AM'), relativeMinutes (e.g. -120 for 2h ago, +30 for in 30m), dateOffsetDays (0=today, -1=yesterday, 1=tomorrow), or dateKey ('YYYY-MM-DD').",
   properties: {
-    localTime: { type: "string", description: "Local clock time like '08:00' or '14:30' (24h preferred)" },
+    localTime: {
+      type: "string",
+      description:
+        "Strict 24-hour 'HH:mm' (e.g. '07:00' for 7 AM, '19:00' for 7 PM, '10:00' for 10 AM) or explicit '7:00 AM' / '7:00 PM'. Never pass '07:00' when you mean 7 PM.",
+    },
     dateKey: { type: "string", description: "Optional explicit date 'YYYY-MM-DD'" },
     dateOffsetDays: { type: "number", description: "0=today, -1=yesterday, 1=tomorrow" },
     relativeMinutes: { type: "number", description: "Minutes relative to anchor/now (e.g. -120 for 2h ago)" },

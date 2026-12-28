@@ -1588,9 +1588,20 @@ export const getDayContextInternal = internalQuery({
       .take(8);
 
     const lastSpongy = recentMsgs.find((m) => m.role === "spongy");
+    const activePendingMsg = recentMsgs.find(
+      (m) => m.role === "spongy" && m.pendingPlan?.status === "pending"
+    );
+    const activePendingPlan = activePendingMsg?.pendingPlan
+      ? {
+          messageId: String(activePendingMsg._id),
+          transcript: activePendingMsg.pendingPlan.transcript,
+          actions: activePendingMsg.pendingPlan.actions,
+        }
+      : null;
     const lastSpongyMeta = lastSpongy
       ? {
           lastSpongyMessageId: lastSpongy._id,
+          ...(activePendingPlan ? { activePendingPlan } : {}),
           undoableReceipts: (lastSpongy.receiptItems || [])
             .filter((r) => r.canUndo && !r.undone)
             .map((r) => ({ id: r.id, kind: r.kind, summary: r.summary })),

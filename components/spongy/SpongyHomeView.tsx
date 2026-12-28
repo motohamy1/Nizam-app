@@ -42,7 +42,8 @@ import { SpongyFocalHUD } from './SpongyFocalHUD';
 import { SpongyActiveTaskDock } from './SpongyActiveTaskDock';
 import { DAY_CUTOFF_HOUR, getEffectiveTaskDay } from '@/utils/taskDateUtils';
 import { computeActualDurationMs, pauseUpdate, startUpdate } from '@/utils/timerActions';
-import { clearPendingOverlay } from '@/utils/offlineStorage';
+import { computeTaskTimelineSlices } from '@/utils/taskTimeline';
+import { clearPendingOverlay, getServerNow } from '@/utils/offlineStorage';
 
 interface SpongyHomeViewProps {
   userId: string;
@@ -110,12 +111,13 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   }, [isArabic, recentDayKeys, todayDayKey]);
 
   const [selectedDayKey, setSelectedDayKey] = useState(todayDayKey);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNow());
   const [activeBotFilter, setActiveBotFilter] = useState<CrewBotKey | null>(null);
   const [expandedBot, setExpandedBot] = useState<CrewBotKey | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
+  const [revisingPlanMsgId, setRevisingPlanMsgId] = useState<string | null>(null);
   const [editingLog, setEditingLog] = useState<any | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
@@ -176,7 +178,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   // Keep live timer tick and todayDayKey fresh across midnight and app resumes
   useEffect(() => {
     const syncClock = () => {
-      const now = Date.now();
+      const now = getServerNow();
       setNowMs(now);
       const nextKey = formatDayKey(now);
       setTodayDayKey((prevToday) => {
@@ -188,7 +190,8 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       });
     };
 
-    const intervalMs = isToday ? 15000 : 60000;
+    const hasRunning = Boolean(runningTodo);
+    const intervalMs = isToday ? (hasRunning ? 10000 : 15000) : 60000;
     const id = setInterval(syncClock, intervalMs);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') syncClock();
@@ -197,7 +200,7 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       clearInterval(id);
       sub.remove();
     };
-  }, [isToday]);
+  }, [isToday, runningTodo]);
 
   const [selY, selM, selD] = useMemo(
     () => selectedDayKey.split('-').map(Number),
@@ -556,8 +559,27 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     return formatDayKey(dt.getTime());
   }, [todayDayKey]);
 
+  const liveWorkedFocusMs = useMemo(() => {
+    if (!isToday || !Array.isArray(dayTasks) || dayTasks.length === 0) return 0;
+    const loggedTodoIds = new Set<string>();
+    for (const l of snapshot?.logs || []) {
+      if (!l?.isDeleted && l?.linkedTodoId) {
+        loggedTodoIds.add(String(l.linkedTodoId));
+      }
+    }
+    let total = 0;
+    for (const task of dayTasks) {
+      if (!task || task.parentId) continue;
+      if (task.status !== 'in_progress' && task.status !== 'paused') continue;
+      if (loggedTodoIds.has(String(task._id))) continue;
+      const worked = computeTaskTimelineSlices(task, nowMs).workedMs;
+      if (worked > 0) total += worked;
+    }
+    return total;
+  }, [isToday, dayTasks, snapshot?.logs, nowMs]);
+
   const bucketTotals = snapshot?.bucketTotals;
-  const focusMs = bucketTotals?.planned_focus ?? 0;
+  const focusMs = (bucketTotals?.planned_focus ?? 0) + liveWorkedFocusMs;
   const reactiveMs = bucketTotals?.reactive_work ?? 0;
   const restMs = bucketTotals?.rest ?? 0;
   const driftMs = bucketTotals?.drift ?? 0;
@@ -900,11 +922,20 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         }}
         onCancel={async () => {
           await spongy.cancelVoiceCapture();
+          setRevisingPlanMsgId(null);
           setRecordingOverlayOpen(false);
         }}
         onSend={async () => {
-          await spongy.stopAndSendVoiceCapture();
+          const revId = revisingPlanMsgId;
+          setRevisingPlanMsgId(null);
+          const res = await spongy.stopAndSendVoiceCapture({
+            previewMode: true,
+            ...(revId ? { revisingMessageId: revId } : {}),
+          });
           setRecordingOverlayOpen(false);
+          if (res?.pendingPlan || revId) {
+            setChatOpen(true);
+          }
         }}
       />
 
@@ -971,6 +1002,25 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
           }
           onConfirmLink={handleConfirmLinkFromReceipt}
           todoStatusById={todoStatusById}
+          onConfirmPlan={async (messageId, actions) => {
+            await spongy.confirmPendingPlan(messageId, actions);
+          }}
+          onCancelPlan={async (messageId) => {
+            await spongy.cancelPendingPlan(messageId);
+          }}
+          onRevisePlanByVoice={async (messageId) => {
+            setChatOpen(false);
+            setRevisingPlanMsgId(messageId);
+            const started = await spongy.startVoiceCapture();
+            if (started) setRecordingOverlayOpen(true);
+            else setRevisingPlanMsgId(null);
+          }}
+          onRevisePlanByText={async (messageId, editedTranscript) => {
+            await spongy.sendTextCapture(editedTranscript, {
+              previewMode: true,
+              revisingMessageId: messageId,
+            });
+          }}
           onActivateReceiptTarget={(item) => {
             if (!item?.targetId) return;
             if (item.kind === 'activity_log') {

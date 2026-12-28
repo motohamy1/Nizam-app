@@ -80,6 +80,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   const [orbOnLeft, setOrbOnLeft] = useState(isArabic);
   const [showFirstHint, setShowFirstHint] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [revisingPlanMsgId, setRevisingPlanMsgId] = useState<string | null>(null);
   const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
   const [seenStore, setSeenStore] = useState<{
     userId: string;
@@ -309,9 +310,18 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   }, [dismissHint, router, spongy, userId]);
 
   const handleSendRecording = useCallback(async () => {
-    const res = await spongy.stopAndSendVoiceCapture();
+    const revId = revisingPlanMsgId;
+    setRevisingPlanMsgId(null);
+    const res = await spongy.stopAndSendVoiceCapture({
+      previewMode: true,
+      ...(revId ? { revisingMessageId: revId } : {}),
+    });
     setRecordingOverlayOpen(false);
     if (!res) return;
+    if (res.pendingPlan || revId) {
+      setChatOpen(true);
+      return;
+    }
     const count = Array.isArray(res.receiptItems) ? res.receiptItems.length : 0;
     if (count > 0) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -323,10 +333,11 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     } else if (res.reply) {
       showNotice(res.reply.slice(0, 42));
     }
-  }, [isArabic, showNotice, spongy]);
+  }, [isArabic, revisingPlanMsgId, showNotice, spongy]);
 
   const handleCancelRecording = useCallback(async () => {
     await spongy.cancelVoiceCapture();
+    setRevisingPlanMsgId(null);
     setRecordingOverlayOpen(false);
   }, [spongy]);
 
@@ -660,6 +671,23 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
             spongy.mutations.undoReceipt({ messageId, receiptItemId })
           }
           onConfirmLink={handleConfirmLinkFromReceipt}
+          onConfirmPlan={async (messageId, actions) => {
+            await spongy.confirmPendingPlan(messageId, actions);
+          }}
+          onCancelPlan={async (messageId) => {
+            await spongy.cancelPendingPlan(messageId);
+          }}
+          onRevisePlanByVoice={async (messageId) => {
+            setChatOpen(false);
+            setRevisingPlanMsgId(messageId);
+            setTimeout(() => startVoiceFlow(), 180);
+          }}
+          onRevisePlanByText={async (messageId, editedTranscript) => {
+            await spongy.sendTextCapture(editedTranscript, {
+              previewMode: true,
+              revisingMessageId: messageId,
+            });
+          }}
           onActivateReceiptTarget={(item) => {
             if (!item?.targetId) return;
             if (item.kind === 'activity_log') {

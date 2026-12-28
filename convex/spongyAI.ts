@@ -50,6 +50,8 @@ export const orchestrateCapture = action({
     languageHint: v.optional(v.string()),
     localId: v.optional(v.string()),
     timeZoneOffsetMins: v.optional(v.number()),
+    previewMode: v.optional(v.boolean()),
+    revisingMessageId: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<OrchestrationResult> => {
     return await runSpongyOrchestration(ctx, args);

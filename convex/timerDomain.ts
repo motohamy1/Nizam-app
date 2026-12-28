@@ -224,11 +224,20 @@ export function buildCreateTaskState(
       ? Math.round(input.durationMs)
       : undefined;
 
+  // Determine intended status
+  let status: TaskStatus =
+    input.requestedStatus ?? (startImmediately ? "in_progress" : "not_started");
+
   // Determine intended direction
   let resolvedDir: TimerDirection | undefined = timerDirection;
   if (!resolvedDir) {
-    if (rawDur) resolvedDir = "down";
-    else if (startImmediately || input.requestedStatus === "in_progress") resolvedDir = "up";
+    if (status === "in_progress" && input.hasElapsedTimeOnly && rawDur) {
+      resolvedDir = "up";
+    } else if (rawDur) {
+      resolvedDir = "down";
+    } else if (startImmediately || status === "in_progress") {
+      resolvedDir = "up";
+    }
   }
 
   // Invariant: countdown ("down") MUST have duration > 0
@@ -240,10 +249,6 @@ export function buildCreateTaskState(
         "A countdown (Time Down) task requires a positive duration (e.g. durationMinutes: 30 or 150). Ask the user how long it should run.",
     };
   }
-
-  // Determine intended status
-  let status: TaskStatus =
-    input.requestedStatus ?? (startImmediately ? "in_progress" : "not_started");
 
   // Compute effective start timestamp
   let effectiveStartMs: number | undefined = startMs;
