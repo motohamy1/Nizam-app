@@ -26,6 +26,7 @@ import {
 import type { TaskTimelineGroup, TaskTimelineModel } from '@/utils/taskTimeline';
 import { useLiquidPageLock } from '@/components/spongy/LiquidTabPager';
 import { formatDurationCompact } from '@/components/spongy/spongyTheme';
+import { getPrayerEmoji } from '@/utils/prayerHelpers';
 import { BentoSwatch, pickKindSwatch } from '@/components/timeline/bentoPalette';
 import {
   computeAnytimeTileState,
@@ -99,6 +100,7 @@ interface BentoTimelineProps {
   unscheduled: BentoUnscheduled[];
   dayWindow: DayWindow;
   nowOffsetMin: number | null;
+  nowMs?: number;
   pxPerHour: number;
   isArabic: boolean;
   kindConfig: Record<string, KindConfig>;
@@ -185,19 +187,31 @@ const BentoCard: React.FC<CardProps> = ({
     : isUntimedTask && !item.isCountUp
     ? formatTimeOfDay(startAbs, isArabic)
     : `${formatTimeOfDay(startAbs, isArabic)} – ${formatTimeOfDay(endAbs, isArabic)}`;
+  const isCountUpCard = Boolean(item.isCountUp) && !done;
   const isCountdownHollow =
     item.source === 'todo' &&
     item.kind === 'task' &&
     (Boolean(item.hasDuration) || Boolean(item.isCountUp)) &&
     Boolean(item.timelineGroup) &&
     !done;
+  const isSolidGreenCountUp = isCountdownHollow && isCountUpCard;
   const greenBorder = isDarkMode ? '#4ADE80' : '#16A34A';
   const effectiveSwatch: BentoSwatch = isCountdownHollow
     ? {
         ...swatch,
-        fill: isDarkMode ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 197, 94, 0.04)',
-        ink: colors.text,
-        inkSoft: colors.textMuted,
+        fill: isSolidGreenCountUp
+          ? isDarkMode
+            ? '#15803D'
+            : '#22C55E'
+          : isDarkMode
+          ? 'rgba(34, 197, 94, 0.06)'
+          : 'rgba(34, 197, 94, 0.05)',
+        ink: isSolidGreenCountUp ? (isDarkMode ? '#FFFFFF' : '#052E16') : colors.text,
+        inkSoft: isSolidGreenCountUp
+          ? isDarkMode
+            ? 'rgba(255,255,255,0.82)'
+            : 'rgba(5,46,22,0.78)'
+          : colors.textMuted,
         progressFill: greenBorder,
         progressTrack: isDarkMode ? 'rgba(74, 222, 128, 0.16)' : 'rgba(22, 163, 74, 0.14)',
         pausedFill: isDarkMode ? '#94A3B8' : '#64748B',
@@ -316,6 +330,10 @@ const BentoCard: React.FC<CardProps> = ({
   const groupSpanMs = isCountdownHollow
     ? Math.max(1, item.timelineGroup!.endMs - item.timelineGroup!.startMs)
     : 1;
+  // Exact full timeline span height (before CARD_GAP subtraction) and border inset
+  // so the green leading edge sits dead-on the red NOW line with zero pixel lag.
+  const cardBorderW = isCountdownHollow ? 2 : 0;
+  const fullSpanHeight = Math.max(node.height, node.height + 6);
 
   return (
     <Reanimated.View
@@ -362,8 +380,9 @@ const BentoCard: React.FC<CardProps> = ({
               startRatio,
               Math.min(1, (slice.endMs - item.timelineGroup!.startMs) / groupSpanMs)
             );
-            const hPct = (endRatio - startRatio) * 100;
-            const slicePx = (endRatio - startRatio) * node.height;
+            const topPx = Math.max(0, startRatio * fullSpanHeight - cardBorderW);
+            const bottomPx = Math.min(node.height, endRatio * fullSpanHeight - cardBorderW);
+            const slicePx = Math.max(0, bottomPx - topPx);
             const isPause = slice.kind === 'pause';
             return (
               <View
@@ -372,22 +391,26 @@ const BentoCard: React.FC<CardProps> = ({
                   position: 'absolute',
                   left: 0,
                   right: 0,
-                  top: `${startRatio * 100}%`,
-                  height: `${hPct}%`,
+                  top: topPx,
+                  height: slicePx,
                   backgroundColor: isPause
                     ? isDarkMode
-                      ? 'rgba(148, 163, 184, 0.30)'
-                      : 'rgba(100, 116, 139, 0.22)'
+                      ? '#334155'
+                      : '#CBD5E1'
+                    : isSolidGreenCountUp
+                    ? isDarkMode
+                      ? '#15803D'
+                      : '#22C55E'
                     : isDarkMode
-                    ? 'rgba(74, 222, 128, 0.28)'
-                    : 'rgba(34, 197, 94, 0.22)',
+                    ? 'rgba(34, 197, 94, 0.56)'
+                    : 'rgba(34, 197, 94, 0.38)',
                   borderTopWidth: isPause ? 1 : 0,
                   borderBottomWidth: isPause ? 1 : slice.isLive ? 2 : 0,
                   borderStyle: isPause ? 'dashed' : 'solid',
                   borderColor: isPause
                     ? isDarkMode
-                      ? 'rgba(203, 213, 225, 0.5)'
-                      : 'rgba(71, 85, 105, 0.4)'
+                      ? 'rgba(203, 213, 225, 0.55)'
+                      : 'rgba(71, 85, 105, 0.45)'
                     : greenBorder,
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1167,6 +1190,7 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   unscheduled,
   dayWindow,
   nowOffsetMin,
+  nowMs: externalNowMs,
   pxPerHour,
   isArabic,
   kindConfig,
@@ -1181,7 +1205,8 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   onNowY,
 }) => {
   const { colors, isDarkMode } = useTheme();
-  const [nowMs, setNowMs] = useState(() => getServerNow());
+  const [internalNowMs, setInternalNowMs] = useState(() => getServerNow());
+  const nowMs = typeof externalNowMs === 'number' ? externalNowMs : internalNowMs;
   const [areaWidth, setAreaWidth] = useState(0);
   const [zoomPreset, setZoomPreset] = useState<'fit' | '1x' | 'wide'>('1x');
   const [pinchMult, setPinchMult] = useState(1);
@@ -1189,18 +1214,61 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   const lockPager = useLiquidPageLock('bento-horizontal-zoom');
 
   useEffect(() => {
-    setNowMs(getServerNow());
-    const id = setInterval(() => setNowMs(getServerNow()), 15000);
+    if (typeof externalNowMs === 'number') return;
+    setInternalNowMs(getServerNow());
+    const id = setInterval(() => setInternalNowMs(getServerNow()), 15000);
     return () => clearInterval(id);
-  }, []);
+  }, [externalNowMs]);
 
-  // Resolve dynamic growth for count-up (time-up) tasks on the 15s tick:
-  // 0..19m -> circular origin point node, 20m+ -> naturally growing BentoCard.
+  // Separate lightweight emoji prayer markers so they NEVER take a lane or shrink task cards
+  const { prayerItems, boardItems } = useMemo(() => {
+    const prayers: BentoItem[] = [];
+    const board: BentoItem[] = [];
+    for (const item of items) {
+      if (item.kind === 'prayer') prayers.push(item);
+      else board.push(item);
+    }
+    return { prayerItems: prayers, boardItems: board };
+  }, [items]);
+
+  // Resolve dynamic growth for count-up (time-up) tasks on the shared clock tick:
+  // 0..19m -> circular origin point node, 20m+ -> naturally growing solid green BentoCard.
   const resolvedItems = useMemo(() => {
-    return items.map((item) => {
-      if (!item.isCountUp || item.source !== 'todo' || !item.rawItem) return item;
-      if (item.timelineGroup && item.timelineGroup.totalParts > 1) return item;
+    return boardItems.map((item) => {
+      if (!item.source || item.source !== 'todo' || !item.rawItem) return item;
       const raw = item.rawItem;
+      if (!item.isCountUp) {
+        // Keep running countdown's live work slice endMs locked to the exact same nowMs as NOW line
+        if (raw.status === 'in_progress' && item.timelineGroup) {
+          let shiftDone = false;
+          const nextSlices = item.timelineGroup.slices.map((sl) => {
+            if (sl.isLive && sl.kind === 'work') {
+              shiftDone = true;
+              return { ...sl, endMs: Math.max(sl.startMs, nowMs) };
+            }
+            if (sl.kind === 'planned_remaining' && shiftDone) {
+              const span = Math.max(0, sl.endMs - sl.startMs);
+              return { ...sl, startMs: nowMs, endMs: nowMs + span };
+            }
+            return sl;
+          });
+          if (shiftDone) {
+            return {
+              ...item,
+              timelineGroup: {
+                ...item.timelineGroup,
+                endMs: Math.max(
+                  item.timelineGroup.startMs,
+                  ...nextSlices.map((s) => s.endMs)
+                ),
+                slices: nextSlices,
+              },
+            };
+          }
+        }
+        return item;
+      }
+      if (item.timelineGroup && item.timelineGroup.totalParts > 1) return item;
       let elapsedMs = 0;
       if (raw.status === 'done' && typeof raw.actualDurationMs === 'number' && raw.actualDurationMs > 0) {
         elapsedMs = raw.actualDurationMs;
@@ -1229,7 +1297,7 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
         ...(nextGroup ? { timelineGroup: nextGroup } : {}),
       };
     });
-  }, [items, nowMs]);
+  }, [boardItems, nowMs]);
 
   const layout = useMemo(
     () => computeBentoLayout(resolvedItems, dayWindow.lengthMinutes, pxPerHour, nowOffsetMin),
@@ -1570,6 +1638,61 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
           </GestureDetector>
         </View>
 
+        {prayerItems.length > 0 && (
+          <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+            {prayerItems.map((p) => {
+              const py = layout.yForMinute(Math.max(0, Math.min(dayWindow.lengthMinutes, p.startOffsetMin)));
+              const emoji = getPrayerEmoji(p.rawItem?.key || p.title);
+              return (
+                <TouchableOpacity
+                  key={p.id}
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    onToggle(p);
+                  }}
+                  onLongPress={() => onItemLongPress(p)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={[
+                    styles.prayerEmojiBadge,
+                    {
+                      top: Math.max(0, py - 14),
+                      backgroundColor: p.isCompleted
+                        ? isDarkMode
+                          ? 'rgba(22, 101, 52, 0.92)'
+                          : 'rgba(220, 252, 231, 0.96)'
+                        : isDarkMode
+                        ? 'rgba(24, 25, 34, 0.94)'
+                        : 'rgba(255, 255, 255, 0.96)',
+                      borderColor: p.isCompleted
+                        ? '#22C55E'
+                        : isDarkMode
+                        ? 'rgba(219, 212, 253, 0.48)'
+                        : 'rgba(108, 56, 233, 0.34)',
+                    },
+                    isArabic ? { left: 8 } : { right: 8 },
+                  ]}
+                  accessibilityLabel={`${p.title} ${formatTimeOfDay(p.timeHour * 60 + p.timeMinute, isArabic)}`}
+                >
+                  <Text style={styles.prayerEmojiGlyph}>{emoji}</Text>
+                  <Text
+                    style={[
+                      styles.prayerEmojiTime,
+                      { color: isDarkMode ? '#E2E8F0' : '#1E1B35' },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {formatTimeOfDay(p.timeHour * 60 + p.timeMinute, isArabic)}
+                  </Text>
+                  {p.isCompleted && (
+                    <Ionicons name="checkmark-circle" size={12} color="#22C55E" />
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
         {nowY !== null ? (
           <View
             pointerEvents="none"
@@ -1769,6 +1892,31 @@ const styles = StyleSheet.create({
   durationPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
   check: { borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   now: { position: 'absolute', alignItems: 'center', zIndex: 20 },
+  prayerEmojiBadge: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    zIndex: 30,
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  prayerEmojiGlyph: {
+    fontSize: 13,
+    lineHeight: 16,
+  },
+  prayerEmojiTime: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
   nowDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' },
   nowLine: { flex: 1, height: 2, backgroundColor: '#EF4444' },
   nowBadge: { backgroundColor: '#EF4444', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },

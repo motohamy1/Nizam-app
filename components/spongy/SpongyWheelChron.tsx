@@ -1637,8 +1637,20 @@ export const SpongyWheelChron: React.FC<SpongyWheelChronProps> = ({
 
   const targetHourRef = useRef(targetHourPos);
   const targetIndexRef = useRef(targetIndex);
+  const prevStartHourRef = useRef(startHour);
   targetHourRef.current = targetHourPos;
   targetIndexRef.current = targetIndex;
+
+  // Preserve absolute clock hour when startHour shifts (e.g. session.startedAt arrives at 4 AM)
+  useEffect(() => {
+    if (prevStartHourRef.current !== startHour) {
+      const delta = prevStartHourRef.current - startHour;
+      prevStartHourRef.current = startHour;
+      const nextPos = Math.max(0, Math.min(totalHours, position.value + delta));
+      position.set(nextPos);
+      setWindowCenterHour(nextPos);
+    }
+  }, [startHour, totalHours, position]);
 
   // Programmatic spin-to-time (day change, NOW jump, or receipt focus)
   useEffect(() => {

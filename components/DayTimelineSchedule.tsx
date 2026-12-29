@@ -1157,7 +1157,11 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
           >
             <Ionicons name="sunny-outline" size={13} color={colors.primary} />
             <Text style={[styles.windowChipText, { color: colors.text }]} numberOfLines={1}>
-              {formatClock(startMin, isArabic)} → {formatClock(startMin + totalMinutes, isArabic)}
+              {totalMinutes >= 1440
+                ? isArabic
+                  ? `${formatClock(startMin, isArabic)} · ${Math.round(totalMinutes / 60)}س`
+                  : `${formatClock(startMin, isArabic)} · ${Math.round(totalMinutes / 60)}h`
+                : `${formatClock(startMin, isArabic)} → ${formatClock(startMin + totalMinutes, isArabic)}`}
             </Text>
           </LivePress>
         ) : null}
@@ -1349,6 +1353,7 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
             unscheduled={unscheduledEntries}
             dayWindow={{ startMinutes: startMin, lengthMinutes: totalMinutes }}
             nowOffsetMin={currentMinutesFromStart}
+            nowMs={liveClockMs}
             pxPerHour={hourHeight}
             isArabic={isArabic}
             kindConfig={KIND_CONFIG}
@@ -1925,10 +1930,12 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
               <View style={[styles.windowRow, { marginTop: 4 }]}>
                 <View style={{ flex: 1, paddingRight: 10 }}>
                   <Text style={[styles.fieldLabel, { color: colors.text, marginBottom: 2 }]}>
-                    {isArabic ? 'أوقات الصلاة' : 'Prayer times'}
+                    {isArabic ? '🕌 أيقونات أوقات الصلاة' : '🕌 Prayer icons'}
                   </Text>
                   <Text style={[styles.hintText, { color: colors.textMuted }]}>
-                    {isArabic ? 'اختياري — تظهر في يومك عند تفعيلها' : 'Optional — shown in your day when on'}
+                    {isArabic
+                      ? 'أيقونات صغيرة على الجدول بدون تغيير حجم المهام'
+                      : 'Tiny emoji marks on the timeline (no cards)'}
                   </Text>
                 </View>
                 <Switch
@@ -1939,7 +1946,11 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
               </View>
             ) : null}
             <Text style={[styles.hintText, { color: colors.textMuted, marginVertical: 8 }]}>
-              {formatClock(draftStartHour * 60, isArabic)} → {formatClock(draftStartHour * 60 + draftLengthHours * 60, isArabic)}
+              {draftLengthHours >= 24
+                ? isArabic
+                  ? `${formatClock(draftStartHour * 60, isArabic)} · ${draftLengthHours}س (يوم كامل)`
+                  : `${formatClock(draftStartHour * 60, isArabic)} · ${draftLengthHours}h (full day)`
+                : `${formatClock(draftStartHour * 60, isArabic)} → ${formatClock(draftStartHour * 60 + draftLengthHours * 60, isArabic)}`}
             </Text>
             <LivePress style={[styles.addBtn, { backgroundColor: colors.primary, justifyContent: 'center' }]} onPress={saveWindow} pressScale={0.96}>
               <Text style={[styles.addBtnText, { color: colors.primaryText }]}>{isArabic ? 'حفظ' : 'Save'}</Text>

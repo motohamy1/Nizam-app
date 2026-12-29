@@ -95,9 +95,20 @@ export const resolveFlexDayWindow = (
     Math.floor((earliestSameDayMs - dayMidnightMs) / 3600000) * 60
   );
   const windowStartMs = dayMidnightMs + flexedStartMinutes * 60000;
-  const lengthMinutes = Math.max(
-    baseWindow.lengthMinutes,
-    Math.round((baseEndMs - windowStartMs) / 60000)
+  const maxSameDayWindowEnd = windowStartMs + baseWindow.lengthMinutes * 60000;
+  let latestRelevantMs = maxSameDayWindowEnd;
+  for (const ts of timestampsMs) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+    if (ts > maxSameDayWindowEnd && ts <= baseEndMs) {
+      if (ts > latestRelevantMs) latestRelevantMs = ts;
+    }
+  }
+  const lengthMinutes = Math.min(
+    MAX_LENGTH,
+    Math.max(
+      baseWindow.lengthMinutes,
+      Math.ceil((latestRelevantMs - windowStartMs) / 3600000) * 60
+    )
   );
   const flexedEarlyMinutes = Math.max(0, Math.round((baseStartMs - windowStartMs) / 60000));
 

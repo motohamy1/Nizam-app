@@ -538,25 +538,20 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   const wakeMins = typeof session?.wakeBaselineMins === 'number' ? session.wakeBaselineMins : 8 * 60;
   const rawSleepMins =
     typeof session?.sleepCutoffMins === 'number' ? session.sleepCutoffMins : 23 * 60;
-  const sleepMins = rawSleepMins <= wakeMins ? rawSleepMins + 1440 : rawSleepMins;
-  const nowMinsRaw = minutesOfDay(nowMs);
-  const nowMins = nowMinsRaw < wakeMins - 180 ? nowMinsRaw + 1440 : nowMinsRaw;
+  const tsToDayMinutes = (ts: number): number => (ts - dayStartMs) / 60000;
+
+  const rawNowMins = isToday ? tsToDayMinutes(nowMs) : wakeMins;
+  const nowMins = Math.max(0, rawNowMins);
   const nowHour = Math.floor(nowMins / 60);
 
-  let startedMins = wakeMins;
-  if (typeof session?.startedAt === 'number') {
-    let sm = minutesOfDay(session.startedAt);
-    if (sm < wakeMins - 180) sm += 1440;
-    startedMins = sm;
-  }
-
-  const tsToDayMinutes = (ts: number): number => {
-    const raw = (ts - dayStartMs) / 60000;
-    if (raw < wakeMins - 180 && isToday && ts > dayStartMs) {
-      return raw + 1440;
-    }
-    return raw;
-  };
+  const rawStartedMins =
+    typeof session?.startedAt === 'number' ? tsToDayMinutes(session.startedAt) : wakeMins;
+  const hasSameDayStart =
+    typeof session?.startedAt === 'number' && rawStartedMins >= 0 && rawStartedMins < 1440;
+  const startedMins = hasSameDayStart ? rawStartedMins : wakeMins;
+  const effectiveWakeMins = Math.min(wakeMins, startedMins);
+  const sleepMins =
+    rawSleepMins <= effectiveWakeMins ? rawSleepMins + 1440 : rawSleepMins;
 
   // Gather unfinished timed/active tasks for this day (preserving multi-task visibility)
   const taskCandidates: any[] = [];
@@ -593,7 +588,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   }));
 
   // Determine continuous hour range (startHour .. endHour)
-  let startHour = Math.floor(wakeMins / 60);
+  let startHour = Math.floor(effectiveWakeMins / 60);
   let endHour = Math.ceil(sleepMins / 60);
   if (isToday) {
     startHour = Math.min(startHour, Math.max(0, nowHour - 1), Math.floor(startedMins / 60));
@@ -606,22 +601,30 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
     if (log.isDeleted || log.isFuzzyDuration) continue;
     if (typeof log.startTime === 'number') {
       const sm = tsToDayMinutes(log.startTime);
-      startHour = Math.min(startHour, Math.floor(sm / 60));
+      if (sm >= -60 && sm < 1440 + 720) {
+        startHour = Math.min(startHour, Math.floor(sm / 60));
+      }
     }
     if (typeof log.endTime === 'number') {
       const em = tsToDayMinutes(log.endTime);
-      endHour = Math.max(endHour, Math.ceil(em / 60));
+      if (em > 0 && em < 1440 + 720) {
+        endHour = Math.max(endHour, Math.ceil(em / 60));
+      }
     }
   }
   for (const { model } of taskModels) {
     for (const g of model.groups) {
       const sm = tsToDayMinutes(g.startMs);
       const em = tsToDayMinutes(g.endMs);
-      startHour = Math.min(startHour, Math.floor(sm / 60));
-      endHour = Math.max(endHour, Math.ceil(em / 60));
+      if (sm >= -60 && sm < 1440 + 720) {
+        startHour = Math.min(startHour, Math.floor(sm / 60));
+      }
+      if (em > 0 && em < 1440 + 720) {
+        endHour = Math.max(endHour, Math.ceil(em / 60));
+      }
     }
   }
-  startHour = Math.max(0, startHour);
+  startHour = Math.max(0, Math.min(23, startHour));
   endHour = Math.min(startHour + MAX_WHEEL_HOURS, Math.max(startHour + 8, endHour));
 
   const minToHourPos = (dayMin: number) => (dayMin - startHour * 60) / 60;
@@ -1288,10 +1291,7 @@ export function buildWheelChronSlots(input: BuildWheelSlotsInput): {
   // Past unlogged time: paint a continuous minute-accurate subtle amber rail
   // from accountability start right up to NOW (clipped around every logged block
   // and task work/pause slice), while keeping hourly `?` tap markers on empty hours.
-  const accountabilityStartHour = Math.min(
-    Math.floor(wakeMins / 60),
-    Math.floor(startedMins / 60)
-  );
+  const accountabilityStartHour = Math.max(0, Math.floor(effectiveWakeMins / 60));
   if (isToday && nowHourPos !== null) {
     const accStartHp = Math.max(0, accountabilityStartHour - startHour);
     if (nowHourPos > accStartHp + 0.02) {

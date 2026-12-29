@@ -363,15 +363,22 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   const showJumpToNow =
     isToday && nowSlotIndex >= 0 && Math.abs(safeFocusedIndex - nowSlotIndex) > 1;
 
-  // Auto-follow NOW slot on hour rollovers when user is already pinned to NOW
+  // Auto-follow NOW slot on hour rollovers or when async session/tasks load while pinned to NOW
+  const lastSyncedNowPosRef = useRef<number | null>(null);
   useEffect(() => {
     if (!isToday || nowSlotIndex < 0) return;
-    if (pinnedToNowRef.current && nowSlotIndex !== safeFocusedIndex) {
+    const desiredPos = slots[nowSlotIndex]?.hourPos ?? nowHourPos;
+    const posDrifted =
+      desiredPos !== null &&
+      (lastSyncedNowPosRef.current === null ||
+        Math.abs(desiredPos - lastSyncedNowPosRef.current) >= 0.25);
+    if (pinnedToNowRef.current && (nowSlotIndex !== safeFocusedIndex || posDrifted)) {
+      lastSyncedNowPosRef.current = desiredPos;
       setTargetIndex(nowSlotIndex);
       setFocusedIndex(nowSlotIndex);
       setSpinNonce((n) => n + 1);
     }
-  }, [isToday, nowSlotIndex, safeFocusedIndex]);
+  }, [isToday, nowSlotIndex, safeFocusedIndex, slots, nowHourPos]);
 
   const handleWheelFocusChange = useCallback(
     (idx: number) => {
