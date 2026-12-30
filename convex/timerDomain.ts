@@ -203,6 +203,7 @@ export interface CreateTaskDomainInput {
   hasElapsedTimeOnly?: boolean;
   parallel?: boolean;
   dayKey: string;
+  fallbackDateMs?: number;
 }
 
 export interface CreateTaskDomainOutput {
@@ -352,7 +353,7 @@ export function buildCreateTaskState(
     data: {
       status,
       dueDate: isExplicitlyFlexible ? undefined : effectiveStartMs,
-      date: effectiveStartMs ?? nowMs,
+      date: effectiveStartMs ?? input.fallbackDateMs ?? nowMs,
       timerDuration: storedTimerDuration,
       timerDirection: resolvedDir,
       shouldPauseOthers: false,
@@ -1169,6 +1170,34 @@ export function summarizeTaskState(
       ? { segmentCount: task.timerSegments.length }
       : {}),
   };
+}
+
+export function findSequentialSlotStartMs(
+  existingIntervals: Array<{ startMs: number; endMs: number }>,
+  durationMs: number,
+  nowMs: number,
+  minStartMs?: number
+): number {
+  const roundedNow = Math.ceil(nowMs / (5 * 60000)) * (5 * 60000);
+  let candidate =
+    typeof minStartMs === "number" && Number.isFinite(minStartMs)
+      ? Math.max(roundedNow, minStartMs)
+      : roundedNow;
+
+  const valid = existingIntervals
+    .filter((iv) => Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs) && iv.endMs > iv.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const dur = Math.max(60000, durationMs);
+  for (let i = 0; i < 40; i++) {
+    const candidateEnd = candidate + dur;
+    const hit = valid.find((iv) => candidate < iv.endMs && candidateEnd > iv.startMs);
+    if (!hit) break;
+    const next = Math.ceil(hit.endMs / (5 * 60000)) * (5 * 60000);
+    if (next <= candidate) break;
+    candidate = next;
+  }
+  return candidate;
 }
 
 export function buildTaskReceiptSummary(

@@ -51,6 +51,7 @@ import { DAY_CUTOFF_HOUR, getEffectiveTaskDay } from '@/utils/taskDateUtils';
 import { computeActualDurationMs, pauseUpdate, startUpdate } from '@/utils/timerActions';
 import { computeTaskTimelineSlices } from '@/utils/taskTimeline';
 import { clearPendingOverlay, getServerNow } from '@/utils/offlineStorage';
+import { shouldOpenChatAfterVoice } from '@/utils/voiceChatRouting';
 
 interface SpongyHomeViewProps {
   userId: string;
@@ -126,6 +127,15 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
   const [chatOpen, setChatOpen] = useState(false);
   const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
   const [revisingPlanMsgId, setRevisingPlanMsgId] = useState<string | null>(null);
+  const openChatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openChatTimerRef.current) {
+        clearTimeout(openChatTimerRef.current);
+      }
+    };
+  }, []);
   const [editingLog, setEditingLog] = useState<any | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
@@ -637,6 +647,14 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
     }
   }, [popoverOpen, selectedSlotId, selectedPopoverSlot]);
 
+  const todosById = useMemo(() => {
+    const map: Record<string, any> = {};
+    for (const t of todos || []) {
+      if (t?._id) map[String(t._id)] = t;
+    }
+    return map;
+  }, [todos]);
+
   const todoStatusById = useMemo(() => {
     const map: Record<string, string> = {};
     for (const t of todos || []) {
@@ -886,6 +904,19 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         onStartTaskFocus={handleStartTaskFocus}
         onPauseTask={handlePauseTaskFocus}
         onCompleteTask={handleCompleteTask}
+        onShiftTask={(todo, deltaMinutes) => {
+          if (!todo?._id) return;
+          const baseMs =
+            typeof todo.dueDate === 'number' && todo.dueDate > 0
+              ? todo.dueDate
+              : getServerNow();
+          const nextMs = baseMs + deltaMinutes * 60000;
+          spongy.mutations.updateTodo({
+            id: todo._id,
+            dueDate: nextMs,
+            date: nextMs,
+          });
+        }}
         onOpenTaskDetails={onOpenTaskDetails}
         onOpenChat={() => setChatOpen(true)}
       />
@@ -955,10 +986,10 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
       )}
 
       <SpongyRecordingOverlay
-        visible={recordingOverlayOpen && (spongy.recorder.isRecording || spongy.isProcessing)}
+        visible={recordingOverlayOpen}
         isRecording={spongy.recorder.isRecording}
         isPaused={spongy.recorder.isPaused}
-        isProcessing={spongy.isProcessing}
+        isProcessing={spongy.isProcessing || (recordingOverlayOpen && !spongy.recorder.isRecording)}
         duration={spongy.recorder.duration}
         audioLevelShared={spongy.recorder.audioLevelShared}
         isArabic={isArabic}
@@ -974,13 +1005,20 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
         onSend={async () => {
           const revId = revisingPlanMsgId;
           setRevisingPlanMsgId(null);
-          const res = await spongy.stopAndSendVoiceCapture({
-            previewMode: true,
-            ...(revId ? { revisingMessageId: revId } : {}),
-          });
-          setRecordingOverlayOpen(false);
-          if (res?.pendingPlan || revId) {
-            setChatOpen(true);
+          let res: any;
+          try {
+            res = await spongy.stopAndSendVoiceCapture({
+              previewMode: true,
+              ...(revId ? { revisingMessageId: revId } : {}),
+            });
+          } finally {
+            setRecordingOverlayOpen(false);
+          }
+          if (shouldOpenChatAfterVoice(res, Boolean(revId))) {
+            if (openChatTimerRef.current) clearTimeout(openChatTimerRef.current);
+            openChatTimerRef.current = setTimeout(() => {
+              setChatOpen(true);
+            }, 300);
           }
         }}
       />
@@ -1048,6 +1086,20 @@ export const SpongyHomeView: React.FC<SpongyHomeViewProps> = ({
           }
           onConfirmLink={handleConfirmLinkFromReceipt}
           todoStatusById={todoStatusById}
+          todosById={todosById}
+          hasTodosLoaded={todos !== undefined}
+          onCompleteReceiptTarget={(item, todo) => {
+            if (!item?.targetId) return;
+            const matched = todo ?? todosById[String(item.targetId)];
+            if (matched) {
+              handleCompleteTask(matched);
+            } else {
+              spongy.mutations.updateTodoStatus({
+                id: item.targetId,
+                status: 'done',
+              });
+            }
+          }}
           onConfirmPlan={async (messageId, actions) => {
             await spongy.confirmPendingPlan(messageId, actions);
           }}

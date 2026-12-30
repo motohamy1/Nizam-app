@@ -37,7 +37,10 @@ interface SpongyChatDrawerProps {
     mode: 'trim' | 'keep_both'
   ) => void;
   onActivateReceiptTarget?: (item: any) => void;
+  onCompleteReceiptTarget?: (item: any, todo?: any) => void;
   todoStatusById?: Record<string, string>;
+  todosById?: Record<string, any>;
+  hasTodosLoaded?: boolean;
   onConfirmPlan?: (
     messageId: string,
     actions: Array<{ id: string; tool: string; argsJson: string; title?: string }>
@@ -67,7 +70,10 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
   onConfirmLink,
   onResolveOverlap,
   onActivateReceiptTarget,
+  onCompleteReceiptTarget,
   todoStatusById,
+  todosById,
+  hasTodosLoaded,
   onConfirmPlan,
   onCancelPlan,
   onRevisePlanByVoice,
@@ -245,7 +251,10 @@ export const SpongyChatDrawer: React.FC<SpongyChatDrawerProps> = ({
                         onConfirmLink={onConfirmLink}
                         onResolveOverlap={onResolveOverlap}
                         onActivateReceiptTarget={onActivateReceiptTarget}
+                        onCompleteReceiptTarget={onCompleteReceiptTarget}
                         todoStatusById={todoStatusById}
+                        todosById={todosById}
+                        hasTodosLoaded={hasTodosLoaded}
                       />
                     );
                   }

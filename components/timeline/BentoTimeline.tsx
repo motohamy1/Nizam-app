@@ -114,6 +114,10 @@ interface BentoTimelineProps {
   onPauseTask?: (task: any) => void;
   /** Reports the y of the NOW line, relative to this component's top. */
   onNowY?: (y: number) => void;
+  /** Called when user long-presses and drags a planned task or timed log to a new start time. */
+  onMoveItem?: (item: BentoItem, newStartMs: number) => Promise<void> | void;
+  /** Locks parent vertical scroll during drag-and-drop. */
+  onDragLockChange?: (locked: boolean) => void;
 }
 
 type Variant = 'xs' | 's' | 'm' | 'l';
@@ -143,6 +147,11 @@ interface CardProps {
   onLongPress: (item: BentoItem) => void;
   onRunTask?: (task: any) => void;
   onPauseTask?: (task: any) => void;
+  canDrag?: boolean;
+  isDragging?: boolean;
+  onDragStart?: (item: BentoItem, startTop: number) => void;
+  onDragMove?: (nextTop: number) => void;
+  onDragEnd?: (moved: boolean) => void;
 }
 
 const BentoCard: React.FC<CardProps> = ({
@@ -157,6 +166,11 @@ const BentoCard: React.FC<CardProps> = ({
   onLongPress,
   onRunTask,
   onPauseTask,
+  canDrag = false,
+  isDragging = false,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
 }) => {
   const { colors, isDarkMode } = useTheme();
   const { item } = node;
@@ -334,8 +348,36 @@ const BentoCard: React.FC<CardProps> = ({
   // so the green leading edge sits dead-on the red NOW line with zero pixel lag.
   const cardBorderW = isCountdownHollow ? 2 : 0;
   const fullSpanHeight = Math.max(node.height, node.height + 6);
+  const dragStartTop = useSharedValue(node.top);
+  const dragMoved = useSharedValue(false);
+
+  const dragGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(canDrag)
+        .activateAfterLongPress(380)
+        .onStart(() => {
+          dragStartTop.value = node.top;
+          dragMoved.value = false;
+          if (onDragStart) runOnJS(onDragStart)(item, node.top);
+        })
+        .onUpdate((e) => {
+          if (Math.abs(e.translationY) > 6) {
+            dragMoved.value = true;
+          }
+          if (onDragMove) runOnJS(onDragMove)(dragStartTop.value + e.translationY);
+        })
+        .onEnd(() => {
+          if (onDragEnd) runOnJS(onDragEnd)(dragMoved.value);
+        })
+        .onFinalize((_, success) => {
+          if (!success && onDragEnd) runOnJS(onDragEnd)(false);
+        }),
+    [canDrag, node.top, item, onDragStart, onDragMove, onDragEnd, dragStartTop, dragMoved]
+  );
 
   return (
+    <GestureDetector gesture={dragGesture}>
     <Reanimated.View
       entering={index < 6 ? FadeInDown.duration(200).delay(index * 20) : undefined}
       style={[
@@ -345,6 +387,7 @@ const BentoCard: React.FC<CardProps> = ({
           height: node.height,
           backgroundColor: effectiveSwatch.fill,
           width: `${pct - laneGapPct}%`,
+          opacity: isDragging ? 0.35 : 1,
           borderRadius: isPrayer
             ? variant === 'xs' || isVeryNarrowLane
               ? 16
@@ -752,6 +795,7 @@ const BentoCard: React.FC<CardProps> = ({
         </View>
       ) : null}
     </Reanimated.View>
+    </GestureDetector>
   );
 };
 
@@ -1203,6 +1247,8 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   onRunTask,
   onPauseTask,
   onNowY,
+  onMoveItem,
+  onDragLockChange,
 }) => {
   const { colors, isDarkMode } = useTheme();
   const [internalNowMs, setInternalNowMs] = useState(() => getServerNow());
@@ -1220,16 +1266,25 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
     return () => clearInterval(id);
   }, [externalNowMs]);
 
-  // Separate lightweight emoji prayer markers so they NEVER take a lane or shrink task cards
-  const { prayerItems, boardItems } = useMemo(() => {
+  // Separate lightweight emoji prayer markers & fuzzy quick-logs so they NEVER take a lane or shrink task cards
+  const { prayerItems, fuzzyItems, boardItems } = useMemo(() => {
     const prayers: BentoItem[] = [];
+    const fuzzy: BentoItem[] = [];
     const board: BentoItem[] = [];
     for (const item of items) {
       if (item.kind === 'prayer') prayers.push(item);
+      else if (item.kind === 'fuzzy_log') fuzzy.push(item);
       else board.push(item);
     }
-    return { prayerItems: prayers, boardItems: board };
+    return { prayerItems: prayers, fuzzyItems: fuzzy, boardItems: board };
   }, [items]);
+
+  const [dragState, setDragState] = useState<{
+    item: BentoItem;
+    top: number;
+    snappedOffsetMin: number;
+  } | null>(null);
+  const lastSnapRef = useRef<number | null>(null);
 
   // Resolve dynamic growth for count-up (time-up) tasks on the shared clock tick:
   // 0..19m -> circular origin point node, 20m+ -> naturally growing solid green BentoCard.
@@ -1362,6 +1417,67 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
   }, [hasParallel, areaWidth, baseContentWidth, pinchMult, layout.maxLanes]);
 
   const canScrollH = hasParallel && contentWidth > areaWidth + 2;
+
+  const snapOffsetFromY = (y: number) => {
+    const clampedY = Math.max(0, Math.min(layout.totalHeight, y));
+    const rawMin = layout.minuteForY(clampedY);
+    const snapped = Math.round(rawMin / 15) * 15;
+    return Math.max(0, Math.min(Math.max(0, dayWindow.lengthMinutes - 15), snapped));
+  };
+
+  const handleCardDragStart = (item: BentoItem, startTop: number) => {
+    const snapped = snapOffsetFromY(startTop);
+    lastSnapRef.current = snapped;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    lockPager(true);
+    onDragLockChange?.(true);
+    setDragState({ item, top: startTop, snappedOffsetMin: snapped });
+  };
+
+  const handleCardDragMove = (nextTop: number) => {
+    setDragState((prev) => {
+      if (!prev) return null;
+      const snapped = snapOffsetFromY(nextTop);
+      if (lastSnapRef.current !== snapped) {
+        lastSnapRef.current = snapped;
+        Haptics.selectionAsync().catch(() => {});
+      }
+      return {
+        ...prev,
+        top: Math.max(0, Math.min(layout.totalHeight - 30, nextTop)),
+        snappedOffsetMin: snapped,
+      };
+    });
+  };
+
+  const handleCardDragEnd = (moved: boolean) => {
+    const current = dragState;
+    lastSnapRef.current = null;
+    lockPager(false);
+    onDragLockChange?.(false);
+    setDragState(null);
+    if (!current) return;
+    if (!moved) {
+      onItemLongPress(current.item);
+      return;
+    }
+    if (!onMoveItem) return;
+    const baseMs = current.item.startTimeMs ?? nowMs;
+    const baseDt = new Date(baseMs);
+    const newStartMs = new Date(
+      baseDt.getFullYear(),
+      baseDt.getMonth(),
+      baseDt.getDate(),
+      0,
+      dayWindow.startMinutes + current.snappedOffsetMin,
+      0,
+      0
+    ).getTime();
+    if (Math.abs(newStartMs - baseMs) >= 60_000) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Promise.resolve(onMoveItem(current.item, newStartMs)).catch(() => {});
+    }
+  };
 
   const pinchGesture = useMemo(
     () =>
@@ -1616,6 +1732,13 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
                       />
                     );
                   }
+                  const canDragCard =
+                    Boolean(onMoveItem) &&
+                    !node.item.isCompleted &&
+                    ((node.item.source === 'todo' &&
+                      node.item.kind === 'task' &&
+                      node.item.rawItem?.status === 'not_started') ||
+                      node.item.source === 'activityLog');
                   return (
                     <BentoCard
                       key={node.item.id}
@@ -1630,6 +1753,11 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
                       onLongPress={onItemLongPress}
                       onRunTask={onRunTask}
                       onPauseTask={onPauseTask}
+                      canDrag={canDragCard}
+                      isDragging={dragState?.item.id === node.item.id}
+                      onDragStart={handleCardDragStart}
+                      onDragMove={handleCardDragMove}
+                      onDragEnd={handleCardDragEnd}
                     />
                   );
                 })}
@@ -1637,6 +1765,105 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
             </ScrollView>
           </GestureDetector>
         </View>
+
+        {fuzzyItems.length > 0 && (
+          <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+            {fuzzyItems.map((fz) => {
+              const fy = layout.yForMinute(
+                Math.max(0, Math.min(dayWindow.lengthMinutes, fz.startOffsetMin))
+              );
+              const overlapsCard = layout.nodes.some((n) => {
+                const start = n.item.startOffsetMin;
+                const end = start + Math.max(15, n.item.durationMinutes);
+                return fz.startOffsetMin >= start - 5 && fz.startOffsetMin <= end + 5;
+              });
+              const timeStr = formatTimeOfDay(fz.timeHour * 60 + fz.timeMinute, isArabic);
+              return (
+                <TouchableOpacity
+                  key={fz.id}
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    onOpen(fz);
+                  }}
+                  onLongPress={() => onItemLongPress(fz)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={[
+                    overlapsCard ? styles.fuzzyIconOnlyBadge : styles.fuzzyInlineBadge,
+                    {
+                      top: Math.max(0, fy - 14),
+                      backgroundColor: isDarkMode
+                        ? 'rgba(24, 25, 34, 0.94)'
+                        : 'rgba(255, 255, 255, 0.96)',
+                      borderColor: isDarkMode
+                        ? 'rgba(219, 212, 253, 0.45)'
+                        : 'rgba(108, 56, 233, 0.32)',
+                    },
+                    overlapsCard
+                      ? isArabic
+                        ? { left: 8 }
+                        : { right: 8 }
+                      : isArabic
+                      ? { right: RAIL_WIDTH + 6 }
+                      : { left: RAIL_WIDTH + 6 },
+                  ]}
+                  accessibilityLabel={`${fz.title} ${timeStr}`}
+                >
+                  <Ionicons
+                    name="checkmark-done"
+                    size={13}
+                    color={isDarkMode ? '#DBD4FD' : '#6C38E9'}
+                  />
+                  {!overlapsCard && (
+                    <>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.prayerEmojiTime,
+                          { color: colors.text, maxWidth: 160 },
+                        ]}
+                      >
+                        {fz.title}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.prayerEmojiTime, { color: colors.textMuted }]}
+                      >
+                        {timeStr}
+                      </Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {dragState && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.dragGhost,
+              {
+                top: dragState.top,
+                backgroundColor: isDarkMode
+                  ? 'rgba(139, 83, 254, 0.28)'
+                  : 'rgba(139, 83, 254, 0.16)',
+                borderColor: '#8B53FE',
+              },
+              isArabic ? { right: RAIL_WIDTH + 4, left: 6 } : { left: RAIL_WIDTH + 4, right: 6 },
+            ]}
+          >
+            <View style={styles.dragTimePill}>
+              <Text style={styles.dragTimePillText}>
+                {formatTimeOfDay(dayWindow.startMinutes + dragState.snappedOffsetMin, isArabic)}
+              </Text>
+            </View>
+            <Text numberOfLines={1} style={[styles.dragGhostTitle, { color: colors.text }]}>
+              {dragState.item.title}
+            </Text>
+          </View>
+        )}
 
         {prayerItems.length > 0 && (
           <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -1916,6 +2143,61 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
+  },
+  fuzzyIconOnlyBadge: {
+    position: 'absolute',
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 28,
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  fuzzyInlineBadge: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    zIndex: 18,
+  },
+  dragGhost: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    paddingHorizontal: 10,
+    zIndex: 40,
+  },
+  dragTimePill: {
+    backgroundColor: '#8B53FE',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+  },
+  dragTimePillText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  dragGhostTitle: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '800',
   },
   nowDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' },
   nowLine: { flex: 1, height: 2, backgroundColor: '#EF4444' },

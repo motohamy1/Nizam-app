@@ -1,16 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Dimensions, Platform, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { Dimensions, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import Animated, {
+  Easing,
   Extrapolation,
+  cancelAnimation,
   interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
+  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useFocusEffect } from 'expo-router';
+import {
+  cycleStackOrderKeys,
+  resolveCardSwipeDirection,
+  syncStackKeys,
+  type CardStackSwipeDirection,
+} from '@/utils/cardStackLogic';
 
 export type StackLayout = 'fan' | 'cascade' | 'deck' | 'pile';
 
@@ -43,12 +52,18 @@ export interface CardStackProps {
   /** Cycles through the cards on its own. */
   autoplay?: boolean;
   autoplayDelay?: number;
-  /** Automatically return to the primary card (active task card at index 0) after an inactivity period. */
+  /** Automatically return to the primary card (index 0) after an inactivity period. */
   autoResetToTop?: boolean;
-  /** Inactivity timeout before automatically returning to the primary card (in ms). Defaults to 16000. */
+  /** Inactivity timeout before automatically returning to the primary card (in ms). Defaults to 9000. */
   autoResetDelay?: number;
   /** Called with the index of the new top card whenever the stack moves. */
   onChange?: (index: number) => void;
+  /** Called when the top card is tapped cleanly (avoids RN TouchableOpacity vs RNGH Pan conflicts). */
+  onPressCard?: (index: number) => void;
+  /** Locks parent vertical ScrollView while a horizontal card swipe is active. */
+  onDragLockChange?: (locked: boolean) => void;
+  /** When true, swiping backward brings the last card (previous item) to the front. */
+  bidirectional?: boolean;
   /** Height of a single card. */
   cardHeight?: number;
   /** Width of a single card. Defaults to container width minus horizontal margins. */
@@ -77,11 +92,11 @@ interface Settings {
   speed: number;
   count: number;
   isRTL: boolean;
+  bidirectional: boolean;
 }
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-// Exact React Bits Spring physics [stiffness, damping]
 const SPRINGS = {
   place: [260, 24],
   settle: [320, 34],
@@ -94,14 +109,10 @@ const SPRINGS = {
 
 const LEAN_SPEED = 1300;
 const LEAN_REACH = 260;
-const FLICK_SPEED = 650;
-const PRESS_SCALE = 1.035;
+const FLICK_SPEED = 600;
+const PRESS_SCALE = 1.03;
 const CLICK_SLOP = 8;
 
-/**
- * Pure worklet spring config generator.
- * Marked with 'worklet' so it runs safely on the UI thread without throwing errors.
- */
 const getSpring = (stiffness: number, damping: number, speed: number = 1) => {
   'worklet';
   return {
@@ -121,9 +132,6 @@ const mix = (a: number, b: number, t: number) => {
   return a + (b - a) * t;
 };
 
-/**
- * Exact React Bits placement formula for all four layouts (fan, cascade, deck, pile).
- */
 const placement = (
   layout: StackLayout,
   position: number,
@@ -164,7 +172,6 @@ const placement = (
       scale: 1 - position * depth * 0.03,
     };
   }
-  // Default 'fan'
   const dir = isRTL ? -1 : 1;
   return {
     x: 0,
@@ -174,10 +181,6 @@ const placement = (
   };
 };
 
-/**
- * Calculates translation correction so rotation anchors exactly around
- * the React Bits pivot point (fan: bottom-right [0.9, 0.9], deck: top-center [0.5, 0]).
- */
 const getOriginDelta = (
   layout: StackLayout,
   width: number,
@@ -221,9 +224,11 @@ interface StackCardItemProps {
   position: number;
   settings: Settings;
   isTop: boolean;
-  onSendToBack: () => void;
+  onCycle: (direction: CardStackSwipeDirection) => void;
+  onPressTop?: (cardId: number) => void;
   onInteractionStart?: () => void;
   onInteractionEnd?: () => void;
+  onDragLockChange?: (locked: boolean) => void;
   sendToBackOnClick: boolean;
   cardWidth: number;
   cardHeight: number;
@@ -236,43 +241,103 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
   position,
   settings,
   isTop,
-  onSendToBack,
+  onCycle,
+  onPressTop,
   onInteractionStart,
   onInteractionEnd,
+  onDragLockChange,
   sendToBackOnClick,
   cardWidth,
   cardHeight,
   dragLiftProgress,
   children,
 }) => {
-  // Top-card interactive gestures
   const dragX = useSharedValue(0);
   const dragY = useSharedValue(0);
   const tiltX = useSharedValue(0);
   const tiltY = useSharedValue(0);
   const spin = useSharedValue(0);
   const pressScale = useSharedValue(1);
+  // 0 = idle, 1 = actively flinging out, 2 = waiting for React position commit
   const isFlinging = useSharedValue(0);
 
-  // Position spring animation
   const animPosition = useSharedValue(position);
 
-  // When card position in stack changes, smoothly spring to new position
   useEffect(() => {
+    if (isFlinging.value > 0 && position !== 0) {
+      cancelAnimation(dragX);
+      cancelAnimation(dragY);
+      dragX.value = 0;
+      dragY.value = 0;
+      tiltX.value = 0;
+      tiltY.value = 0;
+      spin.value = 0;
+      pressScale.value = 1;
+      isFlinging.value = 0;
+      animPosition.value = position;
+      return;
+    }
+
+    if (position === 0 && isFlinging.value > 0) {
+      cancelAnimation(dragX);
+      cancelAnimation(dragY);
+      dragX.value = 0;
+      dragY.value = 0;
+      tiltX.value = 0;
+      tiltY.value = 0;
+      spin.value = 0;
+      pressScale.value = 1;
+      isFlinging.value = 0;
+    }
+
     animPosition.value = withSpring(
       position,
       getSpring(SPRINGS.place[0], SPRINGS.place[1], settings.speed)
     );
-  }, [position, animPosition, settings.speed]);
+  }, [position, animPosition, settings.speed, dragX, dragY, tiltX, tiltY, spin, pressScale, isFlinging]);
 
-  // Pan Gesture on top card
-  const panGesture = useMemo(() => {
-    return Gesture.Pan()
-      .enabled(isTop)
-      .activeOffsetX([-10, 10])
-      .failOffsetY([-18, 18])
-      .onBegin(() => {
+  const cardGesture = useMemo(() => {
+    const canSwipe = isTop && settings.count > 1;
+    const flingDuration = Math.max(120, Math.round(195 / settings.speed));
+
+    const resetCardMotion = () => {
+      'worklet';
+      dragX.value = withSpring(
+        0,
+        getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
+      );
+      dragY.value = withSpring(
+        0,
+        getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
+      );
+      tiltX.value = withSpring(
+        0,
+        getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
+      );
+      tiltY.value = withSpring(
+        0,
+        getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
+      );
+      spin.value = withSpring(
+        0,
+        getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
+      );
+      dragLiftProgress.value = withSpring(
+        0,
+        getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
+      );
+    };
+
+    const panGesture = Gesture.Pan()
+      .enabled(canSwipe)
+      .activeOffsetX([-12, 12])
+      .failOffsetY([-16, 16])
+      .onStart(() => {
         'worklet';
+        if (isFlinging.value !== 0) return;
+        if (onDragLockChange) {
+          runOnJS(onDragLockChange)(true);
+        }
         if (onInteractionStart) {
           runOnJS(onInteractionStart)();
         }
@@ -283,115 +348,129 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
       })
       .onUpdate((event) => {
         'worklet';
+        if (isFlinging.value !== 0) return;
         dragX.value = event.translationX;
-        dragY.value = event.translationY;
+        dragY.value = event.translationY * 0.45;
 
-        // Lean physics in 3D
         const sideways =
-          clamp(event.velocityX / LEAN_SPEED, -1, 1) * 0.7 +
-          clamp(event.translationX / LEAN_REACH, -1, 1) * 0.3;
+          clamp(event.velocityX / LEAN_SPEED, -1, 1) * 0.6 +
+          clamp(event.translationX / LEAN_REACH, -1, 1) * 0.4;
         const upward =
-          clamp(-event.velocityY / LEAN_SPEED, -1, 1) * 0.7 +
+          clamp(-event.velocityY / LEAN_SPEED, -1, 1) * 0.4 +
           clamp(-event.translationY / LEAN_REACH, -1, 1) * 0.3;
 
-        tiltY.value = sideways * settings.tilt;
-        tiltX.value = upward * settings.tilt;
-        spin.value = clamp(event.translationX / LEAN_REACH, -1, 1) * 6;
+        tiltY.value = sideways * settings.tilt * 0.8;
+        tiltX.value = upward * settings.tilt * 0.5;
+        spin.value = clamp(event.translationX / LEAN_REACH, -1, 1) * 5;
 
-        // Drive lift of cards underneath
-        const dist = Math.hypot(event.translationX, event.translationY);
+        const dist = Math.abs(event.translationX);
         dragLiftProgress.value = clamp(dist / Math.max(settings.threshold, 1), 0, 1);
       })
       .onEnd((event) => {
         'worklet';
+        if (isFlinging.value !== 0) return;
         pressScale.value = withSpring(
           1,
           getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
         );
 
-        const distance = Math.hypot(event.translationX, event.translationY);
-        const pace = Math.hypot(event.velocityX, event.velocityY);
-        const flick =
-          pace > FLICK_SPEED &&
-          (Math.abs(event.velocityX) > Math.abs(event.velocityY) ||
-            Math.abs(event.velocityY) > 80);
+        const distanceX = Math.abs(event.translationX);
+        const fastHorizontalFlick =
+          Math.abs(event.velocityX) > FLICK_SPEED &&
+          Math.abs(event.velocityX) > Math.abs(event.velocityY) * 1.1;
 
         const clicked =
           sendToBackOnClick &&
-          distance < CLICK_SLOP &&
-          Math.abs(event.velocityX) < 80 &&
-          Math.abs(event.velocityY) < 80;
+          distanceX < CLICK_SLOP &&
+          Math.abs(event.translationY) < CLICK_SLOP &&
+          Math.abs(event.velocityX) < 80;
 
-        if (distance > settings.threshold || flick || clicked) {
+        if (distanceX > settings.threshold || fastHorizontalFlick || clicked) {
+          const direction: CardStackSwipeDirection = settings.bidirectional
+            ? resolveCardSwipeDirection(event.translationX, event.velocityX, settings.isRTL)
+            : 1;
+          const sign =
+            Math.abs(event.translationX) >= 8
+              ? Math.sign(event.translationX)
+              : Math.abs(event.velocityX) >= 10
+              ? Math.sign(event.velocityX)
+              : settings.isRTL
+              ? 1
+              : -1;
+          const targetX = sign * (cardWidth * 1.25);
+          const targetY = event.translationY * 0.2;
+
           isFlinging.value = 1;
-          const targetX =
-            event.translationX !== 0
-              ? Math.sign(event.translationX) * (cardWidth * 1.35)
-              : cardWidth * 1.35;
-          const targetY = event.translationY * 0.4;
-
-          dragX.value = withSpring(
+          dragLiftProgress.value = withTiming(1, {
+            duration: flingDuration,
+            easing: Easing.out(Easing.cubic),
+          });
+          dragY.value = withTiming(targetY, {
+            duration: flingDuration,
+            easing: Easing.out(Easing.cubic),
+          });
+          dragX.value = withTiming(
             targetX,
-            getSpring(SPRINGS.fling[0], SPRINGS.fling[1], settings.speed),
-            () => {
+            {
+              duration: flingDuration,
+              easing: Easing.out(Easing.cubic),
+            },
+            (finished) => {
               'worklet';
-              dragX.value = 0;
-              dragY.value = 0;
-              tiltX.value = 0;
-              tiltY.value = 0;
-              spin.value = 0;
-              dragLiftProgress.value = 0;
-              isFlinging.value = 0;
+              if (!finished) {
+                isFlinging.value = 0;
+                resetCardMotion();
+                return;
+              }
+              isFlinging.value = 2;
+              runOnJS(onCycle)(direction);
             }
           );
-          dragY.value = withSpring(
-            targetY,
-            getSpring(SPRINGS.fling[0], SPRINGS.fling[1], settings.speed)
-          );
-
-          runOnJS(onSendToBack)();
         } else {
-          dragX.value = withSpring(
-            0,
-            getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
-          );
-          dragY.value = withSpring(
-            0,
-            getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
-          );
-          tiltX.value = withSpring(
-            0,
-            getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
-          );
-          tiltY.value = withSpring(
-            0,
-            getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
-          );
-          spin.value = withSpring(
-            0,
-            getSpring(SPRINGS.face[0], SPRINGS.face[1], settings.speed)
-          );
-          dragLiftProgress.value = withSpring(
-            0,
-            getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
-          );
+          resetCardMotion();
         }
       })
       .onFinalize(() => {
         'worklet';
+        if (onDragLockChange) {
+          runOnJS(onDragLockChange)(false);
+        }
         if (onInteractionEnd) {
           runOnJS(onInteractionEnd)();
         }
-        pressScale.value = withSpring(
-          1,
-          getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
-        );
+        if (isFlinging.value === 0) {
+          pressScale.value = withSpring(
+            1,
+            getSpring(SPRINGS.settle[0], SPRINGS.settle[1], settings.speed)
+          );
+          resetCardMotion();
+        }
       });
+
+    if (!onPressTop) {
+      return panGesture;
+    }
+
+    const tapGesture = Gesture.Tap()
+      .enabled(isTop)
+      .maxDistance(10)
+      .onEnd((_event, success) => {
+        'worklet';
+        if (success && isFlinging.value === 0) {
+          runOnJS(onPressTop)(cardId);
+        }
+      });
+
+    return Gesture.Exclusive(panGesture, tapGesture);
   }, [
+    isTop,
+    cardId,
+    settings.count,
     settings.speed,
     settings.tilt,
     settings.threshold,
     settings.isRTL,
+    settings.bidirectional,
     sendToBackOnClick,
     cardWidth,
     dragLiftProgress,
@@ -402,9 +481,11 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
     spin,
     pressScale,
     isFlinging,
-    onSendToBack,
+    onCycle,
+    onPressTop,
     onInteractionStart,
     onInteractionEnd,
+    onDragLockChange,
   ]);
 
   const cardAnimatedStyle = useAnimatedStyle(() => {
@@ -428,14 +509,12 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
       settings.isRTL
     );
 
-    // Lift effect: when top card is pulled away, under cards step forward
     const lift = p > 0.4 ? dragLiftProgress.value * 0.4 : 0;
     let x = mix(base.x, ahead.x, lift);
     let y = mix(base.y, ahead.y, lift);
     let rot = mix(base.rotate, ahead.rotate, lift);
     let scl = mix(base.scale, ahead.scale, lift);
 
-    // Origin correction for smooth rotational pivot
     const { deltaX, deltaY } = getOriginDelta(
       settings.layout,
       cardWidth,
@@ -457,6 +536,7 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
     const sp = isTop || isFlinging.value > 0 ? spin.value : 0;
 
     const isInteracting = isTop || isFlinging.value > 0;
+    const isVisibleSlot = p < settings.visible;
     const zIndexVal = isFlinging.value > 0 ? 1000 : Math.round(100 - p * 10);
 
     return {
@@ -476,7 +556,7 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
         Extrapolation.CLAMP
       ),
       zIndex: zIndexVal,
-      elevation: isInteracting ? 30 : Math.max(1, 10 - position),
+      elevation: isVisibleSlot ? (isInteracting ? 12 : Math.max(1, settings.visible - position)) : 0,
     };
   });
 
@@ -523,7 +603,6 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
       >
         {children}
 
-        {/* Realistic darkness shade overlay for cards underneath (only applied if card has content/non-empty) */}
         {!Boolean((children as any)?.props?.isEmptySlot) && (
           <Animated.View
             pointerEvents="none"
@@ -551,17 +630,11 @@ const StackCardItem: React.FC<StackCardItemProps> = ({
       ]}
       pointerEvents={isTop ? 'auto' : 'none'}
     >
-      <GestureDetector gesture={panGesture}>{cardFace}</GestureDetector>
+      <GestureDetector gesture={cardGesture}>{cardFace}</GestureDetector>
     </Animated.View>
   );
 };
 
-/**
- * React Bits `<Stack />` component ported to React Native / Expo.
- * Supports all 4 layouts ('fan', 'cascade', 'deck', 'pile'), 3D lean,
- * physical under-card depth shading, lift-on-drag, fling-out & tuck-in cycle,
- * plus auto-return to primary active card after inactivity / navigation.
- */
 export const CardStack: React.FC<CardStackProps> = ({
   cards,
   layout = 'fan',
@@ -581,6 +654,9 @@ export const CardStack: React.FC<CardStackProps> = ({
   autoResetToTop = true,
   autoResetDelay = 9000,
   onChange,
+  onPressCard,
+  onDragLockChange,
+  bidirectional = false,
   cardHeight = 275,
   cardWidth,
   peek = 44,
@@ -590,48 +666,62 @@ export const CardStack: React.FC<CardStackProps> = ({
   cardStyle,
 }) => {
   const count = cards.length;
-  const cardKeys = useMemo(
-    () =>
-      cards.map((card, index) =>
-        React.isValidElement(card) && card.key != null
-          ? String(card.key)
-          : `idx_${index}`
-      ),
-    [cards]
+  const cardKeysSig = cards
+    .map((card, index) =>
+      React.isValidElement(card) && card.key != null
+        ? String(card.key)
+        : `idx_${index}`
+    )
+    .join('\u0000');
+
+  const stableCardKeys = useMemo(
+    () => (cardKeysSig ? cardKeysSig.split('\u0000') : []),
+    [cardKeysSig]
   );
 
-  const [orderKeys, setOrderKeys] = useState<string[]>(() => cardKeys);
+  const [orderKeys, setOrderKeys] = useState<string[]>(() => stableCardKeys);
 
   const dragLiftProgress = useSharedValue(0);
   const isInteractingRef = useRef(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevResetKeyRef = useRef<string | number | undefined>(resetOrderKey);
+  const autoResetToTopRef = useRef(autoResetToTop);
+  const cardKeysRef = useRef(stableCardKeys);
+
+  useEffect(() => {
+    autoResetToTopRef.current = autoResetToTop;
+  }, [autoResetToTop]);
+
+  useEffect(() => {
+    cardKeysRef.current = stableCardKeys;
+  }, [stableCardKeys]);
 
   // Re-align stack to canonical `cards` order when `resetOrderKey` changes
   useEffect(() => {
     if (resetOrderKey !== undefined && prevResetKeyRef.current !== resetOrderKey) {
       prevResetKeyRef.current = resetOrderKey;
-      setOrderKeys(cardKeys);
+      setOrderKeys(cardKeysRef.current);
+      dragLiftProgress.value = 0;
     }
-  }, [resetOrderKey, cardKeys]);
+  }, [resetOrderKey, dragLiftProgress]);
 
-  // Synchronize order if cards array changes
-  const stackKeys = useMemo(() => {
-    const validSet = new Set(cardKeys);
-    const next = orderKeys.filter((k) => validSet.has(k));
-    for (const k of cardKeys) {
-      if (!next.includes(k)) next.push(k);
-    }
-    return next;
-  }, [orderKeys, cardKeys]);
+  const stackKeys = useMemo(
+    () => syncStackKeys(orderKeys, stableCardKeys),
+    [orderKeys, stableCardKeys]
+  );
 
   const stackOrder = useMemo(() => {
     const keyToIndex = new Map<string, number>();
-    cardKeys.forEach((k, idx) => keyToIndex.set(k, idx));
+    stableCardKeys.forEach((k, idx) => keyToIndex.set(k, idx));
     return stackKeys
       .map((k) => keyToIndex.get(k))
       .filter((idx): idx is number => idx !== undefined);
-  }, [stackKeys, cardKeys]);
+  }, [stackKeys, stableCardKeys]);
+
+  const topKey = stackKeys[0] ?? '';
+  useEffect(() => {
+    dragLiftProgress.value = 0;
+  }, [topKey, dragLiftProgress]);
 
   const computedCardWidth = useMemo(() => {
     if (typeof cardWidth === 'number') return cardWidth;
@@ -653,6 +743,7 @@ export const CardStack: React.FC<CardStackProps> = ({
       speed: Math.max(0.2, Math.min(speed, 4)),
       count,
       isRTL,
+      bidirectional,
     }),
     [
       layout,
@@ -668,33 +759,33 @@ export const CardStack: React.FC<CardStackProps> = ({
       speed,
       count,
       isRTL,
+      bidirectional,
     ]
   );
 
-  // Reset smoothly back to primary card (Active Task card at index 0)
   const resetToMainCard = useCallback(() => {
+    const keys = cardKeysRef.current;
     setOrderKeys((prev) => {
-      if (prev.length === 0 || (prev[0] === cardKeys[0] && prev.length === cardKeys.length)) {
+      if (prev.length === 0 || (prev[0] === keys[0] && prev.length === keys.length)) {
         return prev;
       }
-      return cardKeys;
+      return keys;
     });
-  }, [cardKeys]);
+  }, []);
 
-  // Schedule auto-return to primary card after autoResetDelay ms
   const scheduleReset = useCallback(() => {
     if (resetTimerRef.current) {
       clearTimeout(resetTimerRef.current);
       resetTimerRef.current = null;
     }
-    if (!autoResetToTop || stackOrder[0] === 0) return;
+    if (!autoResetToTopRef.current || stackOrder[0] === 0) return;
 
     resetTimerRef.current = setTimeout(() => {
-      if (!isInteractingRef.current) {
+      if (!isInteractingRef.current && autoResetToTopRef.current) {
         resetToMainCard();
       }
     }, autoResetDelay);
-  }, [autoResetToTop, stackOrder, autoResetDelay, resetToMainCard]);
+  }, [stackOrder, autoResetDelay, resetToMainCard]);
 
   const handleInteractionStart = useCallback(() => {
     isInteractingRef.current = true;
@@ -709,7 +800,7 @@ export const CardStack: React.FC<CardStackProps> = ({
     scheduleReset();
   }, [scheduleReset]);
 
-  // Screen focus handling via Expo Router: if user navigates away, immediately reset to primary card
+  // Only reset on real screen blur when autoResetToTop is enabled (never on re-renders)
   useFocusEffect(
     useCallback(() => {
       return () => {
@@ -717,12 +808,14 @@ export const CardStack: React.FC<CardStackProps> = ({
           clearTimeout(resetTimerRef.current);
           resetTimerRef.current = null;
         }
-        resetToMainCard();
+        onDragLockChange?.(false);
+        if (autoResetToTopRef.current) {
+          resetToMainCard();
+        }
       };
-    }, [resetToMainCard])
+    }, [resetToMainCard, onDragLockChange])
   );
 
-  // When top card changes, arm the reset countdown if not on primary card
   useEffect(() => {
     if (autoResetToTop && stackOrder[0] !== 0) {
       scheduleReset();
@@ -737,20 +830,12 @@ export const CardStack: React.FC<CardStackProps> = ({
     };
   }, [stackOrder, autoResetToTop, scheduleReset]);
 
-  // Fling-to-back sequence: updates stack order array and schedules reset
-  const handleSendToBack = useCallback(() => {
-    setOrderKeys((prev) => {
-      const validSet = new Set(cardKeys);
-      const next = prev.filter((k) => validSet.has(k));
-      for (const k of cardKeys) {
-        if (!next.includes(k)) next.push(k);
-      }
-      if (next.length < 2) return next;
-      return [...next.slice(1), next[0]];
-    });
-  }, [cardKeys]);
+  const handleCycle = useCallback((direction: CardStackSwipeDirection) => {
+    setOrderKeys((prev) =>
+      cycleStackOrderKeys(prev, cardKeysRef.current, direction)
+    );
+  }, []);
 
-  // Notify onChange of new top card
   const prevTopRef = useRef<number | null>(null);
   useEffect(() => {
     const currentTop = stackOrder[0];
@@ -762,21 +847,20 @@ export const CardStack: React.FC<CardStackProps> = ({
     }
   }, [stackOrder, onChange]);
 
-  // Autoplay
   useEffect(() => {
     if (!autoplay || count < 2) return undefined;
     const timer = setInterval(() => {
-      handleSendToBack();
+      handleCycle(1);
     }, Math.max(800, autoplayDelay));
     return () => clearInterval(timer);
-  }, [autoplay, autoplayDelay, count, handleSendToBack]);
+  }, [autoplay, autoplayDelay, count, handleCycle]);
 
   const containerHeight = cardHeight + peek;
 
   return (
     <View
       onTouchStart={() => {
-        if (stackOrder[0] !== 0) {
+        if (autoResetToTopRef.current && stackOrder[0] !== 0) {
           scheduleReset();
         }
       }}
@@ -800,14 +884,16 @@ export const CardStack: React.FC<CardStackProps> = ({
       >
         {stackOrder.map((cardId, position) => (
           <StackCardItem
-            key={cardKeys[cardId] ?? String(cardId)}
+            key={stableCardKeys[cardId] ?? String(cardId)}
             cardId={cardId}
             position={position}
             settings={settings}
             isTop={position === 0}
-            onSendToBack={handleSendToBack}
+            onCycle={handleCycle}
+            onPressTop={onPressCard}
             onInteractionStart={handleInteractionStart}
             onInteractionEnd={handleInteractionEnd}
+            onDragLockChange={onDragLockChange}
             sendToBackOnClick={sendToBackOnClick}
             cardWidth={computedCardWidth}
             cardHeight={cardHeight}
@@ -827,14 +913,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'visible',
-    zIndex: 999,
+    zIndex: 1,
   },
   stackBounds: {
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'visible',
-    zIndex: 999,
+    zIndex: 1,
   },
   cardContainer: {
     position: 'absolute',

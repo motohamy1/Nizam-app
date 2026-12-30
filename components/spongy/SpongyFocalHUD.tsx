@@ -46,6 +46,7 @@ interface SpongyFocalHUDProps {
   onStartTaskFocus: (todo: any) => void;
   onPauseTask: (todo: any) => void;
   onCompleteTask: (todo: any) => void;
+  onShiftTask?: (todo: any, deltaMinutes: number) => void;
   onOpenTaskDetails?: (todoId: any) => void;
   onOpenChat: () => void;
 }
@@ -217,6 +218,7 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
   onStartTaskFocus,
   onPauseTask,
   onCompleteTask,
+  onShiftTask,
   onOpenTaskDetails,
   onOpenChat,
 }) => {
@@ -561,6 +563,42 @@ export const SpongyFocalHUD: React.FC<SpongyFocalHUDProps> = ({
                       {isArabic ? 'إنهاء' : 'Finish'}
                     </Text>
                   </TouchableOpacity>
+                  {!isTaskRunning && !isTaskPaused && onShiftTask && (
+                    <>
+                      <TouchableOpacity
+                        activeOpacity={0.84}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          onShiftTask(taskDoc, -15);
+                        }}
+                        style={[
+                          styles.pill,
+                          styles.pillGhost,
+                          { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                        ]}
+                      >
+                        <Text style={[styles.pillText, { color: palette.inkMuted }]}>
+                          {isArabic ? '-15د' : '-15m'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.84}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          onShiftTask(taskDoc, 15);
+                        }}
+                        style={[
+                          styles.pill,
+                          styles.pillGhost,
+                          { borderColor: palette.border, backgroundColor: palette.surfaceHigh },
+                        ]}
+                      >
+                        <Text style={[styles.pillText, { color: palette.inkMuted }]}>
+                          {isArabic ? '+15د' : '+15m'}
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
                   {onOpenTaskDetails && (
                     <TouchableOpacity
                       activeOpacity={0.84}

@@ -15,6 +15,8 @@ import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
+import { api } from '@/convex/_generated/api';
+import { useOfflineQuery } from '@/hooks/useOfflineQuery';
 import {
   formatDayKey,
   type SpongyCatchUpItem,
@@ -24,6 +26,7 @@ import { SpongyChatDrawer } from './SpongyChatDrawer';
 import { SpongyRecordingOverlay } from './SpongyRecordingOverlay';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 import { clearPendingOverlay } from '@/utils/offlineStorage';
+import { shouldOpenChatAfterVoice } from '@/utils/voiceChatRouting';
 
 const STORAGE_KEY = 'nizam_floating_spongy_pos_v1';
 const HINT_KEY = 'nizam_floating_spongy_hint_seen_v2';
@@ -82,10 +85,41 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   const [chatOpen, setChatOpen] = useState(false);
   const [revisingPlanMsgId, setRevisingPlanMsgId] = useState<string | null>(null);
   const [recordingOverlayOpen, setRecordingOverlayOpen] = useState(false);
+  const openChatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [seenStore, setSeenStore] = useState<{
     userId: string;
     keys: string[];
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openChatTimerRef.current) {
+        clearTimeout(openChatTimerRef.current);
+      }
+    };
+  }, []);
+
+  const liveTodos = useOfflineQuery<any[]>(
+    'todos',
+    api.todos.get,
+    chatOpen && userId ? { userId } : 'skip'
+  );
+
+  const todosById = useMemo(() => {
+    const map: Record<string, any> = {};
+    for (const t of liveTodos || []) {
+      if (t?._id) map[String(t._id)] = t;
+    }
+    return map;
+  }, [liveTodos]);
+
+  const todoStatusById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const t of liveTodos || []) {
+      if (t?._id && t?.status) map[String(t._id)] = String(t.status);
+    }
+    return map;
+  }, [liveTodos]);
 
   const pendingKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -312,14 +346,21 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
   const handleSendRecording = useCallback(async () => {
     const revId = revisingPlanMsgId;
     setRevisingPlanMsgId(null);
-    const res = await spongy.stopAndSendVoiceCapture({
-      previewMode: true,
-      ...(revId ? { revisingMessageId: revId } : {}),
-    });
-    setRecordingOverlayOpen(false);
+    let res: any;
+    try {
+      res = await spongy.stopAndSendVoiceCapture({
+        previewMode: true,
+        ...(revId ? { revisingMessageId: revId } : {}),
+      });
+    } finally {
+      setRecordingOverlayOpen(false);
+    }
     if (!res) return;
-    if (res.pendingPlan || revId) {
-      setChatOpen(true);
+    if (shouldOpenChatAfterVoice(res, Boolean(revId))) {
+      if (openChatTimerRef.current) clearTimeout(openChatTimerRef.current);
+      openChatTimerRef.current = setTimeout(() => {
+        setChatOpen(true);
+      }, 300);
       return;
     }
     const count = Array.isArray(res.receiptItems) ? res.receiptItems.length : 0;
@@ -331,7 +372,7 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
     } else if (res.offline) {
       showNotice(isArabic ? 'حُفظ أوفلاين' : 'Saved offline');
     } else if (res.reply) {
-      showNotice(res.reply.slice(0, 42));
+      showNotice(res.reply.slice(0, 64));
     }
   }, [isArabic, revisingPlanMsgId, showNotice, spongy]);
 
@@ -643,10 +684,10 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
       )}
 
       <SpongyRecordingOverlay
-        visible={recordingOverlayOpen && (isRec || isProc)}
+        visible={recordingOverlayOpen}
         isRecording={isRec}
         isPaused={spongy.recorder.isPaused}
-        isProcessing={isProc}
+        isProcessing={isProc || (recordingOverlayOpen && !isRec)}
         duration={spongy.recorder.duration}
         audioLevelShared={spongy.recorder.audioLevelShared}
         isArabic={isArabic}
@@ -688,14 +729,36 @@ export const FloatingSpongyOrb: React.FC<FloatingSpongyOrbProps> = ({
               revisingMessageId: messageId,
             });
           }}
+          todoStatusById={todoStatusById}
+          todosById={todosById}
+          hasTodosLoaded={liveTodos !== undefined}
           onActivateReceiptTarget={(item) => {
             if (!item?.targetId) return;
             if (item.kind === 'activity_log') {
               spongy.activateLog(item.targetId);
             } else if (item.kind === 'todo_created') {
+              const matched = todosById[String(item.targetId)];
+              if (matched && (matched.status === 'in_progress' || matched.status === 'done')) {
+                return;
+              }
               clearPendingOverlay(String(item.targetId));
               spongy.mutations.startTimer({ id: item.targetId });
             }
+          }}
+          onCompleteReceiptTarget={(item, todo) => {
+            if (!item?.targetId) return;
+            const actualDurationMs =
+              todo &&
+              typeof todo.timerDuration === 'number' &&
+              todo.timerDuration > 0 &&
+              todo.timerDirection !== 'up'
+                ? todo.timerDuration
+                : undefined;
+            spongy.mutations.updateTodoStatus({
+              id: item.targetId,
+              status: 'done',
+              ...(actualDurationMs ? { actualDurationMs } : {}),
+            });
           }}
           onResolveOverlap={(messageId, newLogId, existingLogId, mode) =>
             spongy.mutations.resolveOverlap({

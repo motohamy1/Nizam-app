@@ -184,6 +184,7 @@ interface MonthCreditCardProps {
   tasksLabel: string;
   emptyLabel: string;
   onPress: () => void;
+  pressable?: boolean;
   style?: any;
   cardStyle?: any;
 }
@@ -203,23 +204,20 @@ const MonthCreditCard: React.FC<MonthCreditCardProps> = ({
   tasksLabel,
   emptyLabel,
   onPress,
+  pressable = true,
   style,
   cardStyle,
 }) => {
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const bodyStyle = [
+    styles.cardBody,
+    { backgroundColor: palette.bg },
+    isFocused ? styles.cardFocusedShadow : styles.cardStackedShadow,
+    cardStyle,
+  ];
 
-  return (
-    <View style={[styles.cardContainer, style]}>
-      <LivePress
-        style={[
-          styles.cardBody,
-          { backgroundColor: palette.bg },
-          isFocused ? styles.cardFocusedShadow : styles.cardStackedShadow,
-          cardStyle,
-        ]}
-        activeOpacity={0.92}
-        onPress={onPress}
-      >
+  const cardInner = (
+    <>
         {/* ─── Abstract Center Artwork ─────────────────────────────── */}
         <View style={styles.artworkContainer} pointerEvents="none">
           {renderPaletteArtwork(palette)}
@@ -313,7 +311,18 @@ const MonthCreditCard: React.FC<MonthCreditCardProps> = ({
             </View>
           </View>
         )}
-      </LivePress>
+    </>
+  );
+
+  return (
+    <View style={[styles.cardContainer, style]}>
+      {pressable ? (
+        <LivePress style={bodyStyle} activeOpacity={0.92} onPress={onPress}>
+          {cardInner}
+        </LivePress>
+      ) : (
+        <View style={bodyStyle}>{cardInner}</View>
+      )}
     </View>
   );
 };

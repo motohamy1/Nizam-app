@@ -184,6 +184,7 @@ const Planner = () => {
   const years = useMemo(() => [currentYear - 1, currentYear, currentYear + 1, currentYear + 2], [currentYear]);
   const currentMonth = new Date().getMonth();
   const [deckMonth, setDeckMonth] = useState(currentMonth);
+  const [isDeckDragging, setIsDeckDragging] = useState(false);
 
   const orderedMonthIndices = useMemo(() => {
     const startMonth = activeYear === currentYear ? currentMonth : 0;
@@ -494,6 +495,7 @@ const Planner = () => {
   const renderMonthGrid = () => {
     return (
       <ScrollView
+        scrollEnabled={!isDeckDragging}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ flexGrow: 1, paddingBottom: 100, paddingTop: 0 }}
       >
@@ -528,8 +530,6 @@ const Planner = () => {
         {/* ─── 3. Stacked Month Cards (CardStack Deck, Unified Light Palette) ─── */}
         <View
           style={{
-            zIndex: 10,
-            elevation: Platform.OS === 'android' ? 20 : undefined,
             overflow: 'visible',
             alignItems: 'center',
             justifyContent: 'center',
@@ -547,13 +547,22 @@ const Planner = () => {
             cardWidth={Math.min(screenWidth - 44, 340)}
             peek={26}
             tilt={18}
-            threshold={75}
+            threshold={70}
             isRTL={isArabic}
+            bidirectional
             autoResetToTop={false}
+            resetOrderKey={activeYear}
+            onDragLockChange={setIsDeckDragging}
             onChange={(newTopIdx) => {
               const actualMonthIdx = orderedMonthIndices[newTopIdx];
               if (actualMonthIdx !== undefined) {
                 setDeckMonth(actualMonthIdx);
+              }
+            }}
+            onPressCard={(topIdx) => {
+              const actualMonthIdx = orderedMonthIndices[topIdx];
+              if (actualMonthIdx !== undefined) {
+                setSelectedMonth(actualMonthIdx);
               }
             }}
             cards={orderedMonthIndices.map((idx) => {
@@ -562,7 +571,7 @@ const Planner = () => {
               const completedMonthTasks = monthTasks.filter((task) => task.status === 'done').length;
               return (
                 <MonthCreditCard
-                  key={monthName}
+                  key={`month-${idx}`}
                   month={monthName}
                   monthIndex={idx}
                   year={activeYear}
@@ -574,6 +583,7 @@ const Planner = () => {
                   currentLabel={t.current}
                   tasksLabel={monthTasks.length === 1 ? t.task : t.tasksThisMonth}
                   emptyLabel={t.empty}
+                  pressable={false}
                   onPress={() => setSelectedMonth(idx)}
                 />
               );
@@ -661,6 +671,7 @@ const Planner = () => {
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                         setActiveYear(yearItem);
+                        setDeckMonth(yearItem === currentYear ? currentMonth : 0);
                         setYearModalVisible(false);
                       }}
                       style={{

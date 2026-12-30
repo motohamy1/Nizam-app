@@ -1,8 +1,13 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import useTheme from '@/hooks/useTheme';
+import { getServerNow } from '@/utils/offlineStorage';
+import {
+  resolveReceiptItemLiveState,
+  type ReceiptBadgeTone,
+} from '@/utils/receiptLiveState';
 import { MONO_FONT, getSpongyPalette } from './spongyTheme';
 
 interface SpongyReceiptCardProps {
@@ -20,7 +25,10 @@ interface SpongyReceiptCardProps {
     mode: 'trim' | 'keep_both'
   ) => void;
   onActivateReceiptTarget?: (item: any) => void;
+  onCompleteReceiptTarget?: (item: any, todo?: any) => void;
   todoStatusById?: Record<string, string>;
+  todosById?: Record<string, any>;
+  hasTodosLoaded?: boolean;
 }
 
 export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
@@ -33,18 +41,68 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
   onConfirmLink,
   onResolveOverlap,
   onActivateReceiptTarget,
+  onCompleteReceiptTarget,
   todoStatusById,
+  todosById,
+  hasTodosLoaded = false,
 }) => {
   const { isDarkMode } = useTheme();
   const palette = getSpongyPalette(isDarkMode);
+  const receiptItems: any[] = message?.receiptItems || [];
+
+  const needsLiveTick = receiptItems.some((item) => {
+    if (item?.undone || item?.kind !== 'todo_created' || !item?.targetId) return false;
+    const status =
+      todosById?.[String(item.targetId)]?.status ??
+      todoStatusById?.[String(item.targetId)];
+    return status !== 'done' && status !== 'in_progress';
+  });
+
+  const [nowMs, setNowMs] = useState(() => getServerNow());
+
+  useEffect(() => {
+    setNowMs(getServerNow());
+    if (!needsLiveTick) return;
+    const id = setInterval(() => setNowMs(getServerNow()), 30_000);
+    return () => clearInterval(id);
+  }, [needsLiveTick]);
+
   if (!message) return null;
 
-  const receiptItems: any[] = message.receiptItems || [];
   const suggestedLinks: any[] = (message.suggestedLinks || []).filter(
     (s: any) => !s.resolved
   );
   const overlap = message.overlapChoice;
   const heardText = (userTranscript || message.transcript || '').trim();
+
+  const getBadgeStyle = (tone: ReceiptBadgeTone) => {
+    if (tone === 'live') {
+      return {
+        bg: palette.surface,
+        border: palette.lime,
+        fg: palette.lime,
+      };
+    }
+    if (tone === 'done') {
+      return {
+        bg: palette.surface,
+        border: palette.mint,
+        fg: palette.mint,
+      };
+    }
+    if (tone === 'ended') {
+      return {
+        bg: palette.surface,
+        border: palette.cream,
+        fg: palette.cream,
+      };
+    }
+    return {
+      bg: palette.surface,
+      border: palette.border,
+      fg: palette.inkMuted,
+    };
+  };
 
   return (
     <View
@@ -124,103 +182,132 @@ export const SpongyReceiptCard: React.FC<SpongyReceiptCardProps> = ({
       {/* Undoable Receipt Items */}
       {receiptItems.length > 0 && (
         <View style={styles.items}>
-          {receiptItems.map((item) => (
-            <View
-              key={item.id}
-              style={[
-                styles.itemRow,
-                { backgroundColor: palette.surfaceHigh, borderColor: palette.border },
-                isArabic && styles.rowRtl,
-              ]}
-            >
-              <Text
+          {receiptItems.map((item) => {
+            const targetIdStr = item?.targetId ? String(item.targetId) : '';
+            const liveTodo = targetIdStr ? todosById?.[targetIdStr] : undefined;
+            const fallbackStatus = targetIdStr ? todoStatusById?.[targetIdStr] : undefined;
+            const resolved = resolveReceiptItemLiveState({
+              item,
+              todo: liveTodo,
+              fallbackStatus,
+              hasTodosLoaded,
+              nowMs,
+              isArabic,
+              canActivate: Boolean(onActivateReceiptTarget),
+              canComplete: Boolean(onCompleteReceiptTarget),
+            });
+            const badgeStyle = resolved.badge ? getBadgeStyle(resolved.badge.tone) : null;
+
+            return (
+              <View
+                key={item.id}
                 style={[
-                  styles.itemSummary,
-                  {
-                    color: item.undone ? palette.inkMuted : palette.ink,
-                    textDecorationLine: item.undone ? 'line-through' : 'none',
-                    textAlign: isArabic ? 'right' : 'left',
-                  },
+                  styles.itemRow,
+                  { backgroundColor: palette.surfaceHigh, borderColor: palette.border },
+                  isArabic && styles.rowRtl,
                 ]}
               >
-                {item.summary}
-              </Text>
-              <View style={[styles.itemActions, isArabic && styles.rowRtl]}>
-                {(() => {
-                  const targetStatus =
-                    item.kind === 'todo_created' && item.targetId
-                      ? todoStatusById?.[String(item.targetId)]
-                      : undefined;
-                  const alreadyRunning = targetStatus === 'in_progress';
-                  const alreadyDone = targetStatus === 'done';
-                  if (alreadyRunning && !item.undone) {
-                    return (
-                      <View
+                <Text
+                  style={[
+                    styles.itemSummary,
+                    {
+                      color:
+                        resolved.phase === 'undone' || resolved.phase === 'deleted'
+                          ? palette.inkMuted
+                          : palette.ink,
+                      textDecorationLine:
+                        resolved.phase === 'undone' ? 'line-through' : 'none',
+                      textAlign: isArabic ? 'right' : 'left',
+                    },
+                  ]}
+                >
+                  {resolved.displaySummary}
+                </Text>
+                <View style={[styles.itemActions, isArabic && styles.rowRtl]}>
+                  {resolved.badge && badgeStyle && (
+                    <View
+                      style={[
+                        styles.startChip,
+                        {
+                          backgroundColor: badgeStyle.bg,
+                          borderWidth: 1,
+                          borderColor: badgeStyle.border,
+                        },
+                        isArabic && styles.rowRtl,
+                      ]}
+                    >
+                      <Ionicons
+                        name={resolved.badge.icon}
+                        size={10}
+                        color={badgeStyle.fg}
+                      />
+                      <Text style={[styles.startLabel, { color: badgeStyle.fg }]}>
+                        {resolved.badge.label}
+                      </Text>
+                    </View>
+                  )}
+                  {resolved.action && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        if (resolved.action?.kind === 'complete') {
+                          onCompleteReceiptTarget?.(item, liveTodo);
+                        } else {
+                          onActivateReceiptTarget?.(item);
+                        }
+                      }}
+                      style={[
+                        styles.startChip,
+                        {
+                          backgroundColor:
+                            resolved.action.kind === 'complete'
+                              ? palette.mint
+                              : palette.lime,
+                        },
+                        isArabic && styles.rowRtl,
+                      ]}
+                    >
+                      <Ionicons
+                        name={resolved.action.icon}
+                        size={10}
+                        color={
+                          resolved.action.kind === 'complete'
+                            ? palette.onMint
+                            : palette.onLime
+                        }
+                      />
+                      <Text
                         style={[
-                          styles.startChip,
-                          { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.lime },
-                          isArabic && styles.rowRtl,
+                          styles.startLabel,
+                          {
+                            color:
+                              resolved.action.kind === 'complete'
+                                ? palette.onMint
+                                : palette.onLime,
+                          },
                         ]}
                       >
-                        <Ionicons name="radio-button-on" size={9} color={palette.lime} />
-                        <Text style={[styles.startLabel, { color: palette.lime }]}>
-                          {isArabic ? 'نشط' : 'Live'}
-                        </Text>
-                      </View>
-                    );
-                  }
-                  if (
-                    !alreadyDone &&
-                    onActivateReceiptTarget &&
-                    !item.undone &&
-                    item.targetId &&
-                    item.kind === 'todo_created' &&
-                    !String(item.summary || '').startsWith('Created & started') &&
-                    !String(item.summary || '').startsWith('Logged completed')
-                  ) {
-                    return (
-                      <TouchableOpacity
-                        onPress={() => {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                          onActivateReceiptTarget(item);
-                        }}
-                        style={[
-                          styles.startChip,
-                          { backgroundColor: palette.lime },
-                          isArabic && styles.rowRtl,
-                        ]}
-                      >
-                        <Ionicons name="play" size={10} color={palette.onLime} />
-                        <Text style={[styles.startLabel, { color: palette.onLime }]}>
-                          {targetStatus === 'paused'
-                            ? isArabic
-                              ? 'متابعة'
-                              : 'Resume'
-                            : isArabic
-                            ? 'تشغيل'
-                            : 'Start'}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  }
-                  return null;
-                })()}
-                {item.canUndo && !item.undone && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      Haptics.selectionAsync();
-                      onUndoItem(message._id, item.id);
-                    }}
-                    style={[styles.undoBtn, { borderColor: palette.border }]}
-                  >
-                    <Text style={[styles.undoLabel, { color: palette.cream }]}>
-                      {isArabic ? 'تراجع' : 'Undo'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
+                        {resolved.action.label}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {resolved.showUndo && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        onUndoItem(message._id, item.id);
+                      }}
+                      style={[styles.undoBtn, { borderColor: palette.border }]}
+                    >
+                      <Text style={[styles.undoLabel, { color: palette.cream }]}>
+                        {isArabic ? 'تراجع' : 'Undo'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
         </View>
       )}
 

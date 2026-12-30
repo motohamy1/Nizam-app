@@ -24,6 +24,8 @@ interface HomeTimelineWidgetProps {
   onOpenTaskDetails: (id: any) => void;
   /** Called once with the y position (inside the page scroll) of the NOW line. */
   onScrollToNow?: (y: number) => void;
+  /** Locks parent vertical scroll while a user drags a timeline card. */
+  onDragLockChange?: (locked: boolean) => void;
 }
 
 /** The home page's primary day view: a view-only Timeline that scrolls with the page. */
@@ -37,6 +39,7 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
   onPauseTask,
   onOpenTaskDetails,
   onScrollToNow,
+  onDragLockChange,
 }) => {
   const { userId } = useAuth();
   const { dayWindow, setDayWindow, showPrayers, setShowPrayers } = useDayWindow();
@@ -66,6 +69,7 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
   );
 
   const updateStatus = useOfflineMutation(api.todos.updateStatus, 'todos:updateStatus');
+  const updateTodo = useOfflineMutation(api.todos.updateTodo, 'todos:updateTodo');
   const addTodo = useOfflineMutation(api.todos.addTodo, 'todos:addTodo');
   const deleteTodo = useOfflineMutation(api.todos.deleteTodo, 'todos:deleteTodo');
   const addPlannerItem = useOfflineMutation(api.projects.addPlannerItem, 'projects:addPlannerItem');
@@ -135,6 +139,27 @@ export const HomeTimelineWidget: React.FC<HomeTimelineWidgetProps> = ({
           }
         }}
         onDeleteActivityLog={(id) => softDeleteActivityLogMut({ id })}
+        onDragLockChange={onDragLockChange}
+        onMoveItem={async (item, newStartMs) => {
+          if (item.source === 'todo' && item.rawItem?._id) {
+            await updateTodo({
+              id: item.rawItem._id,
+              dueDate: newStartMs,
+              date: newStartMs,
+            });
+          } else if (item.source === 'activityLog' && item.rawItem?._id) {
+            const durMs =
+              typeof item.rawItem.durationMs === 'number' && item.rawItem.durationMs > 0
+                ? item.rawItem.durationMs
+                : 30 * 60000;
+            await updateActivityLogMut({
+              id: item.rawItem._id,
+              startTime: newStartMs,
+              endTime: newStartMs + durMs,
+              isFuzzyDuration: false,
+            });
+          }
+        }}
       />
       <ActivityLogEditModal
         log={editingActivityLog}

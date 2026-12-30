@@ -412,3 +412,87 @@ export function resolveTimeWindow(
     crossedMidnight,
   };
 }
+
+const MONTH_NAMES_SHORT_EN = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const MONTH_NAMES_AR = [
+  "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+  "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+];
+
+export function isDateOnlyTimeSpec(spec: unknown): boolean {
+  if (!spec || typeof spec !== "object") return false;
+  const s = spec as Record<string, unknown>;
+  const hasDate =
+    (typeof s.dateKey === "string" && s.dateKey.trim().length > 0) ||
+    normalizeNumericInput(s.dateOffsetDays) !== undefined;
+  const hasClock =
+    (typeof s.localTime === "string" && s.localTime.trim().length > 0) ||
+    normalizeNumericInput(s.relativeMinutes) !== undefined ||
+    s.anchor === "now" ||
+    s.anchor === "wake_baseline" ||
+    s.anchor === "day_start";
+  return hasDate && !hasClock;
+}
+
+export function extractTargetDayKey(
+  targetDayKey: unknown,
+  startTime: unknown,
+  ctx: ClockContext
+): string | undefined {
+  if (typeof targetDayKey === "string") {
+    const clean = toAsciiDigits(targetDayKey).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  }
+  if (isDateOnlyTimeSpec(startTime)) {
+    const resolved = resolveSemanticTimeMs(
+      startTime as SemanticTimeSpec,
+      ctx,
+      "future"
+    );
+    return resolved?.dayKey;
+  }
+  return undefined;
+}
+
+export function computeNextMonthInfo(dayKey: string): {
+  curYear: number;
+  curMonth0: number;
+  nextYear: number;
+  nextMonth0: number;
+  curLabelEn: string;
+  nextLabelEn: string;
+  nextLabelAr: string;
+} {
+  const clean = toAsciiDigits(dayKey).trim();
+  const curYear = Number(clean.slice(0, 4)) || new Date().getUTCFullYear();
+  const curMonth1 = Number(clean.slice(5, 7)) || 1;
+  const curMonth0 = Math.max(0, Math.min(11, curMonth1 - 1));
+  const nextMonth0 = (curMonth0 + 1) % 12;
+  const nextYear = curMonth0 === 11 ? curYear + 1 : curYear;
+  return {
+    curYear,
+    curMonth0,
+    nextYear,
+    nextMonth0,
+    curLabelEn: `${MONTH_NAMES_SHORT_EN[curMonth0]} ${curYear}`,
+    nextLabelEn: `${MONTH_NAMES_SHORT_EN[nextMonth0]} ${nextYear}`,
+    nextLabelAr: `${MONTH_NAMES_AR[nextMonth0]} ${nextYear}`,
+  };
+}
+
+export function formatGoalPeriodLabel(
+  year: number,
+  month0?: number,
+  isAr = false
+): string {
+  if (typeof month0 === "number" && Number.isInteger(month0) && month0 >= 0 && month0 <= 11) {
+    return isAr
+      ? `${MONTH_NAMES_AR[month0]} ${year}`
+      : `${MONTH_NAMES_SHORT_EN[month0]} ${year}`;
+  }
+  return String(year);
+}

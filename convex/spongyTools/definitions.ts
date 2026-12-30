@@ -132,7 +132,11 @@ export const SPONGY_TOOLS: NeutralToolSchema[] = [
         hashtags: { type: "array", items: { type: "string" } },
         clearFields: { type: "array", items: { type: "string" } },
         subtaskTitle: { type: "string" },
-        targetDayKey: { type: "string", description: "YYYY-MM-DD for shift_tasks" },
+        targetDayKey: {
+          type: "string",
+          description:
+            "YYYY-MM-DD target date (for creating tasks on another day such as tomorrow without an exact clock time, or for shift_tasks).",
+        },
         excludeTodoIds: { type: "array", items: { type: "string" } },
         scope: { type: "string", enum: ["completed", "today_completed", "all"] },
         confirmed: {
@@ -295,7 +299,7 @@ export const SPONGY_TOOLS: NeutralToolSchema[] = [
   {
     name: "manage_goal",
     description:
-      "Create, update, complete, delete goals, toggle milestones, create achievements, or generate a full monthly goal blueprint.",
+      "Create, update, complete, delete goals, toggle milestones, create achievements, or generate a full monthly goal blueprint. NOTE: goalMonth is 0-indexed (0=Jan..11=Dec). In preview/confirmation mode, prefer action='create' with milestones[] instead of 'generate_blueprint'.",
     parameters: {
       type: "object",
       properties: {
@@ -316,8 +320,16 @@ export const SPONGY_TOOLS: NeutralToolSchema[] = [
         newTitle: { type: "string" },
         description: { type: "string" },
         categoryName: { type: "string" },
-        goalYear: { type: "number" },
-        goalMonth: { type: "number" },
+        goalYear: {
+          type: "number",
+          description:
+            "4-digit calendar year (e.g. 2027 when 'next month' from December 2026).",
+        },
+        goalMonth: {
+          type: "number",
+          description:
+            "0-indexed month integer: 0=Jan, 1=Feb, 2=Mar, ..., 10=Nov, 11=Dec. IMPORTANT: 'next month' from Dec 2026 is goalYear=2027, goalMonth=0 (NOT 1!). Omit only for whole-year goals.",
+        },
         goalDay: { type: "number" },
         milestones: { type: "array", items: { type: "string" } },
         milestoneId: { type: "string" },
@@ -457,8 +469,16 @@ export const SPONGY_TOOLS: NeutralToolSchema[] = [
         homeMode: { type: "string", enum: ["spongy", "normal"] },
         noteId: { type: "string" },
         todoId: { type: "string" },
-        goalYear: { type: "number" },
-        goalMonth: { type: "number" },
+        goalYear: {
+          type: "number",
+          description:
+            "4-digit calendar year (e.g. 2027 when 'next month' from December 2026).",
+        },
+        goalMonth: {
+          type: "number",
+          description:
+            "0-indexed month integer: 0=Jan, 1=Feb, 2=Mar, ..., 10=Nov, 11=Dec. IMPORTANT: 'next month' from Dec 2026 is goalYear=2027, goalMonth=0 (NOT 1!). Omit only for whole-year goals.",
+        },
         goalDay: { type: "number" },
         highlightId: { type: "string" },
         messageId: { type: "string" },

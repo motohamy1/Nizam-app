@@ -99,6 +99,7 @@ const Index = () => {
   const [eventToEdit, setEventToEdit] = useState<EventData | null>(null);
   const [isFocusTimerModalVisible, setFocusTimerModalVisible] = useState(false);
   const [activeFeature, setActiveFeature] = useState<HomeFeatureKey | null>(null);
+  const [isTimelineDragging, setIsTimelineDragging] = useState(false);
 
   const [todayStart, setTodayStart] = useState(() => startOfDay(Date.now()));
   const [selectedDate, setSelectedDate] = useState(todayStart);
@@ -680,6 +681,7 @@ const Index = () => {
                   <Animated.ScrollView
                     ref={scrollViewRef}
                     onScroll={normalScrollHandler}
+                    scrollEnabled={!isTimelineDragging}
                     contentContainerStyle={[
                       styles.scrollContent,
                       { paddingBottom: insets.bottom + 120 },
@@ -762,6 +764,7 @@ const Index = () => {
                       onRunTask={handleRunTask}
                       onPauseTask={handlePauseTask}
                       onOpenTaskDetails={(id) => handleEditTask(id)}
+                      onDragLockChange={setIsTimelineDragging}
                     />
                   </Animated.ScrollView>
 

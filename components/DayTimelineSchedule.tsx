@@ -128,6 +128,10 @@ interface DayTimelineScheduleProps {
   onToggleActivityLog?: (log: SpongyActivityLog, nextCompleted: boolean) => void;
   /** Optional long-press delete for activity logs. */
   onDeleteActivityLog?: (id: string) => void;
+  /** Called when user long-presses and drags a planned task or timed log to a new start time. */
+  onMoveItem?: (item: DayTimelineItem, newStartMs: number) => Promise<void> | void;
+  /** Locks parent vertical scroll during card drag-and-drop. */
+  onDragLockChange?: (locked: boolean) => void;
 }
 
 interface UnscheduledEntry {
@@ -192,6 +196,8 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
   onPressActivityLog,
   onToggleActivityLog,
   onDeleteActivityLog,
+  onMoveItem,
+  onDragLockChange,
 }) => {
   const { colors, isDarkMode } = useTheme();
   const baseWin = dayWindow ?? DEFAULT_DAY_WINDOW;
@@ -405,12 +411,20 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         (!hasCountdownDuration &&
           (todo.status === 'in_progress' || todo.status === 'paused'));
 
-      let offset =
-        hasExplicitDueTime || isCountUp || anchorAllOnTimeline
-          ? offsetInWindowFromTimestamp(anchorMs, effectiveWindowStartMs, totalMinutes)
-          : null;
+      const isUntimedPendingTask =
+        (!todo.type || todo.type === 'task') &&
+        todo.status === 'not_started' &&
+        !hasExplicitDueTime &&
+        !hasCountdownDuration &&
+        !isCountUp;
 
-      if (offset === null && anchorAllOnTimeline && !hasExplicitDueTime) {
+      let offset = isUntimedPendingTask
+        ? null
+        : hasExplicitDueTime || isCountUp || anchorAllOnTimeline
+        ? offsetInWindowFromTimestamp(anchorMs, effectiveWindowStartMs, totalMinutes)
+        : null;
+
+      if (offset === null && anchorAllOnTimeline && !hasExplicitDueTime && !isUntimedPendingTask) {
         offset = 0;
       }
 
@@ -1099,8 +1113,45 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
         };
       })
       .filter(Boolean) as BentoItem[];
-    return [...scheduledItems, ...prayerItems];
-  }, [scheduledItems, prayerTimes, showPrayers, completedPrayers, isArabic, startMin, totalMinutes, year, month, day]);
+
+    // Anchor finished untimed ("fuzzy") logs at their recorded time so they render
+    // as floating icon badges over active cards OR inline [icon] title when free.
+    const fuzzyOverlayItems: BentoItem[] =
+      variant === 'bento'
+        ? (fuzzyLogs || [])
+            .map((log) => {
+              const refMs =
+                typeof log.startTime === 'number'
+                  ? log.startTime
+                  : typeof log._creationTime === 'number'
+                  ? log._creationTime
+                  : null;
+              if (!refMs) return null;
+              const off = offsetInWindowFromTimestamp(refMs, effectiveWindowStartMs, totalMinutes);
+              if (off === null) return null;
+              const dt = new Date(refMs);
+              return {
+                id: `fuzzy_${log._id}`,
+                source: 'activityLog' as const,
+                rawItem: log,
+                title: log.title,
+                subtitle: isArabic ? 'بدون مدة دقيقة' : 'Quick log',
+                kind: 'fuzzy_log',
+                timeHour: dt.getHours(),
+                timeMinute: dt.getMinutes(),
+                durationMinutes: 0,
+                startOffsetMin: off,
+                isCompleted: true,
+                startTimeMs: refMs,
+                hasDuration: false,
+                isPoint: true,
+              };
+            })
+            .filter(Boolean) as BentoItem[]
+        : [];
+
+    return [...scheduledItems, ...prayerItems, ...fuzzyOverlayItems];
+  }, [scheduledItems, prayerTimes, showPrayers, completedPrayers, fuzzyLogs, variant, effectiveWindowStartMs, isArabic, startMin, totalMinutes, year, month, day]);
 
   const confirmDeleteItem = (item: BentoItem) => {
     if (item.source === 'prayer') return;
@@ -1380,6 +1431,12 @@ export const DayTimelineSchedule: React.FC<DayTimelineScheduleProps> = ({
             onRunTask={onRunTask}
             onPauseTask={onPauseTask}
             onNowY={handleBentoNowY}
+            onMoveItem={
+              onMoveItem
+                ? (bItem, newStartMs) => onMoveItem(bItem as unknown as DayTimelineItem, newStartMs)
+                : undefined
+            }
+            onDragLockChange={onDragLockChange}
           />
         </View>
       ) : (

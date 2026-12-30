@@ -12,9 +12,12 @@ import {
   addDaysToDayKey,
   ClockContext,
   dayKeyStartUtcMs,
+  extractTargetDayKey,
   formatDurationLabel,
+  formatGoalPeriodLabel,
   formatLocalDateTime,
   formatLocalTimeOnly,
+  isDateOnlyTimeSpec,
   normalizeNumericInput,
   resolveSemanticTimeMs,
   resolveTimeWindow,
@@ -30,6 +33,7 @@ import {
   computeRippleShiftPlan,
   computeWorkedMs,
   DomainEffect,
+  findSequentialSlotStartMs,
   summarizeTaskState,
   TaskLike,
   TaskStatus,
@@ -884,9 +888,15 @@ export const executeSpongyToolBatch = internalMutation({
               input.status === "done" || input.startImmediately || input.status === "in_progress"
                 ? "past"
                 : "future";
+            const isDateOnlyStart = isDateOnlyTimeSpec(input.startTime) && !input.endTime;
+            const explicitTargetDayKey = extractTargetDayKey(
+              input.targetDayKey,
+              input.startTime,
+              clockCtx
+            );
             const win = resolveTimeWindow(
               {
-                startTime: input.startTime,
+                startTime: isDateOnlyStart ? undefined : input.startTime,
                 endTime: input.endTime,
                 durationMinutes: input.durationMinutes,
                 tenseHint,
@@ -898,10 +908,58 @@ export const executeSpongyToolBatch = internalMutation({
               continue;
             }
 
+            const taskDayKey = win.startDayKey ?? explicitTargetDayKey ?? args.dayKey;
+            const isFutureTargetDay = taskDayKey > args.dayKey;
+            const effectiveStatusHint =
+              input.status ?? (input.startImmediately ? "in_progress" : "not_started");
+            const forceFutureAnytime =
+              win.startMs === undefined &&
+              win.durationMs === undefined &&
+              isFutureTargetDay &&
+              effectiveStatusHint === "not_started" &&
+              input.timerDirection !== "up";
+
+            const shouldStackSequentially =
+              win.startMs === undefined &&
+              !input.isFlexible &&
+              !forceFutureAnytime &&
+              input.status !== "done" &&
+              input.status !== "in_progress" &&
+              !input.startImmediately &&
+              input.timerDirection !== "up" &&
+              typeof win.durationMs === "number" &&
+              win.durationMs > 0 &&
+              !input.parallel;
+            let resolvedStartMs = win.startMs;
+            if (shouldStackSequentially && win.durationMs) {
+              const stackAnchorMs = isFutureTargetDay
+                ? dayKeyStartUtcMs(taskDayKey, tz) + (clockCtx.wakeBaselineMins ?? 540) * 60000
+                : nowMs;
+              const horizonHits = await detectCollisionsInDb(
+                ctx,
+                args.userId,
+                taskDayKey,
+                stackAnchorMs - 60_000,
+                stackAnchorMs + 36 * 3600_000,
+                new Set(),
+                nowMs
+              );
+              resolvedStartMs = findSequentialSlotStartMs(
+                horizonHits.map((c) => ({ startMs: c.startMs, endMs: c.endMs })),
+                win.durationMs,
+                stackAnchorMs
+              );
+            }
+
+            const fallbackDateMs =
+              resolvedStartMs === undefined && explicitTargetDayKey
+                ? dayKeyStartUtcMs(explicitTargetDayKey, tz) + 12 * 3600_000
+                : undefined;
+
             const domainRes = buildCreateTaskState({
               title,
               nowMs,
-              startMs: win.startMs,
+              startMs: resolvedStartMs,
               durationMs: win.durationMs,
               timerDirection:
                 input.timerDirection === "up" || input.timerDirection === "down"
@@ -909,10 +967,12 @@ export const executeSpongyToolBatch = internalMutation({
                   : undefined,
               requestedStatus: input.status as TaskStatus | undefined,
               startImmediately: Boolean(input.startImmediately),
-              isExplicitlyFlexible: Boolean(input.isFlexible) && win.startMs === undefined,
+              isExplicitlyFlexible:
+                (Boolean(input.isFlexible) || forceFutureAnytime) && resolvedStartMs === undefined,
               hasElapsedTimeOnly: Boolean(input.hasElapsedTimeOnly),
               parallel: Boolean(input.parallel),
-              dayKey: win.startDayKey ?? args.dayKey,
+              dayKey: taskDayKey,
+              fallbackDateMs,
             });
             if (!domainRes.ok || !domainRes.data) {
               results.push(fail(domainRes.errorCode || "DOMAIN_ERROR", domainRes.errorMessage || "Invalid task configuration."));
@@ -945,7 +1005,7 @@ export const executeSpongyToolBatch = internalMutation({
               priority: input.priority,
               date: d.date,
               dueDate: d.dueDate,
-              originDayKey: win.startDayKey ?? args.dayKey,
+              originDayKey: taskDayKey,
               timerDuration: d.timerDuration,
               timerDirection: d.timerDirection,
               timerStartTime: d.timerStartTime,
@@ -1011,7 +1071,7 @@ export const executeSpongyToolBatch = internalMutation({
                 ? await detectCollisionsInDb(
                     ctx,
                     args.userId,
-                    win.startDayKey ?? args.dayKey,
+                    taskDayKey,
                     d.dueDate,
                     colEnd,
                     new Set([String(newId)]),
@@ -1022,13 +1082,18 @@ export const executeSpongyToolBatch = internalMutation({
 
             const createdDoc = (await ctx.db.get(newId))!;
             const verb = d.status === "in_progress" ? "Created & started" : d.status === "done" ? "Logged completed" : "Created task";
-            const summary = buildTaskReceiptSummary(verb, createdDoc as TaskLike, nowMs, tz);
+            let summary = buildTaskReceiptSummary(verb, createdDoc as TaskLike, nowMs, tz);
+            if (d.dueDate === undefined && taskDayKey !== args.dayKey) {
+              summary = `${summary} · Anytime (${taskDayKey})`;
+            } else if (d.dueDate !== undefined && taskDayKey !== args.dayKey && !summary.includes(taskDayKey)) {
+              summary = `${summary} (${taskDayKey})`;
+            }
             receipts.push({
               id: rId,
               kind: "todo_created",
               summary,
               targetId: String(newId),
-              targetDayKey: win.startDayKey ?? args.dayKey,
+              targetDayKey: taskDayKey,
               targetTimeMs: d.dueDate,
               undone: false,
               canUndo: true,
@@ -2223,6 +2288,18 @@ export const executeSpongyToolBatch = internalMutation({
           const yr = Number(args.dayKey.slice(0, 4));
           const mo = Number(args.dayKey.slice(5, 7)) - 1;
           if (act === "create" && input.title) {
+            const targetYear = typeof input.goalYear === "number" ? input.goalYear : yr;
+            const hasExplicitMonth = input.goalMonth !== undefined && input.goalMonth !== null;
+            const targetMonth = hasExplicitMonth ? Number(input.goalMonth) : mo;
+            if (!Number.isInteger(targetMonth) || targetMonth < 0 || targetMonth > 11) {
+              results.push(
+                fail(
+                  "INVALID_MONTH",
+                  "goalMonth must be an integer 0..11 (0=Jan, 1=Feb, ..., 11=Dec). For example, next month after Dec 2026 is goalYear=2027, goalMonth=0."
+                )
+              );
+              continue;
+            }
             const milestones = Array.isArray(input.milestones)
               ? input.milestones
                   .filter((m: any) => typeof m === "string" && m.trim())
@@ -2234,8 +2311,8 @@ export const executeSpongyToolBatch = internalMutation({
               : undefined;
             const id = await ctx.db.insert("yearlyGoals", {
               userId: args.userId,
-              year: typeof input.goalYear === "number" ? input.goalYear : yr,
-              month: typeof input.goalMonth === "number" ? input.goalMonth : mo,
+              year: targetYear,
+              month: targetMonth,
               day: typeof input.goalDay === "number" ? input.goalDay : undefined,
               text: String(input.title).trim(),
               description: input.description,
@@ -2244,9 +2321,10 @@ export const executeSpongyToolBatch = internalMutation({
               isCompleted: false,
               createdAt: nowMs,
             });
-            const sum = `Created goal: ${input.title}`;
+            const periodLabel = formatGoalPeriodLabel(targetYear, targetMonth, false);
+            const sum = `Created goal: ${input.title} · ${periodLabel}`;
             receipts.push({ id: rId, kind: "goal_created", summary: sum, targetId: String(id), undone: false, canUndo: true, ...panelMetaForKind("goal_created") });
-            results.push(succeed({ goalId: String(id), title: input.title }, sum, String(id)));
+            results.push(succeed({ goalId: String(id), title: input.title, year: targetYear, month: targetMonth, periodLabel }, sum, String(id)));
             continue;
           }
           if (act === "complete" || act === "update" || act === "delete" || act === "toggle_milestone") {
@@ -2306,6 +2384,15 @@ export const executeSpongyToolBatch = internalMutation({
             const sum = `Recorded achievement: ${input.title}`;
             receipts.push({ id: rId, kind: "achievement_created", summary: sum, targetId: String(id), undone: false, canUndo: true, ...panelMetaForKind("achievement_created") });
             results.push(succeed({ achievementId: String(id) }, sum, String(id)));
+            continue;
+          }
+          if (act === "generate_blueprint") {
+            results.push(
+              fail(
+                "UNSUPPORTED_IN_CONFIRMATION",
+                "Monthly AI blueprints run via the AI Goal Generator modal or direct chat (not batch confirmation). Use manage_goal(action='create', milestones=[...]) instead."
+              )
+            );
             continue;
           }
           results.push(fail("INVALID_ACTION", `Unsupported manage_goal action: ${act}`));
