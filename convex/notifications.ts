@@ -709,10 +709,20 @@ export const getScheduledTaskNotifyPayload = internalQuery({
     if (user?.notificationsEnabled === false) return null;
     if (user?.notificationPreferences?.reminders === false) return null;
 
-    // Skip remote push if the user was just active in the app (< 90s ago),
-    // since the local scheduled notification / in-app toast already fires cleanly.
-    if (typeof user?.lastActiveAt === "number" && Date.now() - user.lastActiveAt < 90_000) {
-      return null;
+    // Skip redundant remote push when the user is right in the app (< 90s)
+    // OR when their active device synced recently (< 12h) and already scheduled
+    // the exact local OS deadline notification (prevents double background alerts).
+    const nowMs = Date.now();
+    if (typeof user?.lastActiveAt === "number") {
+      if (nowMs - user.lastActiveAt < 90_000) {
+        return null;
+      }
+      if (
+        nowMs - user.lastActiveAt < 12 * 60 * 60 * 1000 &&
+        user.lastActiveAt >= (todo._creationTime ?? 0) - 60_000
+      ) {
+        return null;
+      }
     }
 
     const tokens = await ctx.db

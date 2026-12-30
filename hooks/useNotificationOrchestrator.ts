@@ -51,6 +51,7 @@ import {
   subscribeNotificationPrefs,
   syncPrefsFromServer,
 } from '@/utils/notificationPreferences';
+import { shouldSkipOverdueBecauseHandled } from '@/utils/notificationDedupe';
 
 const apiAny = api as any;
 const isTempId = (id: any) => typeof id === 'string' && id.startsWith('temp_');
@@ -187,6 +188,7 @@ export function useNotificationOrchestrator({
   const lastLiveSurfaceSigRef = useRef<string>('');
   const lastNudgeSigRef = useRef<string>('');
   const nudgedSetRef = useRef<Set<string> | null>(null);
+  const scheduledDeadlineKeysRef = useRef<Set<string> | null>(null);
   const nudgedUserRef = useRef<string | null>(null);
   const autoDispatchedRef = useRef(new Set<string>());
   const completedNotifiedRef = useRef(new Set<string>());
@@ -211,6 +213,7 @@ export function useNotificationOrchestrator({
     lastLiveSurfaceSigRef.current = '';
     lastNudgeSigRef.current = '';
     nudgedSetRef.current = null;
+    scheduledDeadlineKeysRef.current = null;
     nudgedUserRef.current = userId || null;
     autoDispatchedRef.current.clear();
     completedNotifiedRef.current.clear();
@@ -432,11 +435,33 @@ export function useNotificationOrchestrator({
       return nudgedSetRef.current;
     };
 
+    const loadScheduledDeadlineKeys = async (): Promise<Set<string>> => {
+      if (scheduledDeadlineKeysRef.current && nudgedUserRef.current === userId) {
+        return scheduledDeadlineKeysRef.current;
+      }
+      const key = `DEADLINE_SCHEDULED_V1_${userId}`;
+      try {
+        const raw = await AsyncStorage.getItem(key);
+        scheduledDeadlineKeysRef.current = new Set<string>(raw ? JSON.parse(raw) : []);
+      } catch {
+        scheduledDeadlineKeysRef.current = new Set<string>();
+      }
+      return scheduledDeadlineKeysRef.current;
+    };
+
     const persistAccountNudged = async () => {
       if (!nudgedSetRef.current) return;
       await AsyncStorage.setItem(
         `OVERDUE_NUDGED_V2_${userId}`,
         JSON.stringify(Array.from(nudgedSetRef.current).slice(-200))
+      ).catch(() => {});
+    };
+
+    const persistScheduledDeadlineKeys = async () => {
+      if (!scheduledDeadlineKeysRef.current) return;
+      await AsyncStorage.setItem(
+        `DEADLINE_SCHEDULED_V1_${userId}`,
+        JSON.stringify(Array.from(scheduledDeadlineKeysRef.current).slice(-200))
       ).catch(() => {});
     };
 
@@ -534,8 +559,10 @@ export function useNotificationOrchestrator({
       // 3. Reminders, Meetings, Explicit Deadlines & Smart Overdue Digest
       const seenDeadlines = new Set<string>();
       const nudgedSet = await loadAccountNudged();
+      const scheduledDeadlineKeys = await loadScheduledDeadlineKeys();
       const newOverdueTasks: Array<{ id: string; title: string; key: string }> = [];
       let nudgedDirty = false;
+      let scheduledDeadlinesDirty = false;
 
       for (const todo of todos) {
         const id = String(todo?._id || '');
@@ -593,12 +620,13 @@ export function useNotificationOrchestrator({
                 language
               );
               if (count > 0) scheduledDeadlinesRef.current.set(id, sig);
-            } else if (todo.dueDate >= now - 30000) {
+            } else if (todo.dueDate >= now - 10_000) {
               const nid = await scheduleReminderNotification(
                 todo.text || 'Reminder',
                 todo.dueDate,
                 language,
-                id
+                id,
+                true
               );
               if (nid) scheduledDeadlinesRef.current.set(id, sig);
             } else {
@@ -620,6 +648,7 @@ export function useNotificationOrchestrator({
         }
 
         seenDeadlines.add(id);
+        const deadlineKey = `${id}::${todo.dueDate}`;
         if (todo.dueDate > now + 3000) {
           if (scheduledDeadlinesRef.current.get(id) !== sig) {
             const nid = await scheduleDeadlineReminder(
@@ -631,18 +660,30 @@ export function useNotificationOrchestrator({
                 ? todo.timerDuration
                 : undefined
             );
-            if (nid) scheduledDeadlinesRef.current.set(id, sig);
+            if (nid) {
+              scheduledDeadlinesRef.current.set(id, sig);
+              if (!scheduledDeadlineKeys.has(deadlineKey)) {
+                scheduledDeadlineKeys.add(deadlineKey);
+                scheduledDeadlinesDirty = true;
+              }
+            }
           }
         } else if (
           todo.dueDate + OVERDUE_GRACE_MS <= now &&
           !isDayPastCutoff(startOfDay(todo.dueDate), now, sleepCutoffHour)
         ) {
-          // Only overdue within the current awake day and after the 2-minute grace window.
-          const key = `${id}::${todo.dueDate}`;
-          if (!nudgedSet.has(key)) {
-            nudgedSet.add(key);
+          // Never fire a second overdue alert on app open if the local deadline alarm
+          // was already scheduled for this exact task+dueDate (it already fired in background).
+          if (
+            !shouldSkipOverdueBecauseHandled(
+              deadlineKey,
+              nudgedSet,
+              scheduledDeadlineKeys
+            )
+          ) {
+            nudgedSet.add(deadlineKey);
             nudgedDirty = true;
-            newOverdueTasks.push({ id, title: todo.text || 'Task', key });
+            newOverdueTasks.push({ id, title: todo.text || 'Task', key: deadlineKey });
           }
         }
       }
@@ -656,6 +697,9 @@ export function useNotificationOrchestrator({
 
       if (nudgedDirty) {
         await persistAccountNudged();
+      }
+      if (scheduledDeadlinesDirty) {
+        await persistScheduledDeadlineKeys();
       }
       if (newOverdueTasks.length > 0) {
         await showOverdueDigest(newOverdueTasks, language);

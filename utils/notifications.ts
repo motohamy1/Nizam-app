@@ -23,6 +23,11 @@ import {
 } from './notifeeBridge';
 import { stopIosLiveActivity, syncIosLiveActivity } from './liveActivityBridge';
 import { showNotificationToast } from './notificationToast';
+import {
+  buildNotificationDedupeKey,
+  buildReminderNotificationId,
+  shouldSuppressDuplicateForeground,
+} from './notificationDedupe';
 
 export type RepeatPeriod = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'none';
 export const REPEAT_PERIODS: Exclude<RepeatPeriod, 'none'>[] = [
@@ -51,7 +56,9 @@ export const getMorningNotificationId = () => `daily_morning_9am`;
 export const getEveningNotificationId = () => `daily_evening_8pm`;
 
 export const getReminderNotificationId = (taskId: string, occurrenceMs: number) =>
-  `reminder_${taskId}_${Math.floor(occurrenceMs)}`;
+  buildReminderNotificationId(taskId, occurrenceMs);
+
+const foregroundSeenNotifications = new Map<string, number>();
 
 export interface TimerNotificationData {
   taskId: string;
@@ -531,6 +538,24 @@ if (Notifications) {
         if (isForeground) {
           const title = notification?.request?.content?.title;
           const body = notification?.request?.content?.body;
+          const dedupeKey = buildNotificationDedupeKey(
+            data.kind,
+            data.taskId,
+            data.dueDate,
+            Date.now()
+          );
+          if (
+            data.taskId &&
+            shouldSuppressDuplicateForeground(foregroundSeenNotifications, dedupeKey, Date.now())
+          ) {
+            return {
+              shouldShowAlert: false,
+              shouldPlaySound: false,
+              shouldSetBadge: false,
+              shouldShowBanner: false,
+              shouldShowList: false,
+            } as any;
+          }
           if (title) {
             showNotificationToast({
               title,
@@ -832,11 +857,27 @@ export async function cancelTaskNotification(taskId: string): Promise<void> {
   } catch {}
 }
 
+export async function cancelScheduledReminderSeries(taskId: string): Promise<void> {
+  if (!Notifications || !taskId) return;
+  try {
+    const prefix = `reminder_${taskId}_`;
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
+    for (const item of scheduled) {
+      const identifier = item?.identifier;
+      if (typeof identifier !== 'string') continue;
+      if (identifier.startsWith(prefix) || identifier === `reminder_${taskId}`) {
+        await Notifications.cancelScheduledNotificationAsync(identifier).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
 export async function scheduleReminderNotification(
   title: string,
   dueDateMs: number,
   language: string = 'en',
-  taskId?: string
+  taskId?: string,
+  replaceSeries: boolean = false
 ): Promise<string> {
   const prefs = getCachedNotificationPrefs();
   if (!Notifications || !prefs.enabled || !prefs.reminders) return '';
@@ -848,7 +889,10 @@ export async function scheduleReminderNotification(
     const { channelId, soundFile } = await resolveChannelId('reminder');
     await ensureNotificationChannels();
     const now = Date.now();
-    if (dueDateMs < now - 30000) return '';
+    if (dueDateMs < now - 10_000) return '';
+    if (taskId && replaceSeries) {
+      await cancelScheduledReminderSeries(taskId);
+    }
     const triggerDate = dueDateMs <= now ? new Date(now + 1500) : new Date(dueDateMs);
     const identifier = taskId ? getReminderNotificationId(taskId, dueDateMs) : undefined;
 
@@ -903,6 +947,9 @@ export async function scheduleRepeatingReminder(
   try {
     const { channelId, soundFile } = await resolveChannelId('reminder');
     await ensureNotificationChannels();
+    // Always clear any stale scheduled occurrences (including pre-migration ms-keyed IDs)
+    // before writing the updated repeating series so an hourly reminder never fires twice.
+    await cancelScheduledReminderSeries(taskId);
 
     let scheduled = 0;
     let idx = 0;
@@ -911,7 +958,7 @@ export async function scheduleRepeatingReminder(
       idx++;
       let triggerDate = new Date(occurrence);
       if (occurrence <= now) {
-        if (scheduled === 0 && idx === 1 && occurrence >= now - 30000) {
+        if (scheduled === 0 && idx === 1 && occurrence >= now - 10_000) {
           triggerDate = new Date(now + 1500);
         } else {
           continue;

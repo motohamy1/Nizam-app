@@ -19,10 +19,13 @@ import { getServerNow } from '@/utils/offlineStorage';
 import { DayWindow, formatClock, formatTimeOfDay } from '@/utils/dayWindow';
 import {
   BentoNode,
+  CARD_GAP,
   POINT_TO_BLOCK_MIN,
   computeBentoLayout,
   computeRailMarks,
 } from '@/utils/bentoLayout';
+
+const NOW_MARKER_HEIGHT = 18;
 import type { TaskTimelineGroup, TaskTimelineModel } from '@/utils/taskTimeline';
 import { useLiquidPageLock } from '@/components/spongy/LiquidTabPager';
 import { formatDurationCompact } from '@/components/spongy/spongyTheme';
@@ -139,6 +142,7 @@ interface CardProps {
   node: BentoNode<BentoItem>;
   swatch: BentoSwatch;
   nowMs: number;
+  nowY: number | null;
   isArabic: boolean;
   kindConfig: Record<string, KindConfig>;
   index: number;
@@ -158,6 +162,7 @@ const BentoCard: React.FC<CardProps> = ({
   node,
   swatch,
   nowMs,
+  nowY,
   isArabic,
   kindConfig,
   index,
@@ -344,10 +349,15 @@ const BentoCard: React.FC<CardProps> = ({
   const groupSpanMs = isCountdownHollow
     ? Math.max(1, item.timelineGroup!.endMs - item.timelineGroup!.startMs)
     : 1;
-  // Exact full timeline span height (before CARD_GAP subtraction) and border inset
-  // so the green leading edge sits dead-on the red NOW line with zero pixel lag.
   const cardBorderW = isCountdownHollow ? 2 : 0;
-  const fullSpanHeight = Math.max(node.height, node.height + 6);
+  const fullSpanHeight = node.height + CARD_GAP;
+  const isLiveRunningCountUp =
+    isSolidGreenCountUp &&
+    item.rawItem?.status === 'in_progress' &&
+    typeof nowY === 'number';
+  const liveCardHeight = isLiveRunningCountUp
+    ? Math.max(node.height, nowY - node.top)
+    : node.height;
   const dragStartTop = useSharedValue(node.top);
   const dragMoved = useSharedValue(false);
 
@@ -384,7 +394,7 @@ const BentoCard: React.FC<CardProps> = ({
         styles.card,
         {
           top: node.top,
-          height: node.height,
+          height: liveCardHeight,
           backgroundColor: effectiveSwatch.fill,
           width: `${pct - laneGapPct}%`,
           opacity: isDragging ? 0.35 : 1,
@@ -424,7 +434,14 @@ const BentoCard: React.FC<CardProps> = ({
               Math.min(1, (slice.endMs - item.timelineGroup!.startMs) / groupSpanMs)
             );
             const topPx = Math.max(0, startRatio * fullSpanHeight - cardBorderW);
-            const bottomPx = Math.min(node.height, endRatio * fullSpanHeight - cardBorderW);
+            const rawBottomPx =
+              slice.isLive && typeof nowY === 'number'
+                ? nowY - node.top - cardBorderW
+                : endRatio * fullSpanHeight - cardBorderW;
+            const bottomPx = Math.min(
+              Math.max(0, liveCardHeight - cardBorderW),
+              Math.max(topPx, rawBottomPx)
+            );
             const slicePx = Math.max(0, bottomPx - topPx);
             const isPause = slice.kind === 'pause';
             return (
@@ -1745,6 +1762,7 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
                       node={node}
                       swatch={swatch}
                       nowMs={nowMs}
+                      nowY={nowY}
                       isArabic={isArabic}
                       kindConfig={kindConfig}
                       index={i}
@@ -1923,7 +1941,15 @@ export const BentoTimeline: React.FC<BentoTimelineProps> = ({
         {nowY !== null ? (
           <View
             pointerEvents="none"
-            style={[styles.now, { top: nowY - 1, flexDirection: rowDir }, isArabic ? { right: 0, left: 6 } : { left: 0, right: 6 }]}
+            style={[
+              styles.now,
+              {
+                top: nowY - NOW_MARKER_HEIGHT / 2,
+                height: NOW_MARKER_HEIGHT,
+                flexDirection: rowDir,
+              },
+              isArabic ? { right: 0, left: 6 } : { left: 0, right: 6 },
+            ]}
           >
             <View style={styles.nowDot} />
             <View style={styles.nowLine} />
@@ -2201,7 +2227,13 @@ const styles = StyleSheet.create({
   },
   nowDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' },
   nowLine: { flex: 1, height: 2, backgroundColor: '#EF4444' },
-  nowBadge: { backgroundColor: '#EF4444', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  nowBadge: {
+    height: NOW_MARKER_HEIGHT,
+    justifyContent: 'center',
+    backgroundColor: '#EF4444',
+    paddingHorizontal: 6,
+    borderRadius: 6,
+  },
   nowBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
 });
 
